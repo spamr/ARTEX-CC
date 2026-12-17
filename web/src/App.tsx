@@ -26,6 +26,7 @@ const Traffic = lazy(() => import('./pages/Traffic'))
 const Activity = lazy(() => import('./pages/Activity'))
 const Assets = lazy(() => import('./pages/Assets'))
 const Coverage = lazy(() => import('./pages/Coverage'))
+const Scope = lazy(() => import('./pages/Scope'))
 const Report = lazy(() => import('./pages/Report'))
 const Credentials = lazy(() => import('./pages/Credentials'))
 const Search = lazy(() => import('./pages/Search'))
@@ -110,6 +111,7 @@ function MainLayout() {
                 <Route path="/activity" element={<Activity />} />
                 <Route path="/assets" element={<Assets />} />
                 <Route path="/coverage" element={<Coverage />} />
+                <Route path="/scope" element={<Scope />} />
                 <Route path="/credentials" element={<Credentials />} />
                 <Route path="/report" element={<Report />} />
                 <Route path="/tasks" element={<Tasks />} />

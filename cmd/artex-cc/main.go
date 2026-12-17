@@ -549,6 +549,41 @@ func cmdServe(args []string) {
 		os.Exit(1)
 	}
 
+	// Self-heal a stale engagement binding: if the configured engagement no
+	// longer exists (for example it was deleted), fall back to the most recent
+	// engagement so the server and web UI do not keep serving a dangling
+	// engagement whose data is gone, which leaves the dashboard unable to render.
+	if engCfg.ExplorationID != 0 {
+		if t, gerr := s.GetTask(engCfg.TaskID); gerr != nil {
+			slog.Warn("could not verify configured engagement; continuing with it", "task_id", engCfg.TaskID, "err", gerr)
+		} else if t == nil {
+			list, lerr := s.ListEngagements(ctx)
+			switch {
+			case lerr != nil:
+				slog.Warn("configured engagement not found and could not list engagements; continuing", "task_id", engCfg.TaskID, "err", lerr)
+			case len(list) > 0:
+				newest := list[0]
+				slog.Warn("configured engagement no longer exists; falling back to the most recent engagement",
+					"old_task_id", engCfg.TaskID, "task_id", newest.ID, "goal", newest.Goal)
+				engCfg.TaskID = newest.ID
+				engCfg.ExplorationID = newest.ExplorationID
+				engCfg.Goal = newest.Goal
+				engCfg.Description = newest.Description
+				if serr := config.SaveEngagement(*dataDir, engCfg); serr != nil {
+					slog.Warn("failed to persist engagement fallback", "err", serr)
+				}
+			default:
+				slog.Warn("configured engagement no longer exists and no other engagement is available; starting without an engagement",
+					"old_task_id", engCfg.TaskID)
+				engCfg.TaskID = 0
+				engCfg.ExplorationID = 0
+				if serr := config.SaveEngagement(*dataDir, engCfg); serr != nil {
+					slog.Warn("failed to persist cleared engagement config", "err", serr)
+				}
+			}
+		}
+	}
+
 	auditLog, err := openAudit(*auditDir, *dataDir, engCfg.TaskID)
 	if err != nil {
 		slog.Error("failed to open audit log", "err", err)

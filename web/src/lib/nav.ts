@@ -16,6 +16,7 @@ import {
   Server,
   Settings as SettingsIcon,
   Shield,
+  ShieldCheck,
   Target,
   Terminal,
   Wrench,
@@ -26,7 +27,7 @@ export interface NavItem {
   to: string
   icon: LucideIcon
   label: string
-  badgeKey?: 'findings' | 'assets'
+  badgeKey?: 'findings' | 'assets' | 'scope'
 }
 
 export interface NavGroup {
@@ -54,6 +55,7 @@ export const navGroups: NavGroup[] = [
     label: 'Operations',
     items: [
       { to: '/tasks', icon: ClipboardList, label: 'Tasks' },
+      { to: '/scope', icon: ShieldCheck, label: 'Scope', badgeKey: 'scope' },
       { to: '/commands', icon: Terminal, label: 'Commands' },
       { to: '/usage', icon: BarChart3, label: 'Usage' },
       { to: '/workspace', icon: FolderOpen, label: 'Workspace' },

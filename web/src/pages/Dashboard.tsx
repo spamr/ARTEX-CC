@@ -277,7 +277,7 @@ export function UnownedChangesBanner({ warning, changes }: { warning?: UnownedWa
   )
 }
 
-function CoverageRing({ coverage, frontierOpen }: { coverage: Record<string, unknown>; frontierOpen: number }) {
+function CoverageRing({ coverage = {}, frontierOpen }: { coverage?: Record<string, unknown>; frontierOpen: number }) {
   const entries = (typeof coverage.entries === 'number' ? coverage.entries : 0) as number
   const gaps = (typeof coverage.gaps === 'number' ? coverage.gaps : 0) as number
   const tested = entries - gaps

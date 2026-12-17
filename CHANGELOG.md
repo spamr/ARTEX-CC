@@ -5,10 +5,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+- A **Scope** page in the web UI, reachable from the sidebar, gathers the scope entries agents propose and the enforced engagement scope in one place, and its sidebar entry carries a badge counting entries awaiting approval. The approval controls were previously only a sub-tab of the Tasks page with nothing to signal a pending request, so an agent's proposed scope could sit unenforced and unnoticed (#717).
+
 ### Security
 - `bind_fact_traffic` and `bind_fact_evidence` now refuse a `fact_id` that is not a fact of the active engagement (#701). They looked the fact up by id alone, so a fact from another engagement could be marked verified, and an unset confidence observed, from recorded traffic or this engagement's captured command output. Such a fact now gets the same `fact_id must be a fact node` error as a missing one.
 
 ### Fixed
+- The web dashboard no longer crashes with `Cannot read properties of undefined (reading 'entries')` when the active engagement has no coverage data yet; the coverage ring now treats missing coverage as empty (#717).
+- `serve` now self-heals a stale engagement binding: when the engagement recorded in `.artex.json` no longer exists (for example it was deleted), it falls back to the most recent engagement, or starts with no engagement when there are none, instead of serving a dangling engagement whose missing data left the web UI unable to render. The repaired binding is written back to `.artex.json` (#717).
 - `capture_command_output` no longer refuses ordinary commands such as `python3 exploit.py`, `bash run.sh` or `cat notes.txt` once the engagement has a scope rule (#710). Its first check read every dotted word in the command as a host, so file names were refused as out-of-scope hosts. It now reads one as a host only when it ends in a public suffix or a lab TLD such as `.htb` and has none of the file extensions the chat shell gate treats as files (`.py`, `.sh`, `.pl`, `.md`, `.zip`, `.mov` and the like), so a domain anywhere in the command, as in `echo out-of-scope.example.test`, is still checked. The shell gate that runs after it still reads a network tool's target, a URL's host or a `host:port` as a host whatever it ends in, as in `nmap evil.sh`. The gate now also reads `.zip` and `.mov` words a shell's `-c` string is given as `$1` and on as files, as it reads `.py` ones, so `bash -c 'unzip $1' loot.zip` is no longer blocked.
 - `ARTEX_MCP_MASK_CREDENTIALS` now masks a stored password that runs straight into Chinese, Japanese or Korean text, as in `密码是SecretPassw0rd!。` (#680). Their letters counted as part of the word, so the password was not seen as a whole token.
 - `ARTEX_MCP_MASK_CREDENTIALS` now masks a stored password used as a JSON object key in a tool result, as in `{"SecretPassw0rd!":1}` (#680). Only values were matched before.
