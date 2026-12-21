@@ -13,6 +13,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A scanner lead now proves a goal, and `generate_report` counts it as confirmed, once `bind_finding_evidence` binds captured command output to it. Through 0.14.2 a lead took only recorded traffic, so a capture could not back one. The report lists such a lead with the findings and with what backs it, and the finding detail shows the capture's command and exit code, in the API and in the web UI.
 - `delete_engagement` now refuses to delete the active engagement, answering `engagement N is the active engagement; switch_engagement to another one first`. Deleting it used to leave `serve` pointed at data that no longer exists, which blanked the web UI. The guard follows `switch_engagement`, so after a switch the engagement `serve` started with can still be deleted, while the REST API and web UI stay on it. Relatedly, `serve` now logs an error at startup when the engagement named in `.artex.json` does not exist in its database, naming the task id and saying to check that `ARTEX_PG` points at the right database before running `artex-cc init` or pointing `.artex.json` at an existing engagement, rather than starting quietly against a dangling engagement; it does not rebind or rewrite `.artex.json`.
 
+### Fixed
+- The Dashboard no longer crashes with `Cannot read properties of undefined (reading 'entries')` when `serve` has no engagement or its configured engagement no longer exists. `/api/engagement` leaves out `coverage` in that case, and the coverage ring read `.entries` off `undefined`; the Dashboard now defaults a missing `coverage` to an empty object, like the other engagement fields, and shows "No coverage data yet".
+
 ## [0.14.2] - 2026-12-21
 
 ### Security
