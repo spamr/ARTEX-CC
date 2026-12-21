@@ -14,6 +14,7 @@ const PAGE_TITLES: Record<string, string> = {
   '/credentials': 'Credentials',
   '/report': 'Report',
   '/tasks': 'Tasks',
+  '/scope': 'Scope',
   '/chat': 'Chat',
   '/agents': 'Agents',
   '/mcp-servers': 'MCP Servers',

@@ -28,7 +28,7 @@ data model as tools Claude Code calls directly, with no separate LLM API key.
 - **Report generation:** Markdown report from findings, assets, and coverage. Finding quality assessment (PoE level, verification status, counterevidence). CSV and markdown export formats for findings, assets, and nodes.
 - **Enrich:** Reconnaissance tools (`enrich_domain`, `enrich_ip`, `enrich_service`): DNS resolution and reverse DNS, plus an active HTTP probe with technology fingerprinting and TLS certificate and SAN collection.
 - **Scanner ingestion:** Parsers for nmap, nuclei, httpx, ffuf, and masscan (XML and JSON) output. Results feed directly into the asset graph.
-- **Scope enforcement:** `check_scope` tool and automatic enforcement in asset, enrich, and traffic tools. Blocks out-of-scope actions once the task has scope rules; a task with no rules and no named company is permissive, and one that no longer exists allows nothing. An agent's scope widening waits for approval on the web UI Scope tab, or applies at once with `ARTEX_AGENT_SCOPE_AUTO_APPROVE`.
+- **Scope enforcement:** `check_scope` tool and automatic enforcement in asset, enrich, and traffic tools. Blocks out-of-scope actions once the task has scope rules; a task with no rules and no named company is permissive, and one that no longer exists allows nothing. An agent's scope widening waits for approval on the web UI Scope page, or applies at once with `ARTEX_AGENT_SCOPE_AUTO_APPROVE`.
 - **Multi-engagement switching:** `switch_engagement` tool for changing active context without a server restart.
 - **Engagement management:** Update and delete engagements, activity timeline view.
 - **Activity log:** `list_activity` and `log_activity` tools for audit trail access.

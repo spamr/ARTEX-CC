@@ -36,6 +36,7 @@ const Tools = lazy(() => import('./pages/Tools'))
 const Intercept = lazy(() => import('./pages/Intercept'))
 const Logs = lazy(() => import('./pages/Logs'))
 const Settings = lazy(() => import('./pages/Settings'))
+const Scope = lazy(() => import('./pages/Scope'))
 const NotFound = lazy(() => import('./pages/NotFound'))
 const Login = lazy(() => import('./pages/Login'))
 const Setup = lazy(() => import('./pages/Setup'))
@@ -114,6 +115,7 @@ function MainLayout() {
                 <Route path="/credentials" element={<Credentials />} />
                 <Route path="/report" element={<Report />} />
                 <Route path="/tasks" element={<Tasks />} />
+                <Route path="/scope" element={<Scope />} />
                 <Route path="/chat" element={<Chat />} />
                 <Route path="/agents" element={<Agents />} />
                 <Route path="/mcp-servers" element={<Mcp />} />

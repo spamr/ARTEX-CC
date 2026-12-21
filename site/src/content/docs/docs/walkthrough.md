@@ -65,7 +65,7 @@ recorded. Non-HTTP tools such as `nmap` still connect directly. See
 for what each variable does.
 
 Set the program's scope before Claude starts, so the tools refuse anything
-outside it. The Scope tab lives in the web UI, so start a second `serve` with
+outside it. The Scope page lives in the web UI, so start a second `serve` with
 `--web` against the same database, from the directory where you ran `init` (or
 with the same `--data`). Leave out `--proxy`: the stdio `serve` that Claude
 Code launches already holds port 8788.
@@ -74,7 +74,7 @@ Code launches already holds port 8788.
 artex-cc serve --listen localhost:9400 --pg "postgres://localhost/ccartex" --web
 ```
 
-Open `http://localhost:9400` and, on the [Scope tab](/docs/web-ui/#scope) of
+Open `http://localhost:9400` and, on the [Scope page](/docs/web-ui/#scope) of
 the Tasks page, add the program's scope with a reason for each entry: a
 `root_domain` entry `example.com`, which covers every subdomain, and a `cidr`
 entry `93.184.216.0/24` for the program's IP range. An IP only matches an `ip`
@@ -183,7 +183,7 @@ outside the scope, and `capture_command_output` refuses a command that names
 one. A host the command only builds at run time is left to
 [executor egress](/docs/web-ui/#executor-egress). If Claude needs to go
 further, `add_task_scope` only records a `pending` entry, which is not
-enforced until you approve it on the Scope tab (unless the engagement has
+enforced until you approve it on the Scope page (unless the engagement has
 [agent scope auto-approve](/docs/web-ui/#agent-scope-auto-approve) on).
 
 ### Seed the root domain

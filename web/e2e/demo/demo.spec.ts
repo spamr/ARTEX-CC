@@ -12,6 +12,7 @@ const pages: [string, string][] = [
   ['credentials', 'svc-backup@acme.example'],
   ['report', 'Weak password on svc-backup service account'],
   ['tasks', 'Obtain domain admin'],
+  ['scope', '203.0.113.0/24'],
   ['commands', 'subfinder'],
   ['usage', 'API authorization testing'],
   ['workspace', 'scope.txt'],

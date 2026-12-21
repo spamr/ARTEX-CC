@@ -6,6 +6,7 @@ import { BrandMark } from './BrandMark'
 import { cn } from '../lib/utils'
 import { navGroups } from '../lib/nav'
 import { getEngagement } from '../lib/api'
+import { getScope } from '../lib/api/scope'
 import { SOURCE_URL } from '../lib/source'
 import { useSSEStatus } from '../hooks/useSSEStatus'
 import { useUnreadFindings, clearUnread } from '../hooks/useUnreadFindings'
@@ -58,6 +59,12 @@ export function Sidebar({ mobileOpen, onMobileClose }: SidebarProps) {
     refetchInterval: 30_000,
   })
 
+  const { data: scopeEntries } = useQuery({
+    queryKey: ['scope'],
+    queryFn: getScope,
+    refetchInterval: 30_000,
+  })
+
   const showLabels = mobileOpen ? 'inline' : (collapsed ? 'hidden' : 'hidden md:inline')
   const showBlock = mobileOpen ? 'block' : (collapsed ? 'hidden' : 'hidden md:block')
 
@@ -69,6 +76,10 @@ export function Sidebar({ mobileOpen, onMobileClose }: SidebarProps) {
         urgent: hasHighSeverity(engagement.finding_list),
       }
     }
+  }
+  const pendingScope = scopeEntries?.filter((e) => e.pending).length ?? 0
+  if (pendingScope > 0) {
+    badges.scope = { count: pendingScope, urgent: true }
   }
 
   return (
