@@ -642,6 +642,7 @@ export function Dashboard() {
     recent_facts: raw.recent_facts ?? [],
     hints: raw.hints ?? [],
     task_credentials: raw.task_credentials ?? [],
+    coverage: raw.coverage ?? {},
   } : undefined
 
   return (
