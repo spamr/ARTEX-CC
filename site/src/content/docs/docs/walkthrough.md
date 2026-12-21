@@ -74,8 +74,8 @@ Code launches already holds port 8788.
 artex-cc serve --listen localhost:9400 --pg "postgres://localhost/ccartex" --web
 ```
 
-Open `http://localhost:9400` and, on the [Scope page](/docs/web-ui/#scope) of
-the Tasks page, add the program's scope with a reason for each entry: a
+Open `http://localhost:9400` and, on the [Scope page](/docs/web-ui/#scope),
+add the program's scope with a reason for each entry: a
 `root_domain` entry `example.com`, which covers every subdomain, and a `cidr`
 entry `93.184.216.0/24` for the program's IP range. An IP only matches an `ip`
 or `cidr` entry, never a domain, so without the range Claude could not record
