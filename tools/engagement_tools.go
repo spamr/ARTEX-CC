@@ -14,7 +14,7 @@ func RegisterEngagementTools(reg *Registry, store Store, taskID, explorationID i
 	reg.Register(makeEngagementStatus(store, taskID, explorationID))
 	reg.Register(makeGoalMet(store, taskID, explorationID))
 	reg.Register(makeUpdateEngagement(store, taskID))
-	reg.Register(makeDeleteEngagement(store))
+	reg.Register(makeDeleteEngagement(store, taskID))
 	reg.Register(makeEngagementActivity(store, explorationID))
 	reg.Register(makeListCoverageGaps(store, taskID, explorationID))
 }
@@ -195,12 +195,13 @@ func makeUpdateEngagement(store Store, taskID int64) Tool {
 	}
 }
 
-func makeDeleteEngagement(store Store) Tool {
+func makeDeleteEngagement(store Store, activeTaskID int64) Tool {
 	return Tool{
 		Name:     "delete_engagement",
 		Category: CategoryEngagement,
 		Description: "Delete an engagement and all its data (nodes, edges, findings, credentials, coverage, assets, constraints). " +
-			"This is irreversible. Both task_id and confirm=true are required.",
+			"This is irreversible. Both task_id and confirm=true are required. " +
+			"The active engagement cannot be deleted; switch_engagement to another one first.",
 		Schema: obj(map[string]any{
 			"task_id": intp("task id of the engagement to delete"),
 			"confirm": map[string]any{"type": "boolean", "description": "must be true to confirm deletion"},
@@ -219,6 +220,9 @@ func makeDeleteEngagement(store Store) Tool {
 			}
 			if !a.Confirm {
 				return errResult("confirm must be true to delete an engagement"), nil
+			}
+			if activeTaskID > 0 && taskID == activeTaskID {
+				return errResult(fmt.Sprintf("engagement %d is the active engagement; switch_engagement to another one first", taskID)), nil
 			}
 			if err := store.DeleteEngagement(ctx, taskID); err != nil {
 				return errResult(err.Error()), nil

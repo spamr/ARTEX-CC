@@ -223,6 +223,27 @@ func applyAgentScopeAutoApprove(ctx context.Context, s autoApproveStore, on bool
 	return nil
 }
 
+type engagementLookup interface {
+	GetEngagement(ctx context.Context, id int64) (*tools.EngagementDetail, error)
+}
+
+// configuredEngagementMissing reports whether the engagement named in
+// .artex.json does not exist in this database, because it was deleted or
+// because the DSN points at another database. A taskID of 0 means no
+// engagement is configured, which is not "missing". A lookup error is returned
+// unchanged so the caller can tell a database failure (which should stop
+// startup) from a missing engagement (which should not).
+func configuredEngagementMissing(ctx context.Context, s engagementLookup, taskID int64) (bool, error) {
+	if taskID <= 0 {
+		return false, nil
+	}
+	eng, err := s.GetEngagement(ctx, taskID)
+	if err != nil {
+		return false, err
+	}
+	return eng == nil, nil
+}
+
 // allowedHosts resolves --allowed-host and ARTEX_ALLOWED_HOSTS. Each value may
 // hold several comma-separated hosts; flags win over the env var. stdio is
 // refused because it has no HTTP listener to put behind a proxy.
@@ -577,6 +598,24 @@ func cmdServe(args []string) {
 	if err != nil {
 		slog.Error("failed to open store", "err", err)
 		os.Exit(1)
+	}
+
+	missingEngagement, err := configuredEngagementMissing(ctx, s, engCfg.TaskID)
+	if err != nil {
+		slog.Error("failed to look up the configured engagement", "task_id", engCfg.TaskID, "err", err)
+		os.Exit(1)
+	}
+	if missingEngagement {
+		// Fail closed and loud: the engagement in .artex.json is not in this
+		// database, either deleted or behind the wrong DSN. Tools refuse every
+		// target in this state. Don't rebind or rewrite .artex.json: that could
+		// carry the old engagement's settings onto an unrelated one or silently
+		// repoint a mismatched DSN. Leave the fix to the operator, and name the
+		// DSN first, since `init` would overwrite a .artex.json that is right.
+		slog.Error("the engagement in .artex.json does not exist in this database; tools will refuse every target until this is fixed. "+
+			"Check that ARTEX_PG (or --pg) points at the database the engagement was created in. "+
+			"If it does, run `artex-cc init` to start a new engagement, or point .artex.json at an existing engagement",
+			"task_id", engCfg.TaskID)
 	}
 
 	auditLog, err := openAudit(*auditDir, *dataDir, engCfg.TaskID)

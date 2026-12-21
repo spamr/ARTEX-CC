@@ -2429,7 +2429,7 @@
   },
   {
    "name": "delete_engagement",
-   "description": "Delete an engagement and all its data (nodes, edges, findings, credentials, coverage, assets, constraints). This is irreversible. Both task_id and confirm=true are required.",
+   "description": "Delete an engagement and all its data (nodes, edges, findings, credentials, coverage, assets, constraints). This is irreversible. Both task_id and confirm=true are required. The active engagement cannot be deleted; switch_engagement to another one first.",
    "read_only": false,
    "category": "engagement",
    "schema": {
