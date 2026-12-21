@@ -12,6 +12,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Changed
 - A scanner lead now proves a goal, and `generate_report` counts it as confirmed, once `bind_finding_evidence` binds captured command output to it. Through 0.14.2 a lead took only recorded traffic, so a capture could not back one. The report lists such a lead with the findings and with what backs it, and the finding detail shows the capture's command and exit code, in the API and in the web UI.
 
+### Fixed
+- The Dashboard no longer crashes with `Cannot read properties of undefined (reading 'entries')` when `serve` has no engagement or its configured engagement no longer exists. `/api/engagement` leaves out `coverage` in that case, and the coverage ring read `.entries` off `undefined`; the Dashboard now defaults a missing `coverage` to an empty object, like the other engagement fields, and shows "No coverage data yet".
+
 ## [0.14.2] - 2026-12-21
 
 ### Security
