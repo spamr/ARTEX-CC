@@ -610,7 +610,7 @@ func cmdServe(args []string) {
 		// that could carry the old engagement's settings onto an unrelated one or
 		// silently repoint a mismatched DSN. Leave the fix to the operator.
 		slog.Error("the engagement in .artex.json no longer exists; tools will refuse every target until this is fixed. "+
-			"Run `artex-cc init` to start a new engagement, or point .artex.json at an existing one with switch_engagement",
+			"Run `artex-cc init` to start a new engagement, or point .artex.json at an existing engagement",
 			"task_id", engCfg.TaskID)
 	}
 
