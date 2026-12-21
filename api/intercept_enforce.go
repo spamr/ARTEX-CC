@@ -1403,7 +1403,7 @@ func checkCommand(ctx context.Context, store tools.Store, taskID int64, cmd stri
 	}
 	if len(denied) > 0 {
 		return "Blocked by the ARTEX scope gate: " + strings.Join(denied, "; ") +
-			". Only targets in the approved engagement scope may be named; ask the operator to approve them on the Scope tab, or add them with add_task_scope and wait for approval.", RiskReport{}, nil
+			". Only targets in the approved engagement scope may be named; ask the operator to approve them on the web UI Scope page, or add them with add_task_scope and wait for approval.", RiskReport{}, nil
 	}
 	if err := gctx.Err(); err != nil {
 		return failed(err)
