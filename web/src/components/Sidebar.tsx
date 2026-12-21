@@ -59,7 +59,7 @@ export function Sidebar({ mobileOpen, onMobileClose }: SidebarProps) {
     refetchInterval: 30_000,
   })
 
-  const { data: scopeEntries } = useQuery({
+  const { data: scopeEntries, isError: scopeError } = useQuery({
     queryKey: ['scope'],
     queryFn: getScope,
     refetchInterval: 30_000,
@@ -77,7 +77,7 @@ export function Sidebar({ mobileOpen, onMobileClose }: SidebarProps) {
       }
     }
   }
-  const pendingScope = scopeEntries?.filter((e) => e.pending).length ?? 0
+  const pendingScope = scopeError ? 0 : (scopeEntries?.filter((e) => e.pending).length ?? 0)
   if (pendingScope > 0) {
     badges.scope = { count: pendingScope, urgent: true }
   }

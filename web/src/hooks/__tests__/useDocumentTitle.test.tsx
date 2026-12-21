@@ -99,6 +99,7 @@ describe('useDocumentTitle', () => {
       '/credentials': 'Credentials',
       '/report': 'Report',
       '/tasks': 'Tasks',
+      '/scope': 'Scope',
       '/chat': 'Chat',
       '/agents': 'Agents',
       '/mcp-servers': 'MCP Servers',
