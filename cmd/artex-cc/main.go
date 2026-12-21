@@ -228,10 +228,11 @@ type engagementLookup interface {
 }
 
 // configuredEngagementMissing reports whether the engagement named in
-// .artex.json no longer exists. A taskID of 0 means no engagement is
-// configured, which is not "missing". A lookup error is returned unchanged so
-// the caller can distinguish a transient database failure (which should stop
-// startup) from a genuinely deleted engagement (which should not).
+// .artex.json does not exist in this database, because it was deleted or
+// because the DSN points at another database. A taskID of 0 means no
+// engagement is configured, which is not "missing". A lookup error is returned
+// unchanged so the caller can tell a database failure (which should stop
+// startup) from a missing engagement (which should not).
 func configuredEngagementMissing(ctx context.Context, s engagementLookup, taskID int64) (bool, error) {
 	if taskID <= 0 {
 		return false, nil
@@ -605,12 +606,15 @@ func cmdServe(args []string) {
 		os.Exit(1)
 	}
 	if missingEngagement {
-		// Fail closed and loud: the engagement in .artex.json was deleted. Tools
-		// refuse every target in this state. Don't rebind or rewrite .artex.json:
-		// that could carry the old engagement's settings onto an unrelated one or
-		// silently repoint a mismatched DSN. Leave the fix to the operator.
-		slog.Error("the engagement in .artex.json no longer exists; tools will refuse every target until this is fixed. "+
-			"Run `artex-cc init` to start a new engagement, or point .artex.json at an existing engagement",
+		// Fail closed and loud: the engagement in .artex.json is not in this
+		// database, either deleted or behind the wrong DSN. Tools refuse every
+		// target in this state. Don't rebind or rewrite .artex.json: that could
+		// carry the old engagement's settings onto an unrelated one or silently
+		// repoint a mismatched DSN. Leave the fix to the operator, and name the
+		// DSN first, since `init` would overwrite a .artex.json that is right.
+		slog.Error("the engagement in .artex.json does not exist in this database; tools will refuse every target until this is fixed. "+
+			"Check that ARTEX_PG (or --pg) points at the database the engagement was created in. "+
+			"If it does, run `artex-cc init` to start a new engagement, or point .artex.json at an existing engagement",
 			"task_id", engCfg.TaskID)
 	}
 

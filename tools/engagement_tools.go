@@ -201,7 +201,7 @@ func makeDeleteEngagement(store Store, activeTaskID int64) Tool {
 		Category: CategoryEngagement,
 		Description: "Delete an engagement and all its data (nodes, edges, findings, credentials, coverage, assets, constraints). " +
 			"This is irreversible. Both task_id and confirm=true are required. " +
-			"The engagement this server is bound to cannot be deleted; switch_engagement to another one first.",
+			"The active engagement cannot be deleted; switch_engagement to another one first.",
 		Schema: obj(map[string]any{
 			"task_id": intp("task id of the engagement to delete"),
 			"confirm": map[string]any{"type": "boolean", "description": "must be true to confirm deletion"},
