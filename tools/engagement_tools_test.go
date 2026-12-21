@@ -18,6 +18,7 @@ type engagementMockStore struct {
 	completeErr  error
 	updateErr    error
 	deleteErr    error
+	deleteCalled bool
 	activityList []TimelineEntry
 	activityErr  error
 	coverageGaps *CoverageGaps
@@ -49,6 +50,7 @@ func (m *engagementMockStore) UpdateEngagement(_ context.Context, _ int64, _, _ 
 }
 
 func (m *engagementMockStore) DeleteEngagement(_ context.Context, _ int64) error {
+	m.deleteCalled = true
 	return m.deleteErr
 }
 
@@ -435,6 +437,29 @@ func TestDeleteEngagementStoreError(t *testing.T) {
 	}
 	if !r.IsError {
 		t.Fatal("expected error on store failure")
+	}
+}
+
+func TestDeleteEngagementActiveRefused(t *testing.T) {
+	t.Parallel()
+	ms := &engagementMockStore{deleteErr: fmt.Errorf("DeleteEngagement should not be reached")}
+	reg := NewRegistry()
+	// The server is bound to task 1; deleting it must be refused.
+	RegisterEngagementTools(reg, ms, 1, 1)
+
+	tool, _ := reg.Lookup("delete_engagement")
+	r, err := tool.Run(context.Background(), json.RawMessage(`{"task_id": 1, "confirm": true}`))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !r.IsError {
+		t.Fatal("expected error deleting the active engagement")
+	}
+	if !strings.Contains(r.Content, "active engagement") || !strings.Contains(r.Content, "switch_engagement") {
+		t.Errorf("expected active-engagement guard message, got: %s", r.Content)
+	}
+	if ms.deleteCalled {
+		t.Error("store.DeleteEngagement must not be called for the active engagement")
 	}
 }
 

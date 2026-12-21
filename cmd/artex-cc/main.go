@@ -223,6 +223,26 @@ func applyAgentScopeAutoApprove(ctx context.Context, s autoApproveStore, on bool
 	return nil
 }
 
+type engagementLookup interface {
+	GetEngagement(ctx context.Context, id int64) (*tools.EngagementDetail, error)
+}
+
+// configuredEngagementMissing reports whether the engagement named in
+// .artex.json no longer exists. A taskID of 0 means no engagement is
+// configured, which is not "missing". A lookup error is returned unchanged so
+// the caller can distinguish a transient database failure (which should stop
+// startup) from a genuinely deleted engagement (which should not).
+func configuredEngagementMissing(ctx context.Context, s engagementLookup, taskID int64) (bool, error) {
+	if taskID <= 0 {
+		return false, nil
+	}
+	eng, err := s.GetEngagement(ctx, taskID)
+	if err != nil {
+		return false, err
+	}
+	return eng == nil, nil
+}
+
 // allowedHosts resolves --allowed-host and ARTEX_ALLOWED_HOSTS. Each value may
 // hold several comma-separated hosts; flags win over the env var. stdio is
 // refused because it has no HTTP listener to put behind a proxy.
@@ -577,6 +597,21 @@ func cmdServe(args []string) {
 	if err != nil {
 		slog.Error("failed to open store", "err", err)
 		os.Exit(1)
+	}
+
+	missingEngagement, err := configuredEngagementMissing(ctx, s, engCfg.TaskID)
+	if err != nil {
+		slog.Error("failed to look up the configured engagement", "task_id", engCfg.TaskID, "err", err)
+		os.Exit(1)
+	}
+	if missingEngagement {
+		// Fail closed and loud: the engagement in .artex.json was deleted. Tools
+		// refuse every target in this state. Don't rebind or rewrite .artex.json:
+		// that could carry the old engagement's settings onto an unrelated one or
+		// silently repoint a mismatched DSN. Leave the fix to the operator.
+		slog.Error("the engagement in .artex.json no longer exists; tools will refuse every target until this is fixed. "+
+			"Run `artex-cc init` to start a new engagement, or point .artex.json at an existing one with switch_engagement",
+			"task_id", engCfg.TaskID)
 	}
 
 	auditLog, err := openAudit(*auditDir, *dataDir, engCfg.TaskID)
