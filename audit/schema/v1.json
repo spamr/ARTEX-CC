@@ -32,6 +32,7 @@
         "artex.http",
         "artex.tunnel",
         "artex.tcp",
+        "artex.oob",
         "artex.tool_call",
         "artex.hook",
         "artex.model_request",
@@ -167,6 +168,12 @@
     "artex.egress.chain": { "type": "string" },
     "artex.egress.details": { "type": "array", "items": { "type": "string" } },
     "artex.egress.occurrences": { "type": "integer", "minimum": 1 },
+    "artex.oob.protocol": { "type": "string" },
+    "artex.oob.subdomain": { "type": "string" },
+    "artex.oob.source_ip": { "type": "string" },
+    "artex.oob.interaction_id": { "type": "integer", "minimum": 1 },
+    "artex.oob.matched": { "type": "boolean" },
+
     "artex.traffic.host": { "type": "string" },
     "artex.traffic.deleted": { "type": "integer", "minimum": 0 },
     "artex.traffic.kept": { "type": "integer", "minimum": 0 },
@@ -222,6 +229,14 @@
     {
       "if": { "properties": { "event_name": { "enum": ["artex.tunnel", "artex.tcp"] } } },
       "then": { "properties": { "artex.stream": { "enum": ["target", "anthropic"] } } }
+    },
+    {
+      "if": { "properties": { "event_name": { "const": "artex.oob" } } },
+      "then": { "properties": { "artex.stream": { "const": "target" } } }
+    },
+    {
+      "if": { "$ref": "#/$defs/untruncated", "properties": { "event_name": { "const": "artex.oob" } } },
+      "then": { "required": ["artex.oob.protocol", "artex.oob.interaction_id", "artex.oob.matched"] }
     },
     {
       "if": { "properties": { "event_name": { "enum": ["artex.tool_call", "artex.hook"] } } },

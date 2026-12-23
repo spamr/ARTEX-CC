@@ -56,6 +56,8 @@ type mockStore struct {
 	wrapupMu            sync.Mutex
 	scopeChecks         [][]string
 	inScope             []string
+	oobMintedHosts      []string // of engagement 1
+	oobMintedErr        error
 	listFindingEvidence []tools.EvidenceBinding
 }
 
@@ -264,6 +266,30 @@ func (m *mockStore) CommandCapture(context.Context, int64, string) (*tools.Comma
 	return nil, nil
 }
 func (m *mockStore) EachCaptureInput(context.Context, time.Time, func([]byte)) error { return nil }
+
+func (m *mockStore) CreateOOBToken(_ context.Context, taskID int64, subdomain, domain, label string, findingID int64) (*tools.OOBToken, error) {
+	return &tools.OOBToken{ID: 1, TaskID: taskID, Subdomain: subdomain, Domain: domain, Label: label, FindingID: findingID}, nil
+}
+
+func (m *mockStore) ListOOBInteractions(context.Context, int64, tools.OOBInteractionFilter) ([]tools.OOBInteraction, error) {
+	return nil, nil
+}
+
+func (m *mockStore) GetOOBInteraction(context.Context, int64, int64) (*tools.OOBInteraction, error) {
+	return nil, nil
+}
+
+func (m *mockStore) OldestOOBToken(context.Context, int64, string) (time.Time, error) {
+	return time.Time{}, nil
+}
+
+func (m *mockStore) DroppedOOBInteractions(context.Context, int64, string) ([]tools.OOBDropped, error) {
+	return nil, nil
+}
+
+func (m *mockStore) OOBHostMinted(_ context.Context, taskID int64, host string) (bool, error) {
+	return taskID == 1 && slices.Contains(m.oobMintedHosts, host), m.oobMintedErr
+}
 
 func (m *mockStore) EvidenceCaptureCommands(context.Context, []string) (map[string]string, error) {
 	return nil, nil

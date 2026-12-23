@@ -39,6 +39,8 @@ traffic/rewrite/   Rule-based request/response rewriting
 traffic/hookvm/    Sandboxed expression evaluator for rewrite hooks
 evidence/          Evidence capture and storage
 report/            Markdown report generation with quality analysis
+oob/               Client of an interactsh server for out-of-band callbacks; fetches on demand and stores them per engagement
+oob/oobtest/       Stand-in interactsh server for tests
 egress/            Per-host pacing (ARTEX_NOISE_PROFILE) for proxy traffic and the enrich HTTP probe
 enrich/            DNS and HTTP enrichment logic
 ingest/            Scanner output parsers (nmap, nuclei, httpx, ffuf, masscan)
@@ -65,9 +67,9 @@ PostgreSQL is the only backend. Connection string comes from `--pg` or `ARTEX_PG
 
 ## Tool registration
 
-Tools are defined in `tools/`, grouped by file: `asset_tools.go`, `exploration_tools.go`, `finding_tools.go`, `credential_tools.go`, `scope_tools.go`, `engagement_tools.go`, `report_tools.go`, `traffic_tools.go`, `evidence_tools.go`, `enrich_tools.go`, `ingest_tools.go`, `activity_tools.go`, `intent_tools.go`, `changes_tools.go`, `target_change_tools.go`, `lease_tools.go`, `wrapup_tools.go`, `export_tools.go`.
+Tools are defined in `tools/`, grouped by file: `asset_tools.go`, `exploration_tools.go`, `finding_tools.go`, `credential_tools.go`, `scope_tools.go`, `engagement_tools.go`, `report_tools.go`, `traffic_tools.go`, `evidence_tools.go`, `enrich_tools.go`, `ingest_tools.go`, `activity_tools.go`, `intent_tools.go`, `changes_tools.go`, `target_change_tools.go`, `lease_tools.go`, `wrapup_tools.go`, `export_tools.go`, `oob_tools.go`.
 
-Each group has a `Register*Tools` function, and a new tool goes in its group's function. Most groups are called from `tools/register.go` (`RegisterAll`). Traffic tools are the exception: they depend on `*traffic.Traffic` and are registered separately in `cmd/artex-cc/main.go` when `--proxy` is set. Evidence tools also register separately (they need the evidence store). Both are registered again in `mcpserver/switch.go` when `switch_engagement` rebuilds the registry, and in `Catalog()` in `mcpserver/catalog.go`.
+Each group has a `Register*Tools` function, and a new tool goes in its group's function. Most groups are called from `tools/register.go` (`RegisterAll`). Traffic tools are the exception: they depend on `*traffic.Traffic` and are registered separately in `cmd/artex-cc/main.go` when `--proxy` is set. Evidence tools also register separately (they need the evidence store), and so do the out-of-band tools (`startOOB` in `cmd/artex-cc/oob.go`, when `--oob` is set). All of them are registered again in `mcpserver/switch.go` when `switch_engagement` rebuilds the registry, and in `Catalog()` in `mcpserver/catalog.go`.
 
 A `Tool` has `Name`, `Description`, `Category`, `Schema`, and `Run`. Set `Category` to one of `tools.Categories` (`tools/tool.go`); `mcpserver/catalog_test.go` fails on an unknown one. Schemas use the helpers in `tools/helpers.go` (`obj`, `str`, `enm`, etc.). Set `ReadOnly: true` on tools that don't modify state.
 

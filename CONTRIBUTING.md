@@ -48,7 +48,7 @@ Tools live in `tools/` and are grouped by file: `asset_tools.go`,
 `traffic_tools.go`, `evidence_tools.go`, `enrich_tools.go`, `ingest_tools.go`,
 `activity_tools.go`, `intent_tools.go`, `changes_tools.go`,
 `target_change_tools.go`, `lease_tools.go`, `wrapup_tools.go`,
-`export_tools.go`.
+`export_tools.go`, `oob_tools.go`.
 
 1. Write a `makeYourTool(store Store, ...) Tool` function in the appropriate
    file, following the pattern of the existing tools. Set its `Category` to
@@ -67,7 +67,8 @@ Most tool groups are registered in `RegisterAll` via their `Register*Tools`
 function. Traffic tools are the exception: they also depend on a
 `*traffic.Traffic` instance and are registered separately in `cmd/artex-cc/`
 when the `--proxy` flag is set. Evidence tools are registered there too, since
-they need the evidence store. Both are registered again in
+they need the evidence store, and so are the out-of-band tools, when `--oob` is
+set. All of them are registered again in
 `mcpserver/switch.go` when `switch_engagement` rebuilds the registry, and in
 `Catalog()` in `mcpserver/catalog.go`. Those files change only when you add a
 whole new group.

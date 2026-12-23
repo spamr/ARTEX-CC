@@ -19,7 +19,7 @@
 
 </div>
 
-ARTEX is an autonomous penetration testing platform that exposes [upstream ARTEX](https://github.com/BaaRai/ARTEX)'s pentest model as MCP tools Claude Code calls through your existing Claude subscription. Asset graph, exploration tracking, finding management, coverage recording, traffic capture, and report generation, exposed as 73 MCP tools. No separate LLM API key, no token budget, no agent loop of its own.
+ARTEX is an autonomous penetration testing platform that exposes [upstream ARTEX](https://github.com/BaaRai/ARTEX)'s pentest model as MCP tools Claude Code calls through your existing Claude subscription. Asset graph, exploration tracking, finding management, coverage recording, traffic capture, and report generation, exposed as 76 MCP tools. No separate LLM API key, no token budget, no agent loop of its own.
 
 A subscription is not required: Claude Code can also use an API key, or an Anthropic-compatible gateway set with `ANTHROPIC_BASE_URL`, and the MCP setup stays the same. With the recording proxy, make sure ARTEX [knows the gateway's host](https://artex-cc.com/docs/configuration/#claude-codes-own-api-traffic), or its requests are recorded as target traffic.
 

@@ -81,7 +81,7 @@ filebeat.inputs:
           test:
             - "2026-11-28T15:04:05.123456789Z"
 
-# Global, so it applies to every input. Most of ARTEX's alerts are on the agent stream; scope.out, domain.new, dest.exfil and body.large are on the target stream.
+# Global, so it applies to every input. Most of ARTEX's alerts are on the agent stream; scope.out, domain.new, dest.exfil, body.large and oob.unmatched are on the target stream.
 # Lets Elastic Security's prebuilt External Alerts rule promote them.
 processors:
   - add_fields:
@@ -105,7 +105,7 @@ Give the shipper a narrow API key: cluster `monitor`, and `auto_configure` plus 
 
 Retention: set `data_retention` on the data stream lifecycle, for example `7d` for `logs-artex.target-*` and less for an `anthropic` stream. ARTEX's own `ARTEX_AUDIT_RETENTION` (default `7d`) covers its local files only.
 
-Name only the active files in `paths`: rotated generations (`target.jsonl.<UTC time>`, older ones `.gz`) must not match. Most of ARTEX's alerts arrive on the `artex-agent` input; `scope.out`, `domain.new`, `dest.exfil` and `body.large` arrive on `artex-target`, beside the traffic they are about.
+Name only the active files in `paths`: rotated generations (`target.jsonl.<UTC time>`, older ones `.gz`) must not match. Most of ARTEX's alerts arrive on the `artex-agent` input; `scope.out`, `domain.new`, `dest.exfil`, `body.large` and `oob.unmatched` arrive on `artex-target`, beside the traffic they are about.
 
 ## Detections
 

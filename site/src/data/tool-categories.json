@@ -8,5 +8,6 @@
   "Engagement management": "Create, switch, update, close and delete engagements, inspect their status, activity and coverage gaps, and list connected sessions.",
   "Activity": "Read and write the engagement activity log.",
   "Reporting and export": "Generate the Markdown report and move engagements between servers.",
-  "Traffic": "Search, inspect, replay and export traffic captured by the recording proxy."
+  "Traffic": "Search, inspect, replay and export traffic captured by the recording proxy.",
+  "Out-of-band interactions": "Mint out-of-band interaction domains and read the DNS, HTTP and SMTP callbacks an interactsh server recorded, for blind and out-of-band testing."
 }

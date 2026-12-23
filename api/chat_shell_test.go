@@ -403,6 +403,41 @@ func TestCommandTargetsSocatCommands(t *testing.T) {
 	}
 }
 
+func TestCheckCommandAllowsMintedOOBHost(t *testing.T) {
+	minted := "chq4l0m2v8r1sabcde0123456789ab999.oob.example.com"
+	cmd := "curl http://target.htb/?x=http://" + minted + "/"
+	// Without the exception the minted out-of-band host is not in scope, so
+	// the command is blocked.
+	store := &mockStore{inScope: []string{"target.htb"}}
+	if msg, _, err := checkCommand(context.Background(), store, 1, cmd, Workspace{}); err != nil || msg == "" {
+		t.Fatalf("an unminted out-of-scope host should block the command: msg=%q err=%v", msg, err)
+	}
+	// Once the host carries a subdomain this engagement minted, it is allowed.
+	store = &mockStore{inScope: []string{"target.htb"}, oobMintedHosts: []string{minted}}
+	if msg, _, err := checkCommand(context.Background(), store, 1, cmd, Workspace{}); err != nil || msg != "" {
+		t.Errorf("a minted out-of-band host should be allowed: msg=%q err=%v", msg, err)
+	}
+	// It vouches for itself only, wherever it stands in the command.
+	for _, cmd := range []string{
+		"curl http://" + minted + "/ http://evil.example.net/",
+		"curl http://evil.example.net/ http://" + minted + "/",
+		"curl http://target.htb/?x=http://" + minted + "/ http://" + minted + "/ http://evil.example.net/",
+	} {
+		msg, _, err := checkCommand(context.Background(), store, 1, cmd, Workspace{})
+		if err != nil || !strings.Contains(msg, "evil.example.net") || strings.Contains(msg, minted) {
+			t.Errorf("%s: msg=%q err=%v; want only evil.example.net refused", cmd, msg, err)
+		}
+	}
+	if msg, _, err := checkCommand(context.Background(), store, 2, cmd, Workspace{}); err != nil || !strings.Contains(msg, minted) {
+		t.Errorf("another engagement's minted host: msg=%q err=%v; want it refused", msg, err)
+	}
+	// Not knowing whose the host is must not let the command run.
+	store.oobMintedErr = errors.New("database is down")
+	if msg, _, err := checkCommand(context.Background(), store, 1, "curl http://evil.example.net/", Workspace{}); err == nil && msg == "" {
+		t.Error("a failed lookup let the command run")
+	}
+}
+
 // assertLinear fails if run takes more than 8 times as long on the input
 // build makes for 4n bytes as on the one for n, where quadratic time takes
 // about 16. It times one run on the large input against four on the small

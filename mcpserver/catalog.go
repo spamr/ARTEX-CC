@@ -14,6 +14,7 @@ type CatalogEntry struct {
 	InputSchema   json.RawMessage `json:"inputSchema"`
 	ReadOnly      bool            `json:"readOnly"`
 	RequiresProxy bool            `json:"requiresProxy"`
+	RequiresOOB   bool            `json:"requiresOob"`
 }
 
 // SessionTools returns the tools the server adds on top of the registry.
@@ -34,8 +35,11 @@ func Catalog() []CatalogEntry {
 	proxyReg := tools.NewRegistry()
 	tools.RegisterTrafficTools(proxyReg, nil, nil, 0, 0, nil)
 
+	oobReg := tools.NewRegistry()
+	tools.RegisterOOBTools(oobReg, nil, nil, 0)
+
 	var out []CatalogEntry
-	add := func(t tools.Tool, requiresProxy bool) {
+	add := func(t tools.Tool, requiresProxy, requiresOOB bool) {
 		out = append(out, CatalogEntry{
 			Name:          t.Name,
 			Description:   t.Description,
@@ -43,13 +47,17 @@ func Catalog() []CatalogEntry {
 			InputSchema:   convertTool(t).RawInputSchema,
 			ReadOnly:      t.ReadOnly,
 			RequiresProxy: requiresProxy,
+			RequiresOOB:   requiresOOB,
 		})
 	}
 	for _, t := range all {
-		add(t, false)
+		add(t, false, false)
 	}
 	for _, t := range proxyReg.Tools() {
-		add(t, true)
+		add(t, true, false)
+	}
+	for _, t := range oobReg.Tools() {
+		add(t, false, true)
 	}
 	return out
 }

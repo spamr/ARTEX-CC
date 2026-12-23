@@ -47,7 +47,7 @@ transforms:
     condition: '."event_name" == "artex.alert"'
 ```
 
-`artex_by_stream.target`, `.agent` and `.anthropic` are the routed outputs; `artex_alerts` carries only ARTEX's alert records: `scope.out`, `domain.new`, `dest.exfil` and `body.large` from the `target` stream, the others from `agent`. Leave `anthropic` unconnected unless you mean to export it. Name only the active files: rotated generations (`target.jsonl.<UTC time>`, older ones `.gz`) must not match `include`.
+`artex_by_stream.target`, `.agent` and `.anthropic` are the routed outputs; `artex_alerts` carries only ARTEX's alert records: `scope.out`, `domain.new`, `dest.exfil`, `body.large` and `oob.unmatched` from the `target` stream, the others from `agent`. Leave `anthropic` unconnected unless you mean to export it. Name only the active files: rotated generations (`target.jsonl.<UTC time>`, older ones `.gz`) must not match `include`.
 
 ## Sinks
 

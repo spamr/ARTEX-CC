@@ -21,7 +21,7 @@ ARTEX does not contain any vendor client. It writes the [audit log](/docs/config
 
 | File | Records |
 |---|---|
-| `target.jsonl` | `artex.http` for every exchange the recording proxy records, `artex.tunnel` for a host it passes through unrecorded, `artex.tcp` for every stream the SOCKS5 listener relays, and the `scope.out`, `domain.new`, `dest.exfil` and `body.large` alerts |
+| `target.jsonl` | `artex.http` for every exchange the recording proxy records, `artex.tunnel` for a host it passes through unrecorded, `artex.tcp` for every stream the SOCKS5 listener relays, `artex.oob` for every out-of-band callback stored, and the `scope.out`, `domain.new`, `dest.exfil`, `body.large` and `oob.unmatched` alerts |
 | `agent.jsonl` | `artex.tool_call` for every MCP tool call, `artex.claude_login` for web UI Claude sign-ins and account removals, and every other alert (`artex.alert`). Claude Code hook events are reserved in the schema but not emitted |
 | `anthropic.jsonl` | `artex.model_request` for every Claude Code API exchange through the proxy: model, token counts, status, latency. The prompt appears only as a keyed hash, and bodies never |
 
@@ -52,10 +52,11 @@ Detections run inside ARTEX, so a backend only needs to alert on `event_name == 
 
 | `security_rule.name` | Severity | Raised when |
 |---|---|---|
-| `scope.out` | `warning`, `notice` for a [near miss](/docs/configuration/#near-misses) | A request, CONNECT or SOCKS5 connection goes to a host outside the scope and the [scope policy](/docs/configuration/#scope-policy) flags or blocks it. On `target.jsonl`, as are the next three; the others are on `agent.jsonl` |
+| `scope.out` | `warning`, `notice` for a [near miss](/docs/configuration/#near-misses) | A request, CONNECT or SOCKS5 connection goes to a host outside the scope and the [scope policy](/docs/configuration/#scope-policy) flags or blocks it. On `target.jsonl`, as are the next four; the others are on `agent.jsonl` |
 | `domain.new` | `info` | An engagement's [first request](/docs/configuration/#new-domains) to an in-scope host of a registered domain |
 | `dest.exfil` | `high` | A request, CONNECT or SOCKS5 connection goes to a [known exfiltration service](/docs/configuration/#exfiltration-alerts), such as a paste site or webhook catcher |
 | `body.large` | `warning`, `high` with `scope.out` | A request body or SOCKS5 connection sends more than 64 KiB to a host outside the scope |
+| `oob.unmatched` | `notice` | An [out-of-band callback](/docs/configuration/#out-of-band-interactions) arrives for a name no live engagement minted, and is not stored |
 | `egress.proxy_refused` | `high` | The proxy refuses a destination internal to ARTEX, such as its database or a cloud metadata address |
 | `audit.tamper` | `high` | Every `traffic_clear` call, failed ones included, since it deletes recorded traffic |
 | `egress.scope_dns_moved` | `warning` | With `ARTEX_EXEC_EGRESS=scope`, an in-scope domain resolves to an address outside its pinned addresses and the IP scope |

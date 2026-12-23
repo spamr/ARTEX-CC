@@ -77,6 +77,7 @@ Set the categorization fields from the event:
 |---|---|---|---|
 | `artex.http`, `artex.model_request` | `event` | `web` | `access` |
 | `artex.tunnel`, `artex.tcp` | `event` | `network` | `connection`, `end` |
+| `artex.oob` | `event` | `network` | `connection` |
 | `artex.tool_call` | `event` | `api` | `change` when `artex.tool.mutating` is true, else `access` |
 | `artex.alert` | `alert` | `intrusion_detection` | `denied` when `artex.policy_action` is `block` or `artex.egress.action` is `refused` or `dropped`, else `info` |
 | `artex.claude_login` | `event` | `authentication` | `start` when the outcome is `started`, else `end`; `info` for `removed` |
@@ -115,6 +116,15 @@ The address, identity, duration and error rows above apply. Set `network.transpo
 | `artex.tcp.bytes_sent` | `source.bytes` | Source to destination |
 | `artex.tcp.bytes_received` | `destination.bytes` | Destination to source |
 | `artex.tunnel.bytes_sent`, `artex.tunnel.bytes_received` | `source.bytes`, `destination.bytes` | Reserved |
+
+### Out-of-band callbacks
+
+On `artex.oob` records and `oob.unmatched` alerts:
+
+| ARTEX | ECS | Notes |
+|---|---|---|
+| `artex.oob.protocol` | `network.protocol` | |
+| `artex.oob.source_ip` | `source.address`, `source.ip` | For `dns`, usually the target's resolver |
 
 ### Tool calls and sign-ins
 
@@ -191,6 +201,15 @@ Tags: `network` and `communicate`.
 CIM defines `bytes_out` as what the reporting device transmitted and `bytes_in` as what it received. ARTEX relays both ways, so either reading is possible. This page counts from the client's side, with `bytes_out` going to the target. That is our choice, not Splunk's.
 
 Set `transport` to `tcp`, `vendor_product` as above, and `action` to `allowed` when `error.type` is absent. `app` is the application protocol here, which ARTEX does not record for these events.
+
+### Network Traffic: `artex.oob`
+
+Tags: `network` and `communicate`. ARTEX does not record which server the callback reached, so there is no `dest`.
+
+| ARTEX | CIM All_Traffic | Notes |
+|---|---|---|
+| `artex.oob.protocol` | `app` | |
+| `artex.oob.source_ip` | `src`, `src_ip` | On an `oob.unmatched` alert, only `src` |
 
 ### Alerts: `artex.alert`
 
@@ -327,7 +346,7 @@ These need the `security_control` profile, which requires `action_id` in 1.3. Le
 | `server.port` | `evidences[].dst_endpoint.port` | |
 | `artex.egress.address` | `evidences[].dst_endpoint.ip` | |
 | `artex.registered_domain` | `evidences[].dst_endpoint.domain` | |
-| `client.address` | `evidences[].src_endpoint.ip` | |
+| `client.address`, `artex.oob.source_ip` | `evidences[].src_endpoint.ip` | |
 | `gen_ai.tool.name` | `evidences[].api.operation` | On `audit.tamper` |
 | `error.type`, `error.message` | `status_code`, `status_detail` | |
 
@@ -346,9 +365,9 @@ The class requires `src_endpoint`, and a tool call record has no client address.
 
 ### No OCSF counterpart
 
-`span_id`, `artex.truncated` (`metadata.is_truncated` from 1.6), `service.instance.id`, `deployment.environment`, `gen_ai.operation.name`, `gen_ai.response.id`, `gen_ai.response.finish_reasons`, `gen_ai.usage.cache_read.input_tokens`, `gen_ai.usage.cache_creation.input_tokens`, `security_rule.reference`, `artex.alert.sample_hosts`, `artex.egress.pinned_addresses`, and the fields in [No counterpart in any schema](#no-counterpart-in-any-schema). Put them in `unmapped`. In 1.3 to 1.8 the model fields go there too.
+`span_id`, `artex.truncated` (`metadata.is_truncated` from 1.6), `service.instance.id`, `deployment.environment`, `gen_ai.operation.name`, `gen_ai.response.id`, `gen_ai.response.finish_reasons`, `gen_ai.usage.cache_read.input_tokens`, `gen_ai.usage.cache_creation.input_tokens`, `security_rule.reference`, `artex.alert.sample_hosts`, `artex.egress.pinned_addresses`, `artex.oob.protocol`, and the fields in [No counterpart in any schema](#no-counterpart-in-any-schema). Put them in `unmapped`. In 1.3 to 1.8 the model fields go there too.
 
-`artex.claude_login`, `artex.heartbeat`, `artex.audit_config` and `artex.audit_pruned` are not mapped here, so `artex.claude_login.outcome` has no counterpart either.
+`artex.oob`, `artex.claude_login`, `artex.heartbeat`, `artex.audit_config` and `artex.audit_pruned` are not mapped here, so `artex.claude_login.outcome` has no counterpart either.
 
 ## CrowdStrike CPS
 
@@ -379,7 +398,7 @@ CPS 1.2.0 follows ECS 9.x, so the names are the ECS ones, with these rules on to
 | `service.instance.id` | `service.node.name` |
 | `deployment.environment` | `service.environment` |
 
-### Traffic, model requests, tool calls and sign-ins
+### Traffic, callbacks, model requests, tool calls and sign-ins
 
 | ARTEX | CPS |
 |---|---|
@@ -395,6 +414,8 @@ CPS 1.2.0 follows ECS 9.x, so the names are the ECS ones, with these rules on to
 | `artex.tcp.bytes_sent`, `artex.tcp.bytes_received` | `source.bytes`, `destination.bytes` |
 | `artex.tunnel.bytes_sent`, `artex.tunnel.bytes_received` (reserved) | `source.bytes`, `destination.bytes` |
 | `artex.anthropic.request_id` | `http.request.id` |
+| `artex.oob.protocol` | `network.protocol` |
+| `artex.oob.source_ip` | `source.address`, `source.ip` |
 | `gen_ai.operation.name`, `gen_ai.provider.name`, `gen_ai.request.model`, `gen_ai.response.model`, `gen_ai.response.id`, `gen_ai.response.finish_reasons`, `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens`, `gen_ai.usage.cache_read.input_tokens`, `gen_ai.tool.name`, `gen_ai.tool.call.id` | Same names |
 | `gen_ai.usage.cache_creation.input_tokens` | `gen_ai.usage.cache_write.input_tokens` |
 | `artex.claude_login.outcome` | `event.outcome`: `success` as is, `failure` and `timeout` as `failure`; leave the others unset |
@@ -466,6 +487,15 @@ These exist only under `Vendor.`, for example `Vendor.artex.policy_action`: `art
 
 Set `network.ip_protocol` to `TCP`; `NETWORK_HTTP` requires it with the method and application protocol. Google does not define the side `sent_bytes` is counted from; the table takes the principal's. Its usage guide says to leave `hostname` out when a URL is present, but its own `NETWORK_HTTP` example sets both.
 
+### Out-of-band callbacks
+
+On `artex.oob` records and `oob.unmatched` alerts:
+
+| ARTEX | UDM | Notes |
+|---|---|---|
+| `artex.oob.protocol` | `network.application_protocol` | `DNS`, `HTTP`, `HTTPS` or `SMTP` |
+| `artex.oob.source_ip` | `principal.ip` | |
+
 ### Tool calls
 
 | ARTEX | UDM | Notes |
@@ -509,6 +539,7 @@ Keep these under their own names, or in the target's place for unmapped fields.
 - **Record:** `severity_number` (the OpenTelemetry scale; use `severity_text`), `service.namespace`, `artex.engagement_id`.
 - **Attribution:** `artex.attribution.*_source`, `artex.attribution.*_trust`, `mcp.session.id`, `artex.task_id`, `artex.intent_id`, `artex.exploration_id`.
 - **Traffic:** `url.template` (the path with ids replaced, so not a real path), `artex.in_scope`, `artex.destination_class`, `artex.tunnel.reason`, `artex.tcp.truncated`.
+- **Out-of-band callbacks:** `artex.oob.interaction_id`, `artex.oob.matched`, `artex.oob.subdomain`.
 - **Models and tools:** `artex.time_to_first_token_ns`, `artex.prompt.hmac`, `artex.tool.mutating`, `artex.tool.args_hmac`.
 - **Alerts:** `artex.alert.distinct_hosts`, `artex.egress.reason`, `artex.egress.chain`, `artex.egress.details`, `artex.egress.occurrences`, `artex.traffic.host`, `artex.traffic.deleted`, `artex.traffic.kept`, `artex.traffic.deleted_tcp_streams`, `artex.traffic.kept_tcp_streams`.
 - **Heartbeat:** `artex.heartbeat.interval_s`, `artex.heartbeat.uptime_s`, `artex.heartbeat.events_total`, `artex.heartbeat.dropped_total`, `artex.heartbeat.write_errors_total`.

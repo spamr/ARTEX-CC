@@ -48,6 +48,9 @@ func (s *Server) switchEngagementTool() tools.Tool {
 			if s.traffic != nil {
 				tools.RegisterTrafficTools(reg, s.traffic, s.store, eng.ID, eng.ExplorationID, s.audit)
 			}
+			if s.oob != nil {
+				tools.RegisterOOBTools(reg, s.store, s.oob, eng.ID)
+			}
 
 			tools.KeepServeEngagement(reg, s.serveTaskID)
 

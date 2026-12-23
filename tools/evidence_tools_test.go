@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -601,6 +602,48 @@ func TestCaptureCommandOutputOutOfScope(t *testing.T) {
 	}
 	if !strings.Contains(r.Content, "out-of-scope") {
 		t.Errorf("expected out-of-scope error, got: %s", r.Content)
+	}
+}
+
+type mintedHostStore struct {
+	evidenceMockStore
+	minted string
+	err    error
+}
+
+func (m *mintedHostStore) IsInScope(_ context.Context, _ int64, target string) (bool, string, string, error) {
+	return target == "app.example.com", "no matching rule", "", nil
+}
+
+func (m *mintedHostStore) OOBHostMinted(_ context.Context, taskID int64, host string) (bool, error) {
+	return taskID == 1 && host == m.minted, m.err
+}
+
+// A payload carries the engagement's own callback host, which is in no scope.
+func TestCaptureCommandOutputAllowsMintedOOBHost(t *testing.T) {
+	t.Parallel()
+	const minted = "chq4l0m2v8r1sabcde00ybndrfg8ejkmc.oob.example.com"
+	for _, tc := range []struct {
+		name, command, refusal string
+		err                    error
+	}{
+		{name: "minted", command: "echo 'http://app.example.com/?u=http://" + minted + "/'"},
+		{name: "minted beside another host", command: "echo http://" + minted + "/ http://evil.example.net/", refusal: "evil.example.net"},
+		{name: "not minted", command: "echo http://other.oob.example.com/", refusal: "other.oob.example.com"},
+		{name: "lookup fails", command: "echo http://" + minted + "/", err: errors.New("database is down"), refusal: "database is down"},
+	} {
+		ms := &mintedHostStore{minted: minted, err: tc.err}
+		reg := NewRegistry()
+		RegisterEvidenceTools(reg, newEvidenceStore(t), ms, 1, 1, ExecConfig{}, nil)
+		tool, _ := reg.Lookup("capture_command_output")
+		in, _ := json.Marshal(map[string]string{"command": tc.command})
+		r, err := tool.Run(context.Background(), in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r.IsError != (tc.refusal != "") || !strings.Contains(r.Content, tc.refusal) {
+			t.Errorf("%s: error %v, %s; want refusal %q", tc.name, r.IsError, r.Content, tc.refusal)
+		}
 	}
 }
 
