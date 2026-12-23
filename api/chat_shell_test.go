@@ -403,6 +403,22 @@ func TestCommandTargetsSocatCommands(t *testing.T) {
 	}
 }
 
+func TestCheckCommandAllowsMintedOOBHost(t *testing.T) {
+	minted := "chq4l0m2v8r1sabcde0123456789ab999.oob.example.com"
+	cmd := "curl http://target.htb/?x=http://" + minted + "/"
+	// Without the exception the minted out-of-band host is not in scope, so
+	// the command is blocked.
+	store := &mockStore{inScope: []string{"target.htb"}}
+	if msg, _, err := checkCommand(context.Background(), store, 1, cmd, Workspace{}); err != nil || msg == "" {
+		t.Fatalf("an unminted out-of-scope host should block the command: msg=%q err=%v", msg, err)
+	}
+	// Once the host carries a subdomain this engagement minted, it is allowed.
+	store = &mockStore{inScope: []string{"target.htb"}, oobMintedHosts: []string{minted}}
+	if msg, _, err := checkCommand(context.Background(), store, 1, cmd, Workspace{}); err != nil || msg != "" {
+		t.Errorf("a minted out-of-band host should be allowed: msg=%q err=%v", msg, err)
+	}
+}
+
 // assertLinear fails if run takes more than 8 times as long on the input
 // build makes for 4n bytes as on the one for n, where quadratic time takes
 // about 16. It times one run on the large input against four on the small

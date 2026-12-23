@@ -134,6 +134,21 @@ type Store interface {
 	EvidenceCaptureCommands(ctx context.Context, evidenceIDs []string) (map[string]string, error)
 	EachCaptureInput(ctx context.Context, until time.Time, fn func(windows []byte)) error
 
+	// Out-of-band interactions. CreateOOBToken records a correlation subdomain
+	// oob_url handed out and the interactsh domain it was minted under; a
+	// nonzero findingID must name a live finding of taskID. ListOOBInteractions
+	// leaves out headers and body; GetOOBInteraction returns them, or nil when
+	// taskID has no interaction id. OOBHostMinted reports whether host is a full
+	// name taskID minted, or a name under one, which the scope checks on
+	// commands allow though it is not in scope.
+	CreateOOBToken(ctx context.Context, taskID int64, subdomain, domain, label string, findingID int64) (*OOBToken, error)
+	ListOOBInteractions(ctx context.Context, taskID int64, f OOBInteractionFilter) ([]OOBInteraction, error)
+	GetOOBInteraction(ctx context.Context, taskID, id int64) (*OOBInteraction, error)
+	OOBHostMinted(ctx context.Context, taskID int64, host string) (bool, error)
+	// OldestOOBToken is when taskID minted subdomain, or its first subdomain
+	// when that is empty, by this process's clock; zero when there is none.
+	OldestOOBToken(ctx context.Context, taskID int64, subdomain string) (time.Time, error)
+
 	// Engagement management
 	CompleteEngagement(ctx context.Context, taskID int64, summary string) error
 	UpdateEngagement(ctx context.Context, taskID int64, goal, description *string) error
@@ -681,6 +696,65 @@ type TaskFinding struct {
 	CreatedAt  time.Time `json:"created_at"`
 	Dismissed  bool      `json:"dismissed"`
 	MergedInto int64     `json:"merged_into,omitempty"`
+}
+
+// OOBToken is a correlation subdomain oob_url handed out. FindingID is the
+// finding the agent named when it asked for one, a hint only.
+type OOBToken struct {
+	ID        int64     `json:"id"`
+	TaskID    int64     `json:"task_id"`
+	Subdomain string    `json:"subdomain"`
+	Domain    string    `json:"domain,omitempty"`
+	Label     string    `json:"label,omitempty"`
+	FindingID int64     `json:"finding_id,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+// OOBHeader is one header line of an HTTP callback, in the order it arrived.
+type OOBHeader struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
+}
+
+// OOBInteraction is one callback fetched from the interactsh server.
+// TokenID is 0 when UniqueID names no subdomain oob_url handed out; Subdomain
+// and Label are then empty. Protocol is the server's; every other string, the
+// headers and the body were written by whoever sent the callback. BodySize is
+// the body's length before it was cut down.
+type OOBInteraction struct {
+	ID            int64       `json:"id"`
+	TokenID       int64       `json:"token_id,omitempty"`
+	Subdomain     string      `json:"subdomain,omitempty"`
+	Label         string      `json:"label,omitempty"`
+	Protocol      string      `json:"protocol"`
+	UniqueID      string      `json:"unique_id,omitempty"`
+	FullID        string      `json:"full_id,omitempty"`
+	SourceIP      string      `json:"source_ip,omitempty"`
+	QueryName     string      `json:"query_name,omitempty"`
+	DNSQType      string      `json:"dns_qtype,omitempty"`
+	HTTPMethod    string      `json:"http_method,omitempty"`
+	HTTPPath      string      `json:"http_path,omitempty"`
+	Headers       []OOBHeader `json:"headers,omitempty"`
+	Body          []byte      `json:"body,omitempty"`
+	BodySize      int64       `json:"body_size,omitempty"`
+	InScopeSource *bool       `json:"in_scope_source,omitempty"`
+	ReceivedAt    time.Time   `json:"received_at"`
+	RecordedAt    time.Time   `json:"recorded_at"`
+}
+
+// OOBInteractionFilter narrows ListOOBInteractions. SinceID keeps only
+// interactions with a larger id, so the last id read is the cursor for the
+// next call. Subdomain keeps one token's interactions. Unmatched keeps only
+// those tied to no token; the on-demand listener never stores such a callback
+// (an unmatched one is dropped and alerted instead), so this is a store-level
+// filter the oob_interactions tool does not expose. Limit defaults to 50 and
+// is capped at 500.
+type OOBInteractionFilter struct {
+	SinceID   int64
+	Subdomain string
+	Protocol  string
+	Unmatched bool
+	Limit     int
 }
 
 // EvidenceAlreadyBoundError is what BindFindingEvidence returns when another

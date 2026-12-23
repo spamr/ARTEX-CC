@@ -347,6 +347,26 @@ func (m *mockStore) EachCaptureInput(_ context.Context, _ time.Time, _ func([]by
 	return nil
 }
 
+func (m *mockStore) CreateOOBToken(_ context.Context, taskID int64, subdomain, domain, label string, findingID int64) (*OOBToken, error) {
+	return &OOBToken{ID: 1, TaskID: taskID, Subdomain: subdomain, Domain: domain, Label: label, FindingID: findingID}, nil
+}
+
+func (m *mockStore) ListOOBInteractions(_ context.Context, _ int64, _ OOBInteractionFilter) ([]OOBInteraction, error) {
+	return nil, nil
+}
+
+func (m *mockStore) GetOOBInteraction(_ context.Context, _, _ int64) (*OOBInteraction, error) {
+	return nil, nil
+}
+
+func (m *mockStore) OldestOOBToken(context.Context, int64, string) (time.Time, error) {
+	return time.Time{}, nil
+}
+
+func (m *mockStore) OOBHostMinted(_ context.Context, _ int64, _ string) (bool, error) {
+	return false, nil
+}
+
 func (m *mockStore) FindingTrafficCount(_ context.Context, _ int64) (int, error) {
 	return 0, nil
 }

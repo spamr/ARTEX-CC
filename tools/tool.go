@@ -23,6 +23,7 @@ const (
 	CategoryActivity    = "Activity"
 	CategoryReporting   = "Reporting and export"
 	CategoryTraffic     = "Traffic"
+	CategoryOOB         = "Out-of-band interactions"
 )
 
 // Categories lists every tool category in catalog order.
@@ -37,6 +38,7 @@ var Categories = []string{
 	CategoryActivity,
 	CategoryReporting,
 	CategoryTraffic,
+	CategoryOOB,
 }
 
 // Tool is an MCP tool definition with its JSON Schema and handler function.

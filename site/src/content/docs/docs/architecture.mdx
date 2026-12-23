@@ -60,6 +60,8 @@ ARTEX-CC/
 ├── enrich/            DNS and HTTP enrichment
 ├── ingest/            Scanner output parsers (nmap, nuclei, httpx, ffuf, masscan)
 ├── report/            Markdown report generation with quality analysis
+├── oob/               interactsh client: fetches out-of-band callbacks on demand and stores them per engagement
+│   └── oobtest/       Stand-in interactsh server for tests
 ├── egress/            Per-host pacing (ARTEX_NOISE_PROFILE) for proxy traffic and the enrich HTTP probe
 ├── redact/            Masks secrets in text and JSON, for ARTEX_MCP_MASK_CREDENTIALS
 ├── internal/fsperm/   Restricts files written by earlier versions to their owner

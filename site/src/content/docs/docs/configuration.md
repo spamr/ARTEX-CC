@@ -49,6 +49,7 @@ artex-cc init --pg "postgres://localhost/ccartex" --goal "Bug bounty: corp.examp
 | `--allowed-host HOST` | Accept `HOST` from a same-host reverse proxy, in the `Host` header and in the `Origin` of web UI writes (or `ARTEX_ALLOWED_HOSTS`). Repeat the flag or separate hosts with commas. Forces `--auth` with `--web`, requires `ARTEX_MCP_TOKEN` without it, and `serve --stdio` refuses to start with it. See [Behind a reverse proxy](/docs/web-ui/#behind-a-reverse-proxy) | none |
 | `--proxy ADDR` | Start the recording MITM proxy on `ADDR`, such as `127.0.0.1:8788`. A bare `:8788` binds loopback only. A non-loopback address such as `0.0.0.0:8788` requires `ARTEX_PROXY_AUTH`, logs a warning, and answers clients other than loopback with 407 unless they send those credentials. See [Recording proxy](#recording-proxy) | off |
 | `--socks5 ADDR` | Start a [SOCKS5 listener](#socks5-listener) on `ADDR`, such as `127.0.0.1:1080`, that records the raw TCP streams it relays (or `ARTEX_SOCKS5`). Needs `--proxy`. A bare `:1080` binds loopback only; a non-loopback address requires `ARTEX_PROXY_AUTH`, like `--proxy` | off |
+| `--oob URL` | Register with the self-hosted interactsh server at `URL` for [out-of-band interactions](#out-of-band-interactions) and register the `oob_url`, `oob_interactions` and `oob_interaction` tools (or `ARTEX_OOB_URL`) | off |
 | `--data DIR` | Directory for traffic, evidence and the engagement config | `.` |
 | `--audit-dir DIR` | Directory for the [audit log](#audit-log) (or `ARTEX_AUDIT_DIR`). The audit log is always on | `<data>/audit` |
 | `--claude-bin PATH` | `claude` CLI used by the web UI chat (or `ARTEX_CLAUDE_BIN`) | `claude` |
@@ -591,6 +592,42 @@ A few bundled services share a host with ordinary use and are listed by path, su
 - an upload split into requests of 64 KiB or less.
 
 When one tagged client raises `scope.out` and `body.large` within five minutes, the second is raised to `high`, with `artex.alert.correlation` `exfil.out_of_scope_body`. A large upload over a new connection is therefore `high` at once. One that passes 64 KiB more than five minutes after its tunnel or SOCKS5 connection was opened stays `warning` unless the client raised another `scope.out` since. For five minutes after a large upload, the client's other `scope.out` alerts are `high` too, one record per host as usual. Untagged traffic is never correlated. With `observe`, `scope.out` is not raised, so `body.large` stays `warning`.
+
+## Out-of-band interactions
+
+`--oob URL` (or `ARTEX_OOB_URL`) points ARTEX at a self-hosted [interactsh](https://github.com/projectdiscovery/interactsh) server and registers the `oob_url`, `oob_interactions` and `oob_interaction` tools, for blind and out-of-band testing (SSRF, blind XSS, out-of-band command injection, blind SQLi, XXE). ARTEX is only a client: it binds no listener of its own and does not reuse the recording proxy's CA. `oob_url` mints a fresh 33-character correlation subdomain to plant in a payload; when a target resolves or connects to it, the interactsh server records the callback, and `oob_interactions` lists it.
+
+Callbacks are **fetched on demand**: each time an agent calls `oob_interactions`, ARTEX polls the server once, stores the new callbacks under the engagement that minted each correlation subdomain, prunes, and lists them. A self-hosted interactsh server (its default retention is 30 days) holds callbacks until the next fetch. These fetches go straight to the interactsh server and are **not** sent through the recording proxy, or any other proxy that `HTTPS_PROXY` names, so they do not appear in the `traffic_*` store.
+
+The server drops callbacks as it hands them over, so a fetch runs to the end even when the client that asked for it times out or disconnects, and `serve` waits up to `--timeout` for one before it exits. Callbacks the database does not take are held in memory and stored on the next fetch or at exit. Docker kills a container 10 seconds after asking it to stop, so `docker-compose.oob.yml` raises that to 90.
+
+An empty list only means something if nothing was lost, so `oob_interactions` adds `warnings` to its result when something may have been:
+
+- The interactsh server had lost its state, for example in a restart, and ARTEX registered again. Names minted before work again, but callbacks to them until then may be gone. This is kept in `oob-session.json`, so later runs report it too; the rest is counted since `serve` started.
+- A fetch got no whole reply from the server.
+- A callback was not stored: it was over 4 MiB as the server sends it (about 3 MiB of request), past the 256 MiB or 50,000 callbacks kept from one fetch, unreadable, or refused by the database. The other callbacks of that fetch are kept. The server does not say which name such a callback was for.
+- Fetched callbacks are still waiting to be stored.
+
+A loss only concerns names minted before it, so warnings older than every name listed are left out. Pass `subdomain` to check a single name: a target that sends an oversized request on purpose does not cast doubt on names minted later.
+
+`oob_url` checks the registration first and returns an error, minting nothing, when the server cannot be reached, since callbacks to that name would be lost.
+
+A blind callback proves only that the target reached your listener; on its own it does not prove a goal. Back a finding with the request that triggered it (`bind_finding_traffic`) or with captured output.
+
+| Variable | Purpose | Default |
+|----------|---------|---------|
+| `ARTEX_OOB_URL` | The interactsh server to register with; same as `--oob`, and the flag wins when both are set | off |
+| `ARTEX_OOB_TOKEN` | The server's auth token (`interactsh-server -token`; its `-auth` takes no value and makes up a token instead). A refused token stops `serve`; a server that is merely unreachable does not, and `oob_url` and `oob_interactions` register once it is back | none |
+| `ARTEX_OOB_DOMAIN` | The domain minted correlation names are built under, when it differs from the `ARTEX_OOB_URL` host (a server reached through another name). `serve` refuses an IP address, since no name under one resolves | the URL host |
+| `ARTEX_OOB_HOSTED_OK` | Allow a shared public interactsh server (`oast.pro`, `oast.live`, `oast.site`, `oast.online`, `oast.fun`, `oast.me`, `interact.sh`, `interactsh.com`). `serve` otherwise refuses one — in both `ARTEX_OOB_URL` and `ARTEX_OOB_DOMAIN`, before registering — since callbacks there are visible to the server's operator and other users | off |
+| `ARTEX_OOB_RETENTION` | How long stored callbacks are kept, a Go duration that may start with days such as `7d`; `0` keeps them forever | `30d` |
+| `ARTEX_OOB_MAX` | The most callbacks to keep per engagement, the oldest pruned past it; `0` means no cap | `10000` |
+
+Retention and the cap are applied per engagement on each fetch, including the engagement whose tokens a callback matched even after `switch_engagement` has moved `serve` to another. A callback whose correlation subdomain matches no token any live engagement minted — for example one that arrives after its engagement was deleted — is reported as unmatched in a `oob.unmatched` [audit alert](#audit-log) and is not stored.
+
+### Scope gate exception
+
+Once an engagement has scope rules, the [chat-shell scope gate](/docs/web-ui/) and `capture_command_output` refuse a command that names a host outside the approved scope. A command may still name a host carrying one of **this engagement's own** minted correlation subdomains, so an agent can plant its callback domain in a payload. The exception is narrow: it matches only the exact 33-character subdomains this engagement minted with `oob_url` (looked up in the `oob_tokens` table), not the bare interactsh domain or a wildcard under it. A minted subdomain embeds a correlation id unique to this server registration, so it cannot stand in for a real target.
 
 ## Proxy CA trust
 

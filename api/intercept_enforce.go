@@ -1410,9 +1410,18 @@ func checkCommand(ctx context.Context, store tools.Store, taskID int64, cmd stri
 	}
 	var denied []string
 	for i, c := range checks {
-		if !c.InScope {
-			denied = append(denied, fmt.Sprintf("%s (%s)", targets[i], c.Reason))
+		if c.InScope {
+			continue
 		}
+		// A host carrying one of this engagement's own minted correlation
+		// subdomains is the agent's out-of-band listener, not a target: allow
+		// it so a payload can plant it, though it is not in the approved scope.
+		if minted, err := store.OOBHostMinted(gctx, taskID, targets[i]); err != nil {
+			return failed(err)
+		} else if minted {
+			continue
+		}
+		denied = append(denied, fmt.Sprintf("%s (%s)", targets[i], c.Reason))
 	}
 	if len(denied) > 0 {
 		return "Blocked by the ARTEX scope gate: " + strings.Join(denied, "; ") +

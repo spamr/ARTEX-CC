@@ -403,6 +403,15 @@ func makeCaptureCommandOutput(es *evidence.Store, store Store, taskID int64, ec 
 					return errResult(fmt.Sprintf("scope check for %q: %s", target, err.Error())), nil
 				}
 				if !inScope {
+					// A name this engagement minted with oob_url is its own
+					// callback listener, not a target.
+					minted, err := store.OOBHostMinted(ctx, taskID, target)
+					if err != nil {
+						return errResult(fmt.Sprintf("scope check for %q: %s", target, err.Error())), nil
+					}
+					if minted {
+						continue
+					}
 					return errResult(fmt.Sprintf("command targets out-of-scope host %q: %s", target, reason)), nil
 				}
 			}

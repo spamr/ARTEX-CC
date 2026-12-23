@@ -54,23 +54,24 @@
 
   <rect x="320.5" y="36.5" width="300" height="400" rx="5" class="box"/>
   <text x="336" y="61" class="h">artex-cc serve</text>
-  <text x="604" y="61" class="r">73 tools</text>
+  <text x="604" y="61" class="r">76 tools</text>
   <text x="336" y="79">no LLM, no API key</text>
   <line x1="321" y1="93.5" x2="620" y2="93.5" class="rule"/>
 
   <g>
     <text x="336" y="117" class="b">Exploration graph</text><line x1="528" y1="113.5" x2="582" y2="113.5" class="lead"/><text x="604" y="117" class="r b">20</text>
-    <text x="336" y="137" class="b">Engagement management</text><line x1="528" y1="133.5" x2="582" y2="133.5" class="lead"/><text x="604" y="137" class="r b">12</text>
-    <text x="336" y="157" class="b">Traffic*</text><line x1="528" y1="153.5" x2="582" y2="153.5" class="lead"/><text x="604" y="157" class="r b">11</text>
-    <text x="336" y="177" class="b">Assets and scope</text><line x1="528" y1="173.5" x2="582" y2="173.5" class="lead"/><text x="604" y="177" class="r b">8</text>
-    <text x="336" y="197" class="b">Findings</text><line x1="528" y1="193.5" x2="582" y2="193.5" class="lead"/><text x="604" y="197" class="r b">5</text>
-    <text x="336" y="217" class="b">Evidence</text><line x1="528" y1="213.5" x2="582" y2="213.5" class="lead"/><text x="604" y="217" class="r b">5</text>
-    <text x="336" y="237" class="b">Enrichment and ingestion</text><line x1="528" y1="233.5" x2="582" y2="233.5" class="lead"/><text x="604" y="237" class="r b">5</text>
-    <text x="336" y="257" class="b">Reporting and export</text><line x1="528" y1="253.5" x2="582" y2="253.5" class="lead"/><text x="604" y="257" class="r b">3</text>
-    <text x="336" y="277" class="b">Credentials</text><line x1="528" y1="273.5" x2="582" y2="273.5" class="lead"/><text x="604" y="277" class="r b">2</text>
+    <text x="336" y="135" class="b">Engagement management</text><line x1="528" y1="131.5" x2="582" y2="131.5" class="lead"/><text x="604" y="135" class="r b">12</text>
+    <text x="336" y="153" class="b">Traffic*</text><line x1="528" y1="149.5" x2="582" y2="149.5" class="lead"/><text x="604" y="153" class="r b">11</text>
+    <text x="336" y="171" class="b">Assets and scope</text><line x1="528" y1="167.5" x2="582" y2="167.5" class="lead"/><text x="604" y="171" class="r b">8</text>
+    <text x="336" y="189" class="b">Findings</text><line x1="528" y1="185.5" x2="582" y2="185.5" class="lead"/><text x="604" y="189" class="r b">5</text>
+    <text x="336" y="207" class="b">Evidence</text><line x1="528" y1="203.5" x2="582" y2="203.5" class="lead"/><text x="604" y="207" class="r b">5</text>
+    <text x="336" y="225" class="b">Enrichment and ingestion</text><line x1="528" y1="221.5" x2="582" y2="221.5" class="lead"/><text x="604" y="225" class="r b">5</text>
+    <text x="336" y="243" class="b">Reporting and export</text><line x1="528" y1="239.5" x2="582" y2="239.5" class="lead"/><text x="604" y="243" class="r b">3</text>
+    <text x="336" y="261" class="b">Out-of-band interactions*</text><line x1="528" y1="257.5" x2="582" y2="257.5" class="lead"/><text x="604" y="261" class="r b">3</text>
+    <text x="336" y="279" class="b">Credentials</text><line x1="528" y1="275.5" x2="582" y2="275.5" class="lead"/><text x="604" y="279" class="r b">2</text>
     <text x="336" y="297" class="b">Activity</text><line x1="528" y1="293.5" x2="582" y2="293.5" class="lead"/><text x="604" y="297" class="r b">2</text>
   </g>
-  <text x="336" y="321" class="d">* registered with --proxy</text>
+  <text x="336" y="321" class="d">* registered with --proxy or --oob</text>
 
   <line x1="321" y1="336.5" x2="620" y2="336.5" class="rule"/>
   <text x="336" y="368" class="h">recording proxy</text>

@@ -130,7 +130,7 @@ writeFileSync(
   JSON.stringify({ tools: tools.length, categories: order.length, proxyOnly: tools.filter((t) => t.requiresProxy).length }) + '\n',
 );
 
-const diagramRows = 10;
+const diagramRows = 11;
 if (order.length !== diagramRows) {
   throw new Error(
     `the architecture diagram lays out ${diagramRows} category rows but the catalog has ${order.length}; adjust scripts/architecture.svg.tmpl and diagramRows`,
@@ -139,8 +139,8 @@ if (order.length !== diagramRows) {
 const tableRows = [...byCategory]
   .sort((a, b) => b.tools.length - a.tools.length)
   .map(({ name, tools: list }, i) => {
-    const y = 117 + i * 20;
-    const label = list.every((t) => t.requiresProxy) ? `${name}*` : name;
+    const y = 117 + i * 18;
+    const label = list.every((t) => t.requiresProxy || t.requiresOob) ? `${name}*` : name;
     return `    <text x="336" y="${y}" class="b">${label}</text><line x1="528" y1="${y - 3.5}" x2="582" y2="${y - 3.5}" class="lead"/><text x="604" y="${y}" class="r b">${list.length}</text>\n`;
   })
   .join('');

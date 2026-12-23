@@ -21,7 +21,7 @@ ARTEX does not contain any vendor client. It writes the [audit log](/docs/config
 
 | File | Records |
 |---|---|
-| `target.jsonl` | `artex.http` for every exchange the recording proxy records, `artex.tunnel` for a host it passes through unrecorded, `artex.tcp` for every stream the SOCKS5 listener relays, and the `scope.out`, `domain.new`, `dest.exfil` and `body.large` alerts |
+| `target.jsonl` | `artex.http` for every exchange the recording proxy records, `artex.tunnel` for a host it passes through unrecorded, `artex.tcp` for every stream the SOCKS5 listener relays, `artex.oob` for every out-of-band callback stored, and the `scope.out`, `domain.new`, `dest.exfil`, `body.large` and `oob.unmatched` alerts |
 | `agent.jsonl` | `artex.tool_call` for every MCP tool call, `artex.claude_login` for web UI Claude sign-ins and account removals, and every other alert (`artex.alert`). Claude Code hook events are reserved in the schema but not emitted |
 | `anthropic.jsonl` | `artex.model_request` for every Claude Code API exchange through the proxy: model, token counts, status, latency. The prompt appears only as a keyed hash, and bodies never |
 

@@ -83,6 +83,34 @@ jobs:
           go build ./...
           go vet ./...
 
+  interactsh:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.26.x"
+      - name: Install interactsh-server
+        run: go install github.com/projectdiscovery/interactsh/cmd/interactsh-server@v1.4.1
+      - name: Test the out-of-band client against it
+        run: |
+          "$(go env GOPATH)/bin/interactsh-server" -domain oob.example.test -token ci-token \
+            -ip 127.0.0.1 -listen-ip 127.0.0.1 -skip-acme -disable-update-check \
+            -dns-port 5353 -http-port 8081 -https-port 8443 -smtp-port 2525 -smtps-port 2587 \
+            -smtp-autotls-port 2465 -ldap-port 3389 >"$RUNNER_TEMP/interactsh.log" 2>&1 &
+          trap 'cat "$RUNNER_TEMP/interactsh.log"' ERR
+          curl -sS -o /dev/null --retry 30 --retry-delay 1 --retry-connrefused http://127.0.0.1:8081/
+          go test -count=1 -v -run '^TestAgainstRealInteractshServer$' ./oob | tee "$RUNNER_TEMP/test.log"
+          grep -q '^--- PASS: TestAgainstRealInteractshServer' "$RUNNER_TEMP/test.log"
+        env:
+          ARTEX_OOB_IT_URL: http://127.0.0.1:8081
+          ARTEX_OOB_IT_DOMAIN: oob.example.test
+          ARTEX_OOB_IT_TOKEN: ci-token
+          ARTEX_OOB_IT_HTTP: 127.0.0.1:8081
+          ARTEX_OOB_IT_DNS: 127.0.0.1:5353
+
   store-tests:
     runs-on: ubuntu-latest
     services:
