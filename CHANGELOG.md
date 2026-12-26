@@ -13,7 +13,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Graph: search, filters by kind and state, arrow keys to move between nodes, and the path that led to a selected node. The asset graph links services and endpoints to their hosts.
 - The shortcuts help lists the graph keys, and the login and setup forms can show the password.
 - Two audit alerts for data leaving through the recording proxy or the SOCKS5 listener (#375). `dest.exfil` (`high`) fires on a request or connection to a known paste site, webhook or request catcher, tunnel, anonymous file drop or messaging webhook, also when the egress policy blocked it and with no scope loaded, but not for a host in scope or on `ARTEX_EGRESS_ALLOW`. `ARTEX_EXFIL_DOMAINS` adds to the bundled list, exempts hosts or replaces it. `body.large` (`warning`) fires on a request body, or data sent over a SOCKS5 connection, of more than 64 KiB to a host outside the scope, but not on tunnels the proxy does not intercept, and is `high` when the same tagged client also raised `scope.out` within five minutes. See [Exfiltration alerts](https://artex-cc.com/docs/configuration/#exfiltration-alerts).
-- `serve --log-format json` (or `ARTEX_LOG_FORMAT=json`) writes the server log as one JSON object per line, with the `service.*` attributes of the audit records, for log shippers (#398). The recording proxy library's lines are JSON too, with URLs redacted, and the startup banner becomes one line without the setup token; `artex-cc web-info` shows it. The default stays plain text. See [Server log](https://artex-cc.com/docs/configuration/#server-log).
+- `serve --log-format json` (or `ARTEX_LOG_FORMAT=json`) writes the server log as one JSON object per line, with the `service.*` attributes of the audit records, for log shippers (#398). The recording proxy library's lines are JSON too, and the startup banner becomes one line without the setup token; `artex-cc web-info` shows it. The default stays plain text. See [Server log](https://artex-cc.com/docs/configuration/#server-log).
 - A `domain.new` audit alert (`info`) for an engagement's first request to an in-scope host of a registered domain, through the recording proxy or the SOCKS5 listener (#374). The domains reached are kept in the traffic index, so a restart, `traffic_clear` and traffic retention do not raise them again; those in traffic recorded before the upgrade count as reached. See [New domains](https://artex-cc.com/docs/configuration/#new-domains).
 
 ### Changed
@@ -47,6 +47,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Adding a goal with `set_goals` sets an engagement marked `achieved` back to `open` (#798). It stayed achieved with an open goal.
 - `goal_met` names the goals still open in its result (#798). It still completes the engagement, since stopping early can be intended.
 - The server log and the web UI's log page no longer show the full URL, with any token in its query, of the request that made the recording proxy stop intercepting a host (`MITM failed, falling back to passthrough`).
+- The recording proxy library's lines in the plain-text server log no longer show the full URL of a request that failed or was too large to buffer, with any token in it.
 
 ## [0.15.1] - 2026-12-25
 

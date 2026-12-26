@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	mproxy "github.com/lqqyt2423/go-mitmproxy/proxy"
 	"github.com/sirupsen/logrus"
@@ -35,7 +36,7 @@ func (b *syncBuffer) String() string {
 	return b.buf.String()
 }
 
-func captureProxyJSON(t *testing.T) *syncBuffer {
+func captureProxyLog(t *testing.T, start func(io.Writer)) *syncBuffer {
 	t.Helper()
 	std := logrus.StandardLogger()
 	formatter, out := std.Formatter, std.Out
@@ -44,14 +45,14 @@ func captureProxyJSON(t *testing.T) *syncBuffer {
 		logrus.SetOutput(out)
 	})
 	buf := &syncBuffer{}
-	LogProxyJSON(buf, nil)
+	start(buf)
 	return buf
 }
 
 func TestProxyLogJSON(t *testing.T) {
 	var buf bytes.Buffer
 	log := logrus.New()
-	log.SetFormatter(proxyLogJSON{[]slog.Attr{slog.String("service.name", "artex-cc")}})
+	log.SetFormatter(urlRedactor{proxyLogJSON{[]slog.Attr{slog.String("service.name", "artex-cc")}}})
 	log.SetOutput(&buf)
 	u, _ := url.Parse("https://bob:hunter2@h.test/reset?token=s3cret")
 	log.WithFields(logrus.Fields{"url": u, "err": &url.Error{Op: "Get", URL: u.String(), Err: io.EOF}}).
@@ -82,7 +83,7 @@ func TestProxyLogJSON(t *testing.T) {
 
 // go-mitmproxy logs the URL of a request whose upstream fails in an unusual
 // way.
-func TestProxyLogJSONOfFailedRequest(t *testing.T) {
+func TestProxyLogOfFailedRequest(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -99,23 +100,30 @@ func TestProxyLogJSONOfFailedRequest(t *testing.T) {
 			c.Close()
 		}
 	}()
-	buf := captureProxyJSON(t)
-	res, err := proxyClient(t, startProxy(t)).Get("http://" + ln.Addr().String() + "/reset?token=s3cret")
-	if err != nil {
-		t.Fatal(err)
-	}
-	res.Body.Close()
-	out := buf.String()
-	if !strings.Contains(out, "/reset?token=REDACTED") {
-		t.Errorf("the failed request was not logged: %s", out)
-	}
-	if strings.Contains(out, "s3cret") {
-		t.Errorf("log carries the token: %s", out)
-	}
-	for line := range strings.Lines(out) {
-		if !json.Valid([]byte(line)) {
-			t.Errorf("not JSON: %s", line)
-		}
+	for name, start := range map[string]func(io.Writer){
+		"text": LogProxyText,
+		"json": func(w io.Writer) { LogProxyJSON(w, nil) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			buf := captureProxyLog(t, start)
+			res, err := proxyClient(t, startProxy(t)).Get("http://" + ln.Addr().String() + "/reset?token=s3cret")
+			if err != nil {
+				t.Fatal(err)
+			}
+			res.Body.Close()
+			out := buf.String()
+			if !strings.Contains(out, "/reset?token=REDACTED") {
+				t.Errorf("the failed request was not logged: %s", out)
+			}
+			if strings.Contains(out, "s3cret") {
+				t.Errorf("log carries the token: %s", out)
+			}
+			for line := range strings.Lines(out) {
+				if json.Valid([]byte(line)) != (name == "json") {
+					t.Errorf("not %s: %s", name, line)
+				}
+			}
+		})
 	}
 }
 
@@ -148,5 +156,22 @@ func TestMITMFailureLogIsRedacted(t *testing.T) {
 	tr.maybePassthrough(f, &url.Error{Op: "Get", URL: u.String(), Err: errors.New("malformed HTTP response")})
 	if out := buf.String(); !strings.Contains(out, "MITM failed") || strings.Contains(out, "s3cret") {
 		t.Errorf("log = %s", out)
+	}
+}
+
+func TestProxyLogTextKeepsOtherLines(t *testing.T) {
+	e := &logrus.Entry{
+		Logger:  logrus.New(),
+		Time:    time.Now(),
+		Level:   logrus.ErrorLevel,
+		Message: "write tcp 127.0.0.1:1->127.0.0.1:2: broken pipe\n",
+		Data:    logrus.Fields{"in": "Proxy.attack", "host": "h.test:443", "n": 3, "err": io.EOF},
+	}
+	want, err := (&logrus.TextFormatter{}).Format(e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := (urlRedactor{&logrus.TextFormatter{}}).Format(e); err != nil || string(got) != string(want) {
+		t.Errorf("got %q, %v, want %q", got, err, want)
 	}
 }

@@ -42,6 +42,7 @@ func initServeLogging(w io.Writer, format string, debug bool) {
 		initJSONLogging(w, debug, processResource(0))
 	} else {
 		initLogging(w, debug)
+		traffic.LogProxyText(w)
 	}
 }
 

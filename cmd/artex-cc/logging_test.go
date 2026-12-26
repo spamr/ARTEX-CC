@@ -80,3 +80,18 @@ func TestAnnounceWebUI(t *testing.T) {
 		}
 	}
 }
+
+func TestServeTextLogRedactsURLs(t *testing.T) {
+	prev, formatter, out := slog.Default(), logrus.StandardLogger().Formatter, logrus.StandardLogger().Out
+	t.Cleanup(func() {
+		slog.SetDefault(prev)
+		logrus.SetFormatter(formatter)
+		logrus.SetOutput(out)
+	})
+	var buf bytes.Buffer
+	initServeLogging(&buf, "text", false)
+	logrus.Info("http://h.test/?token=s3cret")
+	if got := buf.String(); !strings.Contains(got, "token=REDACTED") || strings.Contains(got, "s3cret") {
+		t.Errorf("log = %s", got)
+	}
+}

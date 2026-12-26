@@ -16,13 +16,37 @@ import (
 	"github.com/sirupsen/logrus"
 )
 
-// LogProxyJSON makes go-mitmproxy, which logs through logrus, write its lines
-// to w as slog's JSON handler writes ARTEX's own, each with attrs. URLs in
-// them are redacted, since go-mitmproxy logs a failed request's in full. They
-// do not go through slog.Default, which also feeds the web UI's log page.
-func LogProxyJSON(w io.Writer, attrs []slog.Attr) {
-	logrus.SetFormatter(proxyLogJSON{attrs})
+// LogProxyText makes go-mitmproxy, which logs through logrus, write its lines
+// to w as text.
+func LogProxyText(w io.Writer) { logProxy(w, &logrus.TextFormatter{}) }
+
+// LogProxyJSON makes go-mitmproxy write its lines to w as slog's JSON handler
+// writes ARTEX's own, each with attrs. They do not go through slog.Default,
+// which also feeds the web UI's log page.
+func LogProxyJSON(w io.Writer, attrs []slog.Attr) { logProxy(w, proxyLogJSON{attrs}) }
+
+func logProxy(w io.Writer, f logrus.Formatter) {
+	logrus.SetFormatter(urlRedactor{f})
 	logrus.SetOutput(w)
+}
+
+// urlRedactor redacts the URLs in an entry before next formats it, since
+// go-mitmproxy logs a failed request's in full.
+type urlRedactor struct{ next logrus.Formatter }
+
+func (f urlRedactor) Format(e *logrus.Entry) ([]byte, error) {
+	data := make(logrus.Fields, len(e.Data))
+	for k, v := range e.Data {
+		if u, ok := v.(*url.URL); ok {
+			data[k] = redactedURL(u)
+		} else {
+			data[k] = redactURLs(fmt.Sprint(v))
+		}
+	}
+	return f.next.Format(&logrus.Entry{
+		Logger: e.Logger, Data: data, Time: e.Time, Level: e.Level, Caller: e.Caller,
+		Message: redactURLs(e.Message), Buffer: e.Buffer, Context: e.Context,
+	})
 }
 
 type proxyLogJSON struct{ attrs []slog.Attr }
@@ -37,13 +61,9 @@ func (f proxyLogJSON) Format(e *logrus.Entry) ([]byte, error) {
 	case e.Level == logrus.InfoLevel:
 		level = slog.LevelInfo
 	}
-	r := slog.NewRecord(e.Time, level, redactURLs(strings.TrimSpace(e.Message)), 0)
+	r := slog.NewRecord(e.Time, level, strings.TrimSpace(e.Message), 0)
 	for _, k := range slices.Sorted(maps.Keys(e.Data)) {
-		if u, ok := e.Data[k].(*url.URL); ok {
-			r.AddAttrs(slog.String(k, redactedURL(u)))
-		} else {
-			r.AddAttrs(slog.String(k, redactURLs(fmt.Sprint(e.Data[k]))))
-		}
+		r.AddAttrs(slog.Any(k, e.Data[k]))
 	}
 	var buf bytes.Buffer
 	err := slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: level}).WithAttrs(f.attrs).Handle(context.Background(), r)

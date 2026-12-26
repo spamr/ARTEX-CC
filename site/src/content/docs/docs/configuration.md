@@ -295,10 +295,12 @@ The same record, with `artex.audit_pruned.store`, reports what [traffic retentio
 
 `serve` writes its own log to stderr: startup, settings, warnings and errors. It is for operating ARTEX and is not the [audit log](#audit-log): it has no schema, nothing numbers its lines, and messages can change between versions. Alert on audit records, not on this log.
 
+In either format, URLs in the lines of the proxy library, go-mitmproxy, lose their credentials, query values and token-like path segments. An error can still quote what a target sent, such as a malformed response header.
+
 `--log-format json` (or `ARTEX_LOG_FORMAT=json`) writes each line as one JSON object with `time`, `level` (`DEBUG`, `INFO`, `WARN` or `ERROR`), `msg` and the line's own fields. Every line also carries `service.name`, `service.namespace`, `service.version`, `service.instance.id` and, when set, `deployment.environment`, with the values the audit records of the same process have, so a backend can join the two. In this format:
 
 - The startup banner is one line with the web UI's URL, without the setup token. Run `artex-cc web-info --data DIR` for the token, in Docker `docker compose exec artex artex-cc web-info --data /app/data`.
-- The lines of the proxy library, go-mitmproxy, are JSON too, and URLs in them lose their credentials, query values and token-like path segments. An error can still quote what a target sent, such as a malformed response header.
+- The lines of the proxy library, go-mitmproxy, are JSON too.
 - Durations are in nanoseconds.
 - An invalid setting that stops `serve` before logging starts, a Go crash dump, and the Docker image's entrypoint lines (they start with `[artex]`) are still plain text, so let your shipper pass a line that is not JSON.
 
