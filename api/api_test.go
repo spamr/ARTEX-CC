@@ -254,6 +254,10 @@ func (m *mockStore) DatabaseID(_ context.Context) (string, error) { return "", n
 func (m *mockStore) CitedTraffic(_ context.Context) ([]string, error) {
 	return nil, nil
 }
+func (m *mockStore) BindFindingOOB(context.Context, int64, int64, int64, string, string) error {
+	return nil
+}
+func (m *mockStore) FindingOOBCount(context.Context, int64) (int, error)     { return 0, nil }
 func (m *mockStore) FindingTrafficCount(context.Context, int64) (int, error) { return 0, nil }
 func (m *mockStore) StartCommandCapture(context.Context, int64, string, string, []byte) (int64, error) {
 	return 1, nil

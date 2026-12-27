@@ -54,7 +54,7 @@
 
   <rect x="320.5" y="36.5" width="300" height="400" rx="5" class="box"/>
   <text x="336" y="61" class="h">artex-cc serve</text>
-  <text x="604" y="61" class="r">76 tools</text>
+  <text x="604" y="61" class="r">77 tools</text>
   <text x="336" y="79">no LLM, no API key</text>
   <line x1="321" y1="93.5" x2="620" y2="93.5" class="rule"/>
 
@@ -66,8 +66,8 @@
     <text x="336" y="189" class="b">Findings</text><line x1="528" y1="185.5" x2="582" y2="185.5" class="lead"/><text x="604" y="189" class="r b">5</text>
     <text x="336" y="207" class="b">Evidence</text><line x1="528" y1="203.5" x2="582" y2="203.5" class="lead"/><text x="604" y="207" class="r b">5</text>
     <text x="336" y="225" class="b">Enrichment and ingestion</text><line x1="528" y1="221.5" x2="582" y2="221.5" class="lead"/><text x="604" y="225" class="r b">5</text>
-    <text x="336" y="243" class="b">Reporting and export</text><line x1="528" y1="239.5" x2="582" y2="239.5" class="lead"/><text x="604" y="243" class="r b">3</text>
-    <text x="336" y="261" class="b">Out-of-band interactions*</text><line x1="528" y1="257.5" x2="582" y2="257.5" class="lead"/><text x="604" y="261" class="r b">3</text>
+    <text x="336" y="243" class="b">Out-of-band interactions*</text><line x1="528" y1="239.5" x2="582" y2="239.5" class="lead"/><text x="604" y="243" class="r b">4</text>
+    <text x="336" y="261" class="b">Reporting and export</text><line x1="528" y1="257.5" x2="582" y2="257.5" class="lead"/><text x="604" y="261" class="r b">3</text>
     <text x="336" y="279" class="b">Credentials</text><line x1="528" y1="275.5" x2="582" y2="275.5" class="lead"/><text x="604" y="279" class="r b">2</text>
     <text x="336" y="297" class="b">Activity</text><line x1="528" y1="293.5" x2="582" y2="293.5" class="lead"/><text x="604" y="297" class="r b">2</text>
   </g>

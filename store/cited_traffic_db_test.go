@@ -68,6 +68,9 @@ func TestCitedTraffic(t *testing.T) {
 			{`INSERT INTO task_scope (task_id, kind, value, reason) VALUES ($1, 'keyword', 'k', $2)`, taskID},
 			{`INSERT INTO company_scope (company_id, kind, value, raw, reason) VALUES ($1, 'keyword', 'k', 'k', $2)`, companyID},
 			{`INSERT INTO task_constraints (exploration_id, kind, text) VALUES ($1, 'deny', $2)`, expID},
+			{`WITH cb AS (INSERT INTO oob_interactions (task_id, protocol) VALUES ($1, 'dns') RETURNING id)
+				INSERT INTO finding_oob_bindings (finding_id, interaction_id, role, note, position)
+				SELECT (SELECT max(id) FROM findings WHERE task_id = $1), id, 'proof', $2, 0 FROM cb`, taskID},
 		} {
 			id := fmt.Sprintf("%s%02d-0001", prefix, i)
 			stream := fmt.Sprintf("tcp-%s%05d-0001", prefix, i)

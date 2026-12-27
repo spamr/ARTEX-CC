@@ -17,6 +17,9 @@ const (
 	maxOOBListLimit     = 500
 )
 
+// boundFindingIDs selects, as JSON, the findings that callback i is bound to.
+const boundFindingIDs = `COALESCE((SELECT json_agg(b.finding_id ORDER BY b.finding_id) FROM finding_oob_bindings b WHERE b.interaction_id = i.id), '[]'::json)`
+
 func (s *Store) CreateOOBToken(ctx context.Context, taskID int64, subdomain, domain, label string, findingID int64) (*tools.OOBToken, error) {
 	subdomain = strings.ToLower(strings.TrimSpace(subdomain))
 	if subdomain == "" {
@@ -180,7 +183,8 @@ func (s *Store) ListOOBInteractions(ctx context.Context, taskID int64, f tools.O
 	rows, err := s.QueryContext(ctx, `
 		SELECT i.id, COALESCE(i.token_id, 0), COALESCE(t.subdomain, ''), COALESCE(t.label, ''),
 			i.protocol, i.unique_id, i.full_id, i.source_ip, i.query_name, i.dns_qtype,
-			i.http_method, i.http_path, i.body_size, i.in_scope_src, i.received_at, i.recorded_at
+			i.http_method, i.http_path, i.body_size, i.in_scope_src, i.received_at, i.recorded_at,
+			`+boundFindingIDs+`
 		FROM oob_interactions i
 		LEFT JOIN oob_tokens t ON t.id = i.token_id
 		WHERE i.task_id = $1 AND i.id > $2
@@ -198,10 +202,14 @@ func (s *Store) ListOOBInteractions(ctx context.Context, taskID int64, f tools.O
 	for rows.Next() {
 		var in tools.OOBInteraction
 		var inScope sql.NullBool
+		var findingIDs []byte
 		if err := rows.Scan(&in.ID, &in.TokenID, &in.Subdomain, &in.Label,
 			&in.Protocol, &in.UniqueID, &in.FullID, &in.SourceIP, &in.QueryName, &in.DNSQType,
-			&in.HTTPMethod, &in.HTTPPath, &in.BodySize, &inScope, &in.ReceivedAt, &in.RecordedAt); err != nil {
+			&in.HTTPMethod, &in.HTTPPath, &in.BodySize, &inScope, &in.ReceivedAt, &in.RecordedAt, &findingIDs); err != nil {
 			return nil, err
+		}
+		if err := json.Unmarshal(findingIDs, &in.FindingIDs); err != nil {
+			return nil, fmt.Errorf("findings of oob interaction %d: %w", in.ID, err)
 		}
 		if inScope.Valid {
 			in.InScopeSource = &inScope.Bool
@@ -214,17 +222,18 @@ func (s *Store) ListOOBInteractions(ctx context.Context, taskID int64, f tools.O
 func (s *Store) GetOOBInteraction(ctx context.Context, taskID, id int64) (*tools.OOBInteraction, error) {
 	in := tools.OOBInteraction{ID: id}
 	var inScope sql.NullBool
-	var rawHeaders []byte
+	var rawHeaders, findingIDs []byte
 	err := s.QueryRowContext(ctx, `
 		SELECT COALESCE(i.token_id, 0), COALESCE(t.subdomain, ''), COALESCE(t.label, ''),
 			i.protocol, i.unique_id, i.full_id, i.source_ip, i.query_name, i.dns_qtype,
-			i.http_method, i.http_path, i.headers, i.body, i.body_size, i.in_scope_src, i.received_at, i.recorded_at
+			i.http_method, i.http_path, i.headers, i.body, i.body_size, i.in_scope_src, i.received_at, i.recorded_at,
+			`+boundFindingIDs+`
 		FROM oob_interactions i
 		LEFT JOIN oob_tokens t ON t.id = i.token_id
 		WHERE i.task_id = $1 AND i.id = $2`,
 		taskID, id).Scan(&in.TokenID, &in.Subdomain, &in.Label,
 		&in.Protocol, &in.UniqueID, &in.FullID, &in.SourceIP, &in.QueryName, &in.DNSQType,
-		&in.HTTPMethod, &in.HTTPPath, &rawHeaders, &in.Body, &in.BodySize, &inScope, &in.ReceivedAt, &in.RecordedAt)
+		&in.HTTPMethod, &in.HTTPPath, &rawHeaders, &in.Body, &in.BodySize, &inScope, &in.ReceivedAt, &in.RecordedAt, &findingIDs)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -233,6 +242,9 @@ func (s *Store) GetOOBInteraction(ctx context.Context, taskID, id int64) (*tools
 	}
 	if err := json.Unmarshal(rawHeaders, &in.Headers); err != nil {
 		return nil, fmt.Errorf("oob interaction %d headers: %w", id, err)
+	}
+	if err := json.Unmarshal(findingIDs, &in.FindingIDs); err != nil {
+		return nil, fmt.Errorf("findings of oob interaction %d: %w", id, err)
 	}
 	if inScope.Valid {
 		in.InScopeSource = &inScope.Bool
@@ -288,8 +300,9 @@ func (s *Store) DroppedOOBInteractions(ctx context.Context, taskID int64, subdom
 }
 
 // PruneOOBInteractions deletes taskID's interactions recorded before before,
-// unless it is zero, and all but its keep newest, unless keep is 0. It returns
-// how many it deleted. Those deleted only to keep to keep are counted on their
+// unless it is zero, and all but its keep newest, unless keep is 0. Those bound
+// to a finding stay either way, whatever became of the finding. It returns how
+// many it deleted. Those deleted only for being past keep are counted on their
 // token, for DroppedOOBInteractions.
 func (s *Store) PruneOOBInteractions(ctx context.Context, taskID int64, keep int, before time.Time) (int64, error) {
 	var cutoff sql.NullTime
@@ -303,7 +316,8 @@ func (s *Store) PruneOOBInteractions(ctx context.Context, taskID int64, keep int
 	defer tx.Rollback() //nolint:errcheck
 	// DeleteEngagement locks this row first too. Without it the two take the
 	// callbacks and their tokens in opposite orders and can deadlock, as can two
-	// prunes.
+	// prunes. BindFindingOOB and MergeFindings hold it as well, so a callback
+	// bound at the same moment is seen here and kept.
 	var one int
 	err = tx.QueryRowContext(ctx, `
 		SELECT 1 FROM explorations WHERE id = (SELECT exploration_id FROM tasks WHERE id = $1) FOR NO KEY UPDATE`, taskID).Scan(&one)
@@ -316,8 +330,9 @@ func (s *Store) PruneOOBInteractions(ctx context.Context, taskID int64, keep int
 	var deleted int64
 	err = tx.QueryRowContext(ctx, `
 		WITH gone AS (
-			DELETE FROM oob_interactions
+			DELETE FROM oob_interactions i
 			WHERE task_id = $1
+			  AND NOT EXISTS (SELECT 1 FROM finding_oob_bindings b WHERE b.interaction_id = i.id)
 			  AND (($2::timestamptz IS NOT NULL AND recorded_at < $2)
 			    OR ($3::bigint > 0 AND id <= (SELECT id FROM oob_interactions WHERE task_id = $1 ORDER BY id DESC OFFSET $3 LIMIT 1)))
 			RETURNING token_id, $2::timestamptz IS NOT NULL AND recorded_at < $2 AS expired
@@ -332,4 +347,66 @@ func (s *Store) PruneOOBInteractions(ctx context.Context, taskID int64, keep int
 		return 0, err
 	}
 	return deleted, tx.Commit()
+}
+
+// BindFindingOOB binds a stored callback to a finding, after those already bound
+// to it. Binding it again replaces its role and note.
+func (s *Store) BindFindingOOB(ctx context.Context, taskID, findingID, interactionID int64, role, note string) error {
+	tx, err := s.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck
+	// A prune, merge or dismissal takes this lock first too, so the callback and
+	// the state of the finding read here hold until the commit.
+	if err := lockTaskExploration(ctx, tx, taskID); err != nil {
+		return err
+	}
+	f, err := lockFindingTx(ctx, tx, taskID, findingID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("finding %d not found", findingID)
+	}
+	if err != nil {
+		return fmt.Errorf("lock finding %d: %w", findingID, err)
+	}
+	if f.Dismissed {
+		return tools.FindingDismissedError{FindingID: findingID}
+	}
+	if f.MergedInto != nil {
+		live := *f.MergedInto
+		chain, err := mergeChain(ctx, tx, taskID, findingID)
+		if err != nil {
+			return err
+		}
+		if len(chain) > 0 {
+			live = chain[len(chain)-1]
+		}
+		if root, err := lockFindingTx(ctx, tx, taskID, live); err != nil {
+			return fmt.Errorf("lock finding %d: %w", live, err)
+		} else if root.Dismissed {
+			return tools.FindingDismissedError{FindingID: live}
+		}
+		return tools.FindingMergedError{FindingID: findingID, MergedInto: live}
+	}
+	res, err := tx.ExecContext(ctx, `
+		INSERT INTO finding_oob_bindings (finding_id, interaction_id, role, note, position)
+		SELECT $2, i.id, $4, $5, (SELECT COALESCE(MAX(position) + 1, 0) FROM finding_oob_bindings WHERE finding_id = $2)
+		FROM oob_interactions i WHERE i.id = $3 AND i.task_id = $1
+		ON CONFLICT (finding_id, interaction_id) DO UPDATE SET role = EXCLUDED.role, note = EXCLUDED.note`,
+		taskID, findingID, interactionID, role, utf8Clean(note))
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n == 0 {
+		return tools.ErrOOBInteractionNotFound
+	}
+	return tx.Commit()
+}
+
+func (s *Store) FindingOOBCount(ctx context.Context, findingID int64) (int, error) {
+	var count int
+	err := s.QueryRowContext(ctx, `SELECT COUNT(*) FROM finding_oob_bindings WHERE finding_id = $1`, findingID).Scan(&count)
+	return count, err
 }

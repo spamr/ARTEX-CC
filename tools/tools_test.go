@@ -371,6 +371,10 @@ func (m *mockStore) OOBHostMinted(_ context.Context, _ int64, _ string) (bool, e
 	return false, nil
 }
 
+func (m *mockStore) BindFindingOOB(context.Context, int64, int64, int64, string, string) error {
+	return nil
+}
+func (m *mockStore) FindingOOBCount(context.Context, int64) (int, error) { return 0, nil }
 func (m *mockStore) FindingTrafficCount(_ context.Context, _ int64) (int, error) {
 	return 0, nil
 }

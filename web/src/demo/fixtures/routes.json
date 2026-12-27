@@ -2133,7 +2133,7 @@
   },
   {
    "name": "list_findings",
-   "description": "List the confirmed findings of this task (compact: id+vulnclass+severity+summary+location+state+status+traffic_count; location is the method, path, parameter and operation it was reported with, if any).",
+   "description": "List the confirmed findings of this task (compact: id+vulnclass+severity+summary+location+state+status+traffic_count+evidence_count+oob_count, how many exchanges or streams, captures and out-of-band callbacks are bound to it; location is the method, path, parameter and operation it was reported with, if any).",
    "read_only": true,
    "category": "findings",
    "schema": {
@@ -2143,7 +2143,7 @@
   },
   {
    "name": "merge_findings",
-   "description": "Merge two or more findings into a single primary finding. Evidence, bound traffic, bound captures and assets from secondary findings are folded into the primary: traffic bindings are copied and capture bindings move, since one capture backs one finding. A merge into a scanner lead is refused if any secondary holds a capture that started before the lead was imported; use that finding as primary_id instead. So is one that would leave a met goal resting on a scanner lead with nothing bound as proof or verification. Secondary findings are marked as duplicates with a pointer to the primary. If primary_id was already merged, the merge goes to the live finding it now points to: the result's id is that finding and requested_primary_id is the one you passed. Secondaries that are already merged or dismissed are left alone and listed in skipped with a reason.",
+   "description": "Merge two or more findings into a single primary finding. Evidence, bound traffic, bound callbacks, bound captures and assets from secondary findings are folded into the primary: traffic and callback bindings are copied and capture bindings move, since one capture backs one finding. A merge into a scanner lead is refused if any secondary holds a capture that started before the lead was imported; use that finding as primary_id instead. So is one that would leave a met goal resting on a scanner lead with nothing bound as proof or verification. Secondary findings are marked as duplicates with a pointer to the primary. If primary_id was already merged, the merge goes to the live finding it now points to: the result's id is that finding and requested_primary_id is the one you passed. Secondaries that are already merged or dismissed are left alone and listed in skipped with a reason.",
    "read_only": false,
    "category": "findings",
    "schema": {

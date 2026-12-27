@@ -86,7 +86,7 @@ func TestTCPStreamBacksLead(t *testing.T) {
 	prove := map[string]any{"goal_id": goals[0].ID, "evidence_id": nodes[0].ID, "reason": "read it"}
 
 	want("bind_finding_traffic", map[string]any{"finding_id": first, "snapshot_id": silent, "role": "proof"}, true, "no bytes from the target")
-	want("prove_goal", prove, true, "nothing is bound to it")
+	want("prove_goal", prove, true, "neither traffic nor captured output is bound to it")
 	want("bind_finding_traffic", map[string]any{"finding_id": first, "snapshot_id": silent, "role": "supporting"}, false, "as supporting")
 	want("prove_goal", prove, true, "only baseline or supporting")
 	want("bind_finding_traffic", map[string]any{"finding_id": first, "snapshot_id": proof, "role": "proof"}, false, "as proof")

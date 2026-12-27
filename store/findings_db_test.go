@@ -480,6 +480,12 @@ func TestMergeFindingsMock(t *testing.T) {
 	mock.ExpectExec(`INSERT INTO finding_traffic_bindings`).
 		WithArgs(int64(20), int64(10)).
 		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(`UPDATE finding_oob_bindings p SET role`).
+		WithArgs(int64(20), int64(10)).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(`INSERT INTO finding_oob_bindings`).
+		WithArgs(int64(20), int64(10)).
+		WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectExec(`UPDATE finding_evidence_bindings b`).
 		WithArgs(int64(20), int64(10)).
 		WillReturnResult(sqlmock.NewResult(0, 0))

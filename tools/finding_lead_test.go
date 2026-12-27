@@ -76,7 +76,7 @@ func TestProveGoalRefusesLeadFindingWithoutTraffic(t *testing.T) {
 	if !r.IsError {
 		t.Fatalf("expected refusal, got: %s", r.Content)
 	}
-	if !strings.Contains(r.Content, "still a lead") || !strings.Contains(r.Content, "nothing is bound to it") {
+	if !strings.Contains(r.Content, "still a lead") || !strings.Contains(r.Content, "neither traffic nor captured output is bound to it") {
 		t.Errorf("refusal = %q, want it to name the lead and the missing evidence", r.Content)
 	}
 	// bind_finding_traffic takes the finding id, so the refusal has to name it

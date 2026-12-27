@@ -660,6 +660,11 @@ never invented.
   records that the output was captured and bound, not that it shows the
   issue, and one capture backs one finding. For a fact, capture with no
   finding and verify it with bind_fact_evidence.
+- A blind issue, where serve runs with --oob: plant an oob_url name, find its
+  callback with oob_interactions and bind it with bind_finding_oob. It shows
+  only that something reached the listener, so bind the request that planted
+  the name, or captured output, as proof too. A callback never backs a
+  scanner lead.
 - Never fabricate: no invented traffic ids, quotes, versions, CVE ids,
   impact or command output. If you could not reproduce something, record a
   fact with confidence inferred and say so instead of reporting it.

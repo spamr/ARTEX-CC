@@ -50,7 +50,7 @@ artex-cc init --pg "postgres://localhost/ccartex" --goal "Bug bounty: corp.examp
 | `--allowed-host HOST` | Accept `HOST` from a same-host reverse proxy, in the `Host` header and in the `Origin` of web UI writes (or `ARTEX_ALLOWED_HOSTS`). Repeat the flag or separate hosts with commas. Forces `--auth` with `--web`, requires `ARTEX_MCP_TOKEN` without it, and `serve --stdio` refuses to start with it. See [Behind a reverse proxy](/docs/web-ui/#behind-a-reverse-proxy) | none |
 | `--proxy ADDR` | Start the recording MITM proxy on `ADDR`, such as `127.0.0.1:8788`. A bare `:8788` binds loopback only. A non-loopback address such as `0.0.0.0:8788` requires `ARTEX_PROXY_AUTH`, logs a warning, and answers clients other than loopback with 407 unless they send those credentials. See [Recording proxy](#recording-proxy) | off |
 | `--socks5 ADDR` | Start a [SOCKS5 listener](#socks5-listener) on `ADDR`, such as `127.0.0.1:1080`, that records the raw TCP streams it relays (or `ARTEX_SOCKS5`). Needs `--proxy`. A bare `:1080` binds loopback only; a non-loopback address requires `ARTEX_PROXY_AUTH`, like `--proxy` | off |
-| `--oob URL` | Register with the self-hosted interactsh server at `URL` for [out-of-band interactions](#out-of-band-interactions) and register the `oob_url`, `oob_interactions` and `oob_interaction` tools (or `ARTEX_OOB_URL`) | off |
+| `--oob URL` | Register with the self-hosted interactsh server at `URL` for [out-of-band interactions](#out-of-band-interactions) and register the `oob_url`, `oob_interactions`, `oob_interaction` and `bind_finding_oob` tools (or `ARTEX_OOB_URL`) | off |
 | `--data DIR` | Directory for traffic, evidence and the engagement config | `.` |
 | `--audit-dir DIR` | Directory for the [audit log](#audit-log) (or `ARTEX_AUDIT_DIR`). The audit log is always on | `<data>/audit` |
 | `--claude-bin PATH` | `claude` CLI used by the web UI chat (or `ARTEX_CLAUDE_BIN`) | `claude` |
@@ -621,7 +621,7 @@ When one tagged client raises `scope.out` and `body.large` within five minutes, 
 
 ## Out-of-band interactions
 
-`--oob URL` (or `ARTEX_OOB_URL`) points ARTEX at a self-hosted [interactsh](https://github.com/projectdiscovery/interactsh) server and registers the `oob_url`, `oob_interactions` and `oob_interaction` tools, for blind and out-of-band testing (SSRF, blind XSS, out-of-band command injection, blind SQLi, XXE). ARTEX is only a client: it binds no listener of its own and does not reuse the recording proxy's CA. `oob_url` mints a fresh 33-character correlation subdomain to plant in a payload; when a target resolves or connects to it, the interactsh server records the callback, and `oob_interactions` lists it.
+`--oob URL` (or `ARTEX_OOB_URL`) points ARTEX at a self-hosted [interactsh](https://github.com/projectdiscovery/interactsh) server and registers the `oob_url`, `oob_interactions`, `oob_interaction` and `bind_finding_oob` tools, for blind and out-of-band testing (SSRF, blind XSS, out-of-band command injection, blind SQLi, XXE). ARTEX is only a client: it binds no listener of its own and does not reuse the recording proxy's CA. `oob_url` mints a fresh 33-character correlation subdomain to plant in a payload; when a target resolves or connects to it, the interactsh server records the callback, and `oob_interactions` lists it.
 
 Callbacks are **fetched on demand**: each time an agent calls `oob_interactions`, ARTEX polls the server once, stores the new callbacks under the engagement that minted each correlation subdomain, prunes, and lists them. A self-hosted interactsh server (its default retention is 30 days) holds callbacks until the next fetch. These fetches go straight to the interactsh server and are **not** sent through the recording proxy, or any other proxy that `HTTPS_PROXY` names, so they do not appear in the `traffic_*` store.
 
@@ -639,7 +639,7 @@ The first three are kept in `oob-session.json`, and what the cap deleted in the 
 
 Some gaps give no warning:
 
-- Callbacks past `ARTEX_OOB_RETENTION` are deleted.
+- Callbacks past `ARTEX_OOB_RETENTION` are deleted, unless bound to a finding.
 - A new `oob-session.json` is started when `ARTEX_OOB_URL` changes, the file is deleted or `--data` names another directory. Callbacks to names minted before are then no longer fetched, and the losses noted in the old file are gone. Mint new names.
 - Callbacks in memory are lost when `serve` is killed rather than stopped.
 - Another `serve` on the same data directory does not see callbacks this one has fetched and not stored yet.
@@ -648,7 +648,17 @@ The list cuts long values, such as the path, to 256 bytes and marks the callback
 
 `oob_url` checks the registration first and returns an error, minting nothing, when the server cannot be reached, since callbacks to that name would be lost.
 
-A blind callback proves only that the target reached your listener; on its own it does not prove a goal. Back a finding with the request that triggered it (`bind_finding_traffic`) or with captured output.
+A blind callback shows only that something reached your listener: anyone who learns the name can call it.
+
+### Callbacks as evidence
+
+`bind_finding_oob` cites a callback on a finding, with a role (`proof`, `verification`, `baseline` or `supporting`) and a note. One callback can support several findings. `list_findings` counts them as `oob_count`, and `oob_interactions` and `oob_interaction` name the findings a callback is bound to in `finding_ids`.
+
+- **It needs the request beside it.** In no role does a callback back a [scanner lead](/docs/tools/enrichment-and-ingestion/#ingest_scanner_output), so a lead with nothing else bound cannot prove a goal. Bind the request that planted the name with `bind_finding_traffic`, or captured output with `bind_finding_evidence`, as `proof` too. `prove_goal` checks this for leads only. For a finding the agent reported itself, the agent judges whether the evidence is enough.
+- **It is kept.** `ARTEX_OOB_RETENTION` and `ARTEX_OOB_MAX` never delete a callback bound to a finding, even one since dismissed or merged, so a target cannot flood out the evidence against it. Bound callbacks can take an engagement past the cap.
+- **It follows a merge.** `merge_findings` copies the bindings to the kept finding. A dismissed or merged finding takes no new ones.
+
+`delete_engagement` deletes the callbacks with their bindings. `export_engagement` includes neither, and `generate_report` and the web UI do not show them.
 
 | Variable | Purpose | Default |
 |----------|---------|---------|
@@ -656,8 +666,8 @@ A blind callback proves only that the target reached your listener; on its own i
 | `ARTEX_OOB_TOKEN` | The server's auth token (`interactsh-server -token`; its `-auth` takes no value and makes up a token instead). A refused token stops `serve`; a server that is merely unreachable does not, and `oob_url` and `oob_interactions` register once it is back | none |
 | `ARTEX_OOB_DOMAIN` | The domain minted correlation names are built under, when it differs from the `ARTEX_OOB_URL` host (a server reached through another name). `serve` refuses an IP address, since no name under one resolves | the URL host |
 | `ARTEX_OOB_HOSTED_OK` | Allow a shared public interactsh server (`oast.pro`, `oast.live`, `oast.site`, `oast.online`, `oast.fun`, `oast.me`, `interact.sh`, `interactsh.com`). `serve` otherwise refuses one — in both `ARTEX_OOB_URL` and `ARTEX_OOB_DOMAIN`, before registering — since callbacks there are visible to the server's operator and other users | off |
-| `ARTEX_OOB_RETENTION` | How long stored callbacks are kept, a Go duration that may start with days such as `7d`; `0` keeps them forever | `30d` |
-| `ARTEX_OOB_MAX` | The most callbacks to keep per engagement, the oldest pruned past it with a warning in `oob_interactions`; `0` means no cap | `10000` |
+| `ARTEX_OOB_RETENTION` | How long stored callbacks are kept, a Go duration that may start with days such as `7d`; `0` keeps them forever. Those bound to a finding are always kept | `30d` |
+| `ARTEX_OOB_MAX` | How many of the newest callbacks to keep per engagement. Older ones are pruned with a warning in `oob_interactions`, unless bound to a finding; `0` means no cap | `10000` |
 
 Retention and the cap are applied per engagement on each fetch, including the engagement whose tokens a callback matched even after `switch_engagement` has moved `serve` to another. A callback whose correlation subdomain matches no token any live engagement minted — for example one that arrives after its engagement was deleted — is reported as unmatched in a `oob.unmatched` [audit alert](#audit-log) and is not stored.
 

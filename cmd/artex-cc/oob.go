@@ -79,7 +79,7 @@ func newOOBListener(client *oob.Client, s oobStore, auditor tools.AuditEmitter) 
 	}), nil
 }
 
-// startOOB registers the oob_* tools for taskID when an interactsh server is
+// startOOB registers the out-of-band tools for taskID when an interactsh server is
 // configured, and returns their listener and a function that ends it. Both are
 // nil when none is.
 func startOOB(ctx context.Context, dataDir, serveURL string, reg *tools.Registry, s oobStore, auditor tools.AuditEmitter, taskID int64) (*oob.Listener, func(timeout time.Duration), error) {

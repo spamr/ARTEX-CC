@@ -14,6 +14,7 @@ func TestChangeEvent(t *testing.T) {
 		"merge_findings":         eventFindingsChanged,
 		"dismiss_finding":        eventFindingsChanged,
 		"bind_finding_traffic":   eventFindingsChanged,
+		"bind_finding_oob":       eventFindingsChanged,
 		"insert_assets":          eventAssetAdded,
 		"add_intent":             eventGraphChanged,
 		"record_fact":            eventGraphChanged,

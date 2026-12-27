@@ -497,7 +497,7 @@ func cmdServe(args []string) {
 	claudeBin := fs.String("claude-bin", "", "path to the claude CLI binary (or ARTEX_CLAUDE_BIN env, default claude)")
 	proxyAddr := fs.String("proxy", "", "start the recording proxy on ADDR (e.g., 127.0.0.1:8788; a bare :port binds loopback; a non-loopback address needs ARTEX_PROXY_AUTH=user:password)")
 	socksAddr := fs.String("socks5", "", "start a SOCKS5 listener on ADDR that records raw TCP streams (or ARTEX_SOCKS5 env; needs --proxy; a bare :port binds loopback; a non-loopback address needs ARTEX_PROXY_AUTH=user:password)")
-	oobURL := fs.String("oob", "", "use this interactsh server for out-of-band callbacks: registers the oob_* tools, which fetch callbacks on demand (or ARTEX_OOB_URL env; ARTEX_OOB_TOKEN authenticates)")
+	oobURL := fs.String("oob", "", "use this interactsh server for out-of-band callbacks: registers the oob_* tools, which fetch callbacks on demand, and bind_finding_oob (or ARTEX_OOB_URL env; ARTEX_OOB_TOKEN authenticates)")
 	pluginDir := fs.String("plugin-dir", "", "plugin directory (or ARTEX_PLUGIN_DIR env, default ~/.artex/plugins)")
 	noPlugins := fs.Bool("no-plugins", false, "disable plugin loading")
 	shutdownSecs := fs.Int("timeout", 30, "graceful shutdown timeout in seconds")

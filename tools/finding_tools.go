@@ -173,7 +173,7 @@ func makeListFindings(store Store, explorationID int64) Tool {
 	return Tool{
 		Name:        "list_findings",
 		Category:    CategoryFindings,
-		Description: "List the confirmed findings of this task (compact: id+vulnclass+severity+summary+location+state+status+traffic_count; location is the method, path, parameter and operation it was reported with, if any).",
+		Description: "List the confirmed findings of this task (compact: id+vulnclass+severity+summary+location+state+status+traffic_count+evidence_count+oob_count, how many exchanges or streams, captures and out-of-band callbacks are bound to it; location is the method, path, parameter and operation it was reported with, if any).",
 		ReadOnly:    true,
 		Schema:      obj(map[string]any{}),
 		Run: func(ctx context.Context, _ json.RawMessage) (Result, error) {
@@ -214,6 +214,9 @@ func makeListFindings(store Store, explorationID int64) Tool {
 				}
 				if ec, err := store.FindingEvidenceCount(ctx, f.ID); err == nil && ec > 0 {
 					m["evidence_count"] = ec
+				}
+				if oc, err := store.FindingOOBCount(ctx, f.ID); err == nil && oc > 0 {
+					m["oob_count"] = oc
 				}
 				out = append(out, m)
 			}
@@ -310,8 +313,8 @@ func makeMergeFindings(store Store, taskID int64) Tool {
 		Name:     "merge_findings",
 		Category: CategoryFindings,
 		Description: "Merge two or more findings into a single primary finding. " +
-			"Evidence, bound traffic, bound captures and assets from secondary findings are folded into the primary: " +
-			"traffic bindings are copied and capture bindings move, since one capture backs one finding. " +
+			"Evidence, bound traffic, bound callbacks, bound captures and assets from secondary findings are folded into the primary: " +
+			"traffic and callback bindings are copied and capture bindings move, since one capture backs one finding. " +
 			"A merge into a scanner lead is refused if any secondary holds a capture that started before the lead was imported; use that finding as primary_id instead. " +
 			"So is one that would leave a met goal resting on a scanner lead with nothing bound as proof or verification. " +
 			"Secondary findings are marked as duplicates with a pointer to the primary. " +

@@ -529,20 +529,25 @@ func TestDeleteEngagementRemovesOOBRows(t *testing.T) {
 	if _, err := s.CreateOOBToken(ctx, taskID, sub, "oob.example.com", "", findingID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.RecordOOBInteraction(ctx, taskID, tools.OOBInteraction{Protocol: "dns", UniqueID: sub, ReceivedAt: time.Now()}); err != nil {
+	in, err := s.RecordOOBInteraction(ctx, taskID, tools.OOBInteraction{Protocol: "dns", UniqueID: sub, ReceivedAt: time.Now()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.BindFindingOOB(ctx, taskID, findingID, in.ID, "proof", ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.DeleteEngagement(ctx, taskID); err != nil {
 		t.Fatalf("DeleteEngagement: %v", err)
 	}
-	var tokens, interactions int
+	var tokens, interactions, bindings int
 	if err := s.QueryRowContext(ctx, `SELECT
 		(SELECT count(*) FROM oob_tokens WHERE task_id = $1),
-		(SELECT count(*) FROM oob_interactions WHERE task_id = $1)`, taskID).Scan(&tokens, &interactions); err != nil {
+		(SELECT count(*) FROM oob_interactions WHERE task_id = $1),
+		(SELECT count(*) FROM finding_oob_bindings WHERE finding_id = $2)`, taskID, findingID).Scan(&tokens, &interactions, &bindings); err != nil {
 		t.Fatal(err)
 	}
-	if tokens != 0 || interactions != 0 {
-		t.Errorf("after delete: %d tokens, %d interactions", tokens, interactions)
+	if tokens != 0 || interactions != 0 || bindings != 0 {
+		t.Errorf("after delete: %d tokens, %d interactions, %d bindings", tokens, interactions, bindings)
 	}
 }
 

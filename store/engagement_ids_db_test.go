@@ -38,6 +38,7 @@ func TestToolsRefuseOtherEngagementsIDs(t *testing.T) {
 	tools.RegisterAll(reg, s, taskID, expID)
 	tools.RegisterEvidenceTools(reg, es, s, taskID, expID, tools.ExecConfig{}, nil)
 	tools.RegisterTrafficTools(reg, tr, s, taskID, expID, nil)
+	tools.RegisterOOBTools(reg, s, nil, taskID)
 	run := func(name string, in map[string]any) tools.Result {
 		t.Helper()
 		tool, ok := reg.Lookup(name)
@@ -82,7 +83,8 @@ func TestToolsRefuseOtherEngagementsIDs(t *testing.T) {
 			(SELECT json_agg(n ORDER BY n.id) FROM exploration_nodes n WHERE n.exploration_id = $2),
 			(SELECT json_agg(e ORDER BY e.src_id, e.rel, e.dst_id) FROM exploration_edges e WHERE e.exploration_id = $2),
 			(SELECT json_agg(f ORDER BY f.id) FROM findings f WHERE f.task_id = $1),
-			(SELECT json_agg(b ORDER BY b.id) FROM finding_traffic_bindings b JOIN findings f ON f.id = b.finding_id WHERE f.task_id = $1))::text`,
+			(SELECT json_agg(b ORDER BY b.id) FROM finding_traffic_bindings b JOIN findings f ON f.id = b.finding_id WHERE f.task_id = $1),
+			(SELECT json_agg(b ORDER BY b.id) FROM finding_oob_bindings b JOIN findings f ON f.id = b.finding_id WHERE f.task_id = $1))::text`,
 			task, exp).Scan(&out); err != nil {
 			t.Fatal(err)
 		}
@@ -102,6 +104,8 @@ func TestToolsRefuseOtherEngagementsIDs(t *testing.T) {
 		t.Fatal(err)
 	}
 	content := base64.StdEncoding.EncodeToString([]byte("poc"))
+
+	ownCallback, otherCallback := addCallback(t, s, taskID), addCallback(t, s, otherTask)
 
 	before, otherBefore := snapshot(taskID, expID), snapshot(otherTask, otherExp)
 	for _, c := range []struct {
@@ -145,6 +149,12 @@ func TestToolsRefuseOtherEngagementsIDs(t *testing.T) {
 			return map[string]any{"primary_id": id, "finding_ids": []int64{id, own}}
 		}},
 		{"bind_finding_traffic", other, func(id int64) map[string]any { return map[string]any{"finding_id": id, "snapshot_id": "ex-1"} }},
+		{"bind_finding_oob", other, func(id int64) map[string]any {
+			return map[string]any{"finding_id": id, "interaction_id": ownCallback}
+		}},
+		{"bind_finding_oob", otherCallback, func(id int64) map[string]any {
+			return map[string]any{"finding_id": own, "interaction_id": id}
+		}},
 		{"save_evidence", other, func(id int64) map[string]any {
 			return map[string]any{"finding_id": id, "kind": "other", "filename": "poc.txt", "content_base64": content}
 		}},

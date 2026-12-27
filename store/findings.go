@@ -391,6 +391,7 @@ func (s *Store) CitedTraffic(ctx context.Context) ([]string, error) {
 			UNION ALL SELECT concat_ws(' ', evidence, reason) FROM coverage_ledger_history
 			UNION ALL SELECT concat_ws(' ', name, summary, evidence, report, dismiss_reason) FROM findings
 			UNION ALL SELECT note FROM finding_traffic_bindings
+			UNION ALL SELECT note FROM finding_oob_bindings
 			UNION ALL SELECT concat_ws(' ', payload, blocked_reason, delete_reason) FROM exploration_nodes
 			UNION ALL SELECT concat_ws(' ', backup, note) FROM target_changes
 			UNION ALL SELECT note FROM task_credentials
@@ -868,6 +869,9 @@ func (s *Store) mergeFindings(ctx context.Context, taskID, primaryID int64, seco
 		if err := copyTrafficBindingsTx(ctx, tx, secID, rootID); err != nil {
 			return nil, err
 		}
+		if err := copyOOBBindingsTx(ctx, tx, secID, rootID); err != nil {
+			return nil, err
+		}
 		if err := moveFindingEvidenceTx(ctx, tx, secID, rootID); err != nil {
 			return nil, err
 		}
@@ -1048,31 +1052,43 @@ func moveGoalProofsTx(ctx context.Context, tx *sql.Tx, findingID, toNode int64) 
 }
 
 // copyTrafficBindingsTx copies the traffic bindings of a merged finding onto
-// toFinding, after its own and in their order, so a scanner lead whose goal
-// proofs move keeps the traffic that backs it. The merged finding keeps its
-// rows, as it keeps its evidence and assets. An exchange both bind stays the
-// primary's binding, taking the merged finding's role only when that one
-// backs a lead (proof or verification) and the primary's does not.
+// toFinding, so a scanner lead whose goal proofs move keeps the traffic that
+// backs it.
 func copyTrafficBindingsTx(ctx context.Context, tx *sql.Tx, findingID, toFinding int64) error {
+	return copyBindingsTx(ctx, tx, "finding_traffic_bindings", "snapshot_id", findingID, toFinding)
+}
+
+// copyOOBBindingsTx copies the callbacks bound to a merged finding onto
+// toFinding.
+func copyOOBBindingsTx(ctx context.Context, tx *sql.Tx, findingID, toFinding int64) error {
+	return copyBindingsTx(ctx, tx, "finding_oob_bindings", "interaction_id", findingID, toFinding)
+}
+
+// copyBindingsTx copies the rows of findingID in table onto toFinding, after its
+// own and in their order. The merged finding keeps its rows, as it keeps its
+// evidence and assets. What both bind, by column, stays the primary's binding,
+// taking the merged finding's role only when that one is proof or verification
+// and the primary's is not.
+func copyBindingsTx(ctx context.Context, tx *sql.Tx, table, column string, findingID, toFinding int64) error {
 	if _, err := tx.ExecContext(ctx, `
-		UPDATE finding_traffic_bindings p SET role = s.role
-		FROM finding_traffic_bindings s
-		WHERE p.finding_id = $2 AND s.finding_id = $1 AND s.snapshot_id = p.snapshot_id
+		UPDATE `+table+` p SET role = s.role
+		FROM `+table+` s
+		WHERE p.finding_id = $2 AND s.finding_id = $1 AND s.`+column+` = p.`+column+`
 		  AND s.role IN ('proof', 'verification') AND p.role NOT IN ('proof', 'verification')`,
 		findingID, toFinding); err != nil {
-		return fmt.Errorf("upgrade shared traffic bindings of finding %d: %w", findingID, err)
+		return fmt.Errorf("upgrade shared %s of finding %d: %w", table, findingID, err)
 	}
 	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO finding_traffic_bindings (finding_id, snapshot_id, role, note, position, created_at)
-		SELECT $2, s.snapshot_id, s.role, s.note,
-		       (SELECT COALESCE(MAX(position) + 1, 0) FROM finding_traffic_bindings WHERE finding_id = $2)
+		INSERT INTO `+table+` (finding_id, `+column+`, role, note, position, created_at)
+		SELECT $2, s.`+column+`, s.role, s.note,
+		       (SELECT COALESCE(MAX(position) + 1, 0) FROM `+table+` WHERE finding_id = $2)
 		         + ROW_NUMBER() OVER (ORDER BY s.position, s.id) - 1,
 		       s.created_at
-		FROM finding_traffic_bindings s
+		FROM `+table+` s
 		WHERE s.finding_id = $1
-		  AND NOT EXISTS (SELECT 1 FROM finding_traffic_bindings p WHERE p.finding_id = $2 AND p.snapshot_id = s.snapshot_id)`,
+		  AND NOT EXISTS (SELECT 1 FROM `+table+` p WHERE p.finding_id = $2 AND p.`+column+` = s.`+column+`)`,
 		findingID, toFinding); err != nil {
-		return fmt.Errorf("copy traffic bindings of finding %d: %w", findingID, err)
+		return fmt.Errorf("copy %s of finding %d: %w", table, findingID, err)
 	}
 	return nil
 }

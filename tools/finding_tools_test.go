@@ -642,6 +642,35 @@ func TestListFindingsOmitsZeroEvidenceCount(t *testing.T) {
 	}
 }
 
+type oobCountStore struct {
+	*findingMockStore
+	count int
+	err   error
+}
+
+func (m *oobCountStore) FindingOOBCount(context.Context, int64) (int, error) { return m.count, m.err }
+
+func TestListFindingsOOBCount(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		store oobCountStore
+		want  bool
+	}{
+		"bound":   {oobCountStore{count: 2}, true},
+		"nothing": {oobCountStore{}, false},
+		"unknown": {oobCountStore{count: 2, err: errTestSync}, false},
+	} {
+		c.store.findingMockStore = &findingMockStore{findings: []Finding{{ID: 10, Summary: "blind"}}}
+		r, err := makeListFindings(&c.store, 1).Run(context.Background(), json.RawMessage(`{}`))
+		if err != nil || r.IsError {
+			t.Fatalf("%s: err=%v res=%+v", name, err, r)
+		}
+		if strings.Contains(r.Content, `"oob_count":2`) != c.want || strings.Contains(r.Content, "oob_count") != c.want {
+			t.Errorf("%s: want oob_count %v, got: %s", name, c.want, r.Content)
+		}
+	}
+}
+
 func snapshotFound(_ string, record func() error) error { return record() }
 
 func noStream(string) (*traffic.RawTCPStream, error) { return nil, nil }

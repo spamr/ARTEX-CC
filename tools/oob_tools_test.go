@@ -459,3 +459,119 @@ func TestOOBInteractionNotFound(t *testing.T) {
 		t.Fatalf("expected not-found, got err=%v res=%+v", err, res)
 	}
 }
+
+func TestOOBToolsNameTheFindingsACallbackIsBoundTo(t *testing.T) {
+	bound, unbound := OOBInteraction{ID: 1, FindingIDs: []int64{8, 9}}, OOBInteraction{ID: 2, FindingIDs: []int64{}}
+	for _, c := range []struct {
+		tool, in string
+		store    oobToolStore
+		want     int
+	}{
+		{"oob_interactions", `{}`, oobToolStore{list: []OOBInteraction{bound, unbound}}, 1},
+		{"oob_interaction", `{"id":1}`, oobToolStore{get: &bound}, 1},
+		{"oob_interaction", `{"id":2}`, oobToolStore{get: &unbound}, 0},
+	} {
+		c.store.mockStore = &mockStore{}
+		res, err := oobTool(t, c.tool, &c.store, nil).Run(context.Background(), json.RawMessage(c.in))
+		if err != nil || res.IsError {
+			t.Fatalf("%s: err=%v res=%+v", c.tool, err, res)
+		}
+		if strings.Count(res.Content, `"finding_ids":[8,9]`) != c.want || strings.Count(res.Content, "finding_ids") != c.want {
+			t.Errorf("%s %s: want finding_ids %d times, only on the bound callback: %s", c.tool, c.in, c.want, res.Content)
+		}
+	}
+}
+
+type bindOOBStore struct {
+	*mockStore
+	call    string
+	err     error
+	traffic map[int64][]TrafficBinding
+	capture map[int64][]EvidenceBinding
+	readErr error
+}
+
+func (s *bindOOBStore) BindFindingOOB(_ context.Context, taskID, findingID, interactionID int64, role, note string) error {
+	s.call = fmt.Sprintf("%d %d %d %s %q", taskID, findingID, interactionID, role, note)
+	return s.err
+}
+
+func (s *bindOOBStore) ListFindingEvidenceByFinding(context.Context, []int64) (map[int64][]EvidenceBinding, error) {
+	return s.capture, nil
+}
+
+func (s *bindOOBStore) ListFindingTrafficByFinding(context.Context, []int64) (map[int64][]TrafficBinding, error) {
+	return s.traffic, s.readErr
+}
+
+func TestBindFindingOOBDefinition(t *testing.T) {
+	tool := oobTool(t, "bind_finding_oob", &bindOOBStore{mockStore: &mockStore{}}, nil)
+	if tool.Category != CategoryOOB {
+		t.Errorf("category = %q", tool.Category)
+	}
+	if req, _ := tool.Schema["required"].([]string); !slices.Equal(req, []string{"finding_id", "interaction_id"}) {
+		t.Errorf("required = %v", req)
+	}
+	props, _ := tool.Schema["properties"].(map[string]any)
+	role, _ := props["role"].(map[string]any)
+	if roles, _ := role["enum"].([]string); !slices.Equal(roles, []string{"baseline", "proof", "verification", "supporting"}) {
+		t.Errorf("roles = %v", roles)
+	}
+}
+
+func TestBindFindingOOB(t *testing.T) {
+	const alone = "also bind the request"
+	for name, c := range map[string]struct {
+		in, call string
+		store    bindOOBStore
+		isErr    bool
+		want     []string
+		not      string
+	}{
+		"default role":  {in: `{"finding_id":8,"interaction_id":3}`, call: `7 8 3 supporting ""`, want: []string{"callback 3 bound to finding 8 as supporting", alone, "bind_finding_traffic"}},
+		"role and note": {in: `{"finding_id":"8","interaction_id":"3","role":" Proof ","note":"GET /fetch"}`, call: `7 8 3 proof "GET /fetch"`, want: []string{"as proof"}},
+		"with the request": {in: `{"finding_id":8,"interaction_id":3,"role":"verification"}`, call: `7 8 3 verification ""`,
+			store: bindOOBStore{traffic: map[int64][]TrafficBinding{8: {{Role: "proof"}}}}, want: []string{"as verification"}, not: alone},
+		"with captured output": {in: `{"finding_id":8,"interaction_id":3}`, call: `7 8 3 supporting ""`,
+			store: bindOOBStore{capture: map[int64][]EvidenceBinding{8: {{Role: "proof"}}}}, want: []string{"as supporting"}, not: alone},
+		"with only a baseline": {in: `{"finding_id":8,"interaction_id":3,"role":"baseline"}`, call: `7 8 3 baseline ""`,
+			store: bindOOBStore{traffic: map[int64][]TrafficBinding{8: {{Role: "baseline"}}}}, want: []string{alone}},
+		"backing unknown": {in: `{"finding_id":8,"interaction_id":3}`, call: `7 8 3 supporting ""`,
+			store: bindOOBStore{readErr: errTestSync}, want: []string{"callback 3 bound to finding 8"}, not: alone},
+
+		"bad role":       {in: `{"finding_id":8,"interaction_id":3,"role":"exploit"}`, isErr: true, want: []string{`"exploit" is not valid`}},
+		"no finding":     {in: `{"interaction_id":3}`, isErr: true, want: []string{"required"}},
+		"no interaction": {in: `{"finding_id":8}`, isErr: true, want: []string{"required"}},
+		"negative id":    {in: `{"finding_id":8,"interaction_id":-3}`, isErr: true, want: []string{"required"}},
+		"not JSON":       {in: `{`, isErr: true, want: []string{"invalid input"}},
+		"long note":      {in: `{"finding_id":8,"interaction_id":3,"note":"` + strings.Repeat("n", maxTextLen+1) + `"}`, isErr: true, want: []string{"note exceeds"}},
+
+		"gone": {in: `{"finding_id":8,"interaction_id":3}`, call: `7 8 3 supporting ""`, store: bindOOBStore{err: fmt.Errorf("x: %w", ErrOOBInteractionNotFound)},
+			isErr: true, want: []string{"interaction 3 not found", "ARTEX_OOB_MAX"}},
+		"dismissed": {in: `{"finding_id":8,"interaction_id":3}`, call: `7 8 3 supporting ""`, store: bindOOBStore{err: FindingDismissedError{FindingID: 8}},
+			isErr: true, want: []string{"finding 8 is dismissed", "bind the callback to the finding that stands"}},
+		"merged into a dismissed one": {in: `{"finding_id":8,"interaction_id":3}`, call: `7 8 3 supporting ""`, store: bindOOBStore{err: FindingDismissedError{FindingID: 9}},
+			isErr: true, want: []string{"finding 9 is dismissed"}},
+		"merged": {in: `{"finding_id":8,"interaction_id":3}`, call: `7 8 3 supporting ""`, store: bindOOBStore{err: FindingMergedError{FindingID: 8, MergedInto: 9}},
+			isErr: true, want: []string{"merged into finding 9", "bind the callback to finding 9"}},
+		"store down": {in: `{"finding_id":8,"interaction_id":3}`, call: `7 8 3 supporting ""`, store: bindOOBStore{err: errTestSync},
+			isErr: true, want: []string{errTestSync.Error()}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			st := c.store
+			st.mockStore = &mockStore{}
+			res, err := oobTool(t, "bind_finding_oob", &st, nil).Run(context.Background(), json.RawMessage(c.in))
+			if err != nil || res.IsError != c.isErr || st.call != c.call {
+				t.Fatalf("err=%v res=%+v call=%s; want error %v, call %s", err, res, st.call, c.isErr, c.call)
+			}
+			for _, w := range c.want {
+				if !strings.Contains(res.Content, w) {
+					t.Errorf("%q does not say %q", res.Content, w)
+				}
+			}
+			if c.not != "" && strings.Contains(res.Content, c.not) {
+				t.Errorf("%q says %q", res.Content, c.not)
+			}
+		})
+	}
+}

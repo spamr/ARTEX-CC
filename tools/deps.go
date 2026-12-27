@@ -151,6 +151,12 @@ type Store interface {
 	// DroppedOOBInteractions is what the per-engagement cap deleted of the
 	// callbacks to taskID's subdomains, or to subdomain when that is set.
 	DroppedOOBInteractions(ctx context.Context, taskID int64, subdomain string) ([]OOBDropped, error)
+	// BindFindingOOB binds taskID's callback interactionID to a live finding, or
+	// changes the role and note it is bound with. It returns
+	// ErrOOBInteractionNotFound when there is no such callback. A bound callback
+	// is not pruned.
+	BindFindingOOB(ctx context.Context, taskID, findingID, interactionID int64, role, note string) error
+	FindingOOBCount(ctx context.Context, findingID int64) (int, error)
 
 	// Engagement management
 	CompleteEngagement(ctx context.Context, taskID int64, summary string) error
@@ -448,6 +454,10 @@ type ReopenResult struct {
 // ErrNodeNotFound means the node does not exist in the engagement.
 var ErrNodeNotFound = errors.New("node not found")
 
+// ErrOOBInteractionNotFound means the engagement has no such callback, or no
+// longer.
+var ErrOOBInteractionNotFound = errors.New("out-of-band interaction not found")
+
 // ErrScopeEntryNotFound means the scope entry is not part of the task's
 // scope or of the scope of a company the task names.
 var ErrScopeEntryNotFound = errors.New("scope entry not found")
@@ -734,12 +744,13 @@ type OOBHeader struct {
 	Value string `json:"value"`
 }
 
-// OOBInteraction is one callback fetched from the interactsh server.
-// TokenID is 0 when UniqueID names no subdomain oob_url handed out; Subdomain
-// and Label are then empty. Protocol is the server's; every other string, the
-// headers and the body were written by whoever sent the callback. BodySize is
-// the body's length before it was cut down. Shortened is set on a callback that
-// oob_interactions lists with some of its text cut off.
+// OOBInteraction is one callback fetched from the interactsh server. TokenID is
+// 0 when UniqueID names no subdomain oob_url handed out; Subdomain and Label
+// are then empty. Protocol is the server's; every other string, the headers and
+// the body were written by whoever sent the callback. BodySize is the body's
+// length before it was cut down. FindingIDs are the findings it is bound to
+// with bind_finding_oob, merged and dismissed ones included. Shortened is set
+// on a callback that oob_interactions lists with some of its text cut off.
 type OOBInteraction struct {
 	ID            int64       `json:"id"`
 	TokenID       int64       `json:"token_id,omitempty"`
@@ -757,6 +768,7 @@ type OOBInteraction struct {
 	Body          []byte      `json:"body,omitempty"`
 	BodySize      int64       `json:"body_size,omitempty"`
 	InScopeSource *bool       `json:"in_scope_source,omitempty"`
+	FindingIDs    []int64     `json:"finding_ids,omitempty"`
 	Shortened     bool        `json:"shortened,omitempty"`
 	ReceivedAt    time.Time   `json:"received_at"`
 	RecordedAt    time.Time   `json:"recorded_at"`

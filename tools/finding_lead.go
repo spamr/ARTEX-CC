@@ -53,8 +53,9 @@ type leadBacking struct {
 // one traffic binding or captured-output binding whose role is proof or
 // verification. Traffic is an exchange or a raw TCP stream. A baseline or
 // supporting binding does not count, since neither claims the traffic shows the
-// issue. prove_goal and generate_report both read it, so the two agree on what
-// backs a lead.
+// issue, nor does an out-of-band callback in any role, since anyone who learns
+// the name can call it. prove_goal and generate_report both read it, so the two
+// agree on what backs a lead.
 func leadFindingsBacking(ctx context.Context, store Store, findingIDs []int64) (map[int64]leadBacking, error) {
 	out := make(map[int64]leadBacking, len(findingIDs))
 	if len(findingIDs) == 0 {
@@ -98,7 +99,7 @@ func evidenceBacking(captures []EvidenceBinding, bindings []TrafficBinding) lead
 		return leadBacking{backed: true, by: "a bound capture as proof or verification"}
 	}
 	if len(bindings) == 0 && len(captures) == 0 {
-		return leadBacking{why: "nothing is bound to it; reproduce the match through the recording proxy, or its SOCKS5 listener when it is not HTTP, and bind that exchange or TCP stream with bind_finding_traffic using role proof or verification, or run the reproduction with capture_command_output and bind its output with bind_finding_evidence, or dismiss_finding it as a false positive"}
+		return leadBacking{why: "neither traffic nor captured output is bound to it, and an out-of-band callback alone does not count; reproduce the match through the recording proxy, or its SOCKS5 listener when it is not HTTP, and bind that exchange or TCP stream with bind_finding_traffic using role proof or verification, or run the reproduction with capture_command_output and bind its output with bind_finding_evidence, or dismiss_finding it as a false positive"}
 	}
 	return leadBacking{why: "the traffic bound to it is only baseline or supporting; bind the exchange or TCP stream that demonstrates the issue with bind_finding_traffic using role proof or verification, or run the reproduction with capture_command_output and bind its output with bind_finding_evidence, or dismiss_finding it as a false positive"}
 }

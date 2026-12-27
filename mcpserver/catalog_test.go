@@ -9,7 +9,7 @@ import (
 )
 
 func TestCatalogCount(t *testing.T) {
-	const want = 76
+	const want = 77
 	if got := len(Catalog()); got != want {
 		t.Fatalf("catalog has %d tools, want %d; update this count and the docs when adding or removing tools", got, want)
 	}
@@ -52,8 +52,8 @@ func TestCatalogEntries(t *testing.T) {
 	if proxy != 13 {
 		t.Errorf("%d tools require the proxy, want 13", proxy)
 	}
-	if oob != 3 {
-		t.Errorf("%d tools require the oob listener, want 3", oob)
+	if oob != 4 {
+		t.Errorf("%d tools require the oob listener, want 4", oob)
 	}
 }
 
