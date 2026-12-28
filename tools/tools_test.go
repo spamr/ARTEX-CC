@@ -375,6 +375,9 @@ func (m *mockStore) BindFindingOOB(context.Context, int64, int64, int64, string,
 	return nil
 }
 func (m *mockStore) FindingOOBCount(context.Context, int64) (int, error) { return 0, nil }
+func (m *mockStore) ListFindingOOB(context.Context, int64, int64) ([]OOBBinding, error) {
+	return nil, nil
+}
 func (m *mockStore) FindingTrafficCount(_ context.Context, _ int64) (int, error) {
 	return 0, nil
 }

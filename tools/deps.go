@@ -157,6 +157,9 @@ type Store interface {
 	// is not pruned.
 	BindFindingOOB(ctx context.Context, taskID, findingID, interactionID int64, role, note string) error
 	FindingOOBCount(ctx context.Context, findingID int64) (int, error)
+	// ListFindingOOB returns the callbacks bound to a finding of taskID,
+	// without their headers and bodies.
+	ListFindingOOB(ctx context.Context, taskID, findingID int64) ([]OOBBinding, error)
 
 	// Engagement management
 	CompleteEngagement(ctx context.Context, taskID int64, summary string) error
@@ -772,6 +775,16 @@ type OOBInteraction struct {
 	Shortened     bool        `json:"shortened,omitempty"`
 	ReceivedAt    time.Time   `json:"received_at"`
 	RecordedAt    time.Time   `json:"recorded_at"`
+}
+
+// OOBBinding is a callback bound to a finding with bind_finding_oob.
+type OOBBinding struct {
+	ID          int64          `json:"id"`
+	FindingID   int64          `json:"finding_id"`
+	Role        string         `json:"role"`
+	Note        string         `json:"note"`
+	Position    int            `json:"position"`
+	Interaction OOBInteraction `json:"interaction"`
 }
 
 // OOBDropped is how many callbacks to Subdomain the per-engagement cap deleted.

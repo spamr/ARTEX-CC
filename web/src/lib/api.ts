@@ -1,5 +1,5 @@
 import { AUTH_REQUIRED_EVENT } from './auth'
-import type { EngagementData, GraphData, Hint, ReopenResult, Finding, FindingDetail, Asset, TrafficPage, TrafficDetail, Activity, CoverageStats, CoverageGaps, Credential, Constraint } from './types'
+import type { CallbackDetail, EngagementData, GraphData, Hint, ReopenResult, Finding, FindingDetail, Asset, TrafficPage, TrafficDetail, Activity, CoverageStats, CoverageGaps, Credential, Constraint } from './types'
 
 export type { Asset } from './types'
 
@@ -20,6 +20,10 @@ async function fetchJSON<T>(path: string, params?: Record<string, string>): Prom
   notifyUnauthorized(res)
   if (!res.ok) throw new Error(`${res.status} ${res.statusText}`)
   return res.json()
+}
+
+export function getCallback(id: number) {
+  return fetchJSON<CallbackDetail>(`${BASE}/callbacks/${id}`)
 }
 
 export function getEngagement() {

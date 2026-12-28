@@ -46,6 +46,7 @@ func newOOBClient(ctx context.Context, dataDir, serveURL string) (*oob.Client, e
 type oobStore interface {
 	tools.Store
 	oob.Store
+	oob.ActivityLog
 }
 
 // newOOBListener wraps client in the on-demand listener that oob_interactions
@@ -75,6 +76,7 @@ func newOOBListener(client *oob.Client, s oobStore, auditor tools.AuditEmitter) 
 			return ok, err
 		},
 		OnRecord:    oob.AuditOnRecord(auditor),
+		OnFetch:     oob.ActivityOnFetch(s),
 		OnUnmatched: oob.AuditOnUnmatched(auditor),
 	}), nil
 }

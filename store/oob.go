@@ -174,6 +174,27 @@ func (s *Store) RecordOOBInteraction(ctx context.Context, taskID int64, in tools
 	return in, nil
 }
 
+// oobInteractionCols is what scanOOBInteraction reads of a callback i and its
+// token t: all but the headers and the body.
+const oobInteractionCols = `i.id, COALESCE(i.token_id, 0), COALESCE(t.subdomain, ''), COALESCE(t.label, ''),
+			i.protocol, i.unique_id, i.full_id, i.source_ip, i.query_name, i.dns_qtype,
+			i.http_method, i.http_path, i.body_size, i.in_scope_src, i.received_at, i.recorded_at`
+
+// scanOOBInteraction reads oobInteractionCols into in, and the columns selected
+// after them into rest.
+func scanOOBInteraction(rows *sql.Rows, in *tools.OOBInteraction, rest ...any) error {
+	var inScope sql.NullBool
+	if err := rows.Scan(append([]any{&in.ID, &in.TokenID, &in.Subdomain, &in.Label,
+		&in.Protocol, &in.UniqueID, &in.FullID, &in.SourceIP, &in.QueryName, &in.DNSQType,
+		&in.HTTPMethod, &in.HTTPPath, &in.BodySize, &inScope, &in.ReceivedAt, &in.RecordedAt}, rest...)...); err != nil {
+		return err
+	}
+	if inScope.Valid {
+		in.InScopeSource = &inScope.Bool
+	}
+	return nil
+}
+
 func (s *Store) ListOOBInteractions(ctx context.Context, taskID int64, f tools.OOBInteractionFilter) ([]tools.OOBInteraction, error) {
 	limit := f.Limit
 	if limit <= 0 {
@@ -181,10 +202,7 @@ func (s *Store) ListOOBInteractions(ctx context.Context, taskID int64, f tools.O
 	}
 	limit = min(limit, maxOOBListLimit)
 	rows, err := s.QueryContext(ctx, `
-		SELECT i.id, COALESCE(i.token_id, 0), COALESCE(t.subdomain, ''), COALESCE(t.label, ''),
-			i.protocol, i.unique_id, i.full_id, i.source_ip, i.query_name, i.dns_qtype,
-			i.http_method, i.http_path, i.body_size, i.in_scope_src, i.received_at, i.recorded_at,
-			`+boundFindingIDs+`
+		SELECT `+oobInteractionCols+`, `+boundFindingIDs+`
 		FROM oob_interactions i
 		LEFT JOIN oob_tokens t ON t.id = i.token_id
 		WHERE i.task_id = $1 AND i.id > $2
@@ -201,18 +219,12 @@ func (s *Store) ListOOBInteractions(ctx context.Context, taskID int64, f tools.O
 	var out []tools.OOBInteraction
 	for rows.Next() {
 		var in tools.OOBInteraction
-		var inScope sql.NullBool
 		var findingIDs []byte
-		if err := rows.Scan(&in.ID, &in.TokenID, &in.Subdomain, &in.Label,
-			&in.Protocol, &in.UniqueID, &in.FullID, &in.SourceIP, &in.QueryName, &in.DNSQType,
-			&in.HTTPMethod, &in.HTTPPath, &in.BodySize, &inScope, &in.ReceivedAt, &in.RecordedAt, &findingIDs); err != nil {
+		if err := scanOOBInteraction(rows, &in, &findingIDs); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal(findingIDs, &in.FindingIDs); err != nil {
 			return nil, fmt.Errorf("findings of oob interaction %d: %w", in.ID, err)
-		}
-		if inScope.Valid {
-			in.InScopeSource = &inScope.Bool
 		}
 		out = append(out, in)
 	}
@@ -403,6 +415,31 @@ func (s *Store) BindFindingOOB(ctx context.Context, taskID, findingID, interacti
 		return tools.ErrOOBInteractionNotFound
 	}
 	return tx.Commit()
+}
+
+// ListFindingOOB returns the callbacks bound to a finding of taskID, without
+// their headers and bodies.
+func (s *Store) ListFindingOOB(ctx context.Context, taskID, findingID int64) ([]tools.OOBBinding, error) {
+	rows, err := s.QueryContext(ctx, `
+		SELECT `+oobInteractionCols+`, b.id, b.finding_id, b.role, b.note, b.position
+		FROM finding_oob_bindings b
+		JOIN oob_interactions i ON i.id = b.interaction_id
+		LEFT JOIN oob_tokens t ON t.id = i.token_id
+		WHERE b.finding_id = $2 AND i.task_id = $1
+		ORDER BY b.position, b.id`, taskID, findingID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []tools.OOBBinding
+	for rows.Next() {
+		var b tools.OOBBinding
+		if err := scanOOBInteraction(rows, &b.Interaction, &b.ID, &b.FindingID, &b.Role, &b.Note, &b.Position); err != nil {
+			return nil, err
+		}
+		out = append(out, b)
+	}
+	return out, rows.Err()
 }
 
 func (s *Store) FindingOOBCount(ctx context.Context, findingID int64) (int, error) {

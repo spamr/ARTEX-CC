@@ -2,9 +2,11 @@ package store
 
 import (
 	"context"
+	"database/sql/driver"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -418,5 +420,137 @@ func TestCallbackDoesNotBackALead(t *testing.T) {
 	}
 	if err := s.BindFindingTraffic(ctx, taskID, lead, "snap", "supporting", "", 0); err == nil {
 		t.Error("the request was weakened though only callbacks were left behind the goal")
+	}
+}
+
+func TestListFindingOOB(t *testing.T) {
+	t.Parallel()
+	s := testDB(t)
+	ctx := context.Background()
+	taskID, expID := testEngagement(t, s, "oob-list-bound")
+	otherTask, _ := testEngagement(t, s, "oob-list-bound-other")
+	f, bare := addOOBTestFinding(t, s, taskID, expID, "blind"), addOOBTestFinding(t, s, taskID, expID, "bare")
+	sub := fmt.Sprintf("listbound%d", taskID)
+	if _, err := s.CreateOOBToken(ctx, taskID, sub, "oob.test", "url parameter", 0); err != nil {
+		t.Fatal(err)
+	}
+	plain := addCallback(t, s, taskID)
+	inScope := true
+	http, err := s.RecordOOBInteraction(ctx, taskID, tools.OOBInteraction{
+		Protocol: "http", UniqueID: sub, FullID: "x." + sub, SourceIP: "203.0.113.9", QueryName: "q", DNSQType: "AAAA", HTTPMethod: "GET", HTTPPath: "/a",
+		Headers: []tools.OOBHeader{{Name: "User-Agent", Value: "curl"}}, Body: []byte("hello"), BodySize: 9000, InScopeSource: &inScope, ReceivedAt: time.Now().Add(-time.Hour),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, b := range []struct {
+		id         int64
+		role, note string
+	}{{http.ID, "supporting", ""}, {plain, "baseline", ""}, {http.ID, "proof", "GET /fetch"}} {
+		if err := s.BindFindingOOB(ctx, taskID, f, b.id, b.role, b.note); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := s.ListFindingOOB(ctx, taskID, f)
+	if err != nil || len(got) != 2 {
+		t.Fatalf("ListFindingOOB = %+v, %v; want both", got, err)
+	}
+	want, err := s.GetOOBInteraction(ctx, taskID, http.ID)
+	if err != nil || want == nil {
+		t.Fatalf("GetOOBInteraction = %+v, %v", want, err)
+	}
+	want.Headers, want.Body, want.FindingIDs = nil, nil, nil
+	if !reflect.DeepEqual(got[0].Interaction, *want) || want.Label != "url parameter" {
+		t.Errorf("callback = %+v, want %+v", got[0].Interaction, *want)
+	}
+	if b := got[0]; b.ID == 0 || b.FindingID != f || b.Role != "proof" || b.Note != "GET /fetch" || b.Position != 0 {
+		t.Errorf("first binding = %+v", b)
+	}
+	if b := got[1]; b.Interaction.ID != plain || b.Role != "baseline" || b.Position != 1 || b.Interaction.InScopeSource != nil {
+		t.Errorf("second binding = %+v", b)
+	}
+	for name, ids := range map[string][2]int64{"nothing bound": {taskID, bare}, "another engagement": {otherTask, f}} {
+		if got, err := s.ListFindingOOB(ctx, ids[0], ids[1]); err != nil || len(got) != 0 {
+			t.Errorf("%s: %+v, %v", name, got, err)
+		}
+	}
+}
+
+// A finding must not look as if it had no callbacks when they could not be read.
+func TestListFindingOOBReportsDatabaseErrors(t *testing.T) {
+	t.Parallel()
+	lost := errors.New("connection lost")
+	row := make([]driver.Value, 21)
+	for i := range row {
+		row[i] = 1
+	}
+	rows := func() *sqlmock.Rows { return sqlmock.NewRows(make([]string, len(row))).AddRow(row...) }
+	for step, fail := range map[string]func(*sqlmock.ExpectedQuery){
+		"query": func(q *sqlmock.ExpectedQuery) { q.WillReturnError(lost) },
+		"scan":  func(q *sqlmock.ExpectedQuery) { q.WillReturnRows(rows()) }, // 1 is no time
+		"next":  func(q *sqlmock.ExpectedQuery) { q.WillReturnRows(rows().RowError(0, lost)) },
+	} {
+		s, mock := newRegexpMockStore(t)
+		fail(mock.ExpectQuery(`FROM finding_oob_bindings`))
+		if got, err := s.ListFindingOOB(context.Background(), 1, 8); err == nil {
+			t.Errorf("%s fails: %+v and no error", step, got)
+		}
+	}
+}
+
+func TestLogTaskActivity(t *testing.T) {
+	t.Parallel()
+	s := testDB(t)
+	ctx := context.Background()
+	taskID, expID := testEngagement(t, s, "task-activity")
+	for taskID == expID { // equal ids would hide a mix-up
+		if _, err := s.CreateExploration("", ""); err != nil {
+			t.Fatal(err)
+		}
+		taskID, expID = testEngagement(t, s, "task-activity")
+	}
+	entry := tools.ActivityEntry{Worker: "w", Kind: "callback", Tool: "oob_interactions", IsError: true, Summary: "sum", Detail: "det"}
+	if err := s.LogTaskActivity(ctx, taskID, entry); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.ListActivity(ctx, expID, tools.ActivityFilter{Kind: "callback"})
+	if err != nil || len(got) != 1 {
+		t.Fatalf("ListActivity = %+v, %v; want the entry", got, err)
+	}
+	if a := got[0]; (tools.ActivityEntry{Worker: a.Worker, Kind: a.Kind, Tool: a.Tool, IsError: a.IsError, Summary: a.Summary, Detail: a.Detail}) != entry {
+		t.Errorf("logged %+v, want %+v", a, entry)
+	}
+
+	tx, err := s.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback() //nolint:errcheck
+	if err := lockTaskExploration(ctx, tx, taskID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM tasks WHERE id = $1`, taskID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM explorations WHERE id = $1`, expID); err != nil {
+		t.Fatal(err)
+	}
+	logged := make(chan error, 1)
+	go func() { logged <- s.LogTaskActivity(ctx, taskID, entry) }()
+	select {
+	case err := <-logged:
+		t.Fatalf("logged while the engagement was being deleted: %v", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-logged; err != nil {
+		t.Errorf("an engagement deleted meanwhile: %v", err)
+	}
+	over, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := s.LogTaskActivity(over, taskID, entry); err == nil {
+		t.Error("an entry that was not written is not reported")
 	}
 }

@@ -52,6 +52,7 @@ type oobMemStore struct {
 	tools.Store
 	token  *tools.OOBToken
 	stored []tools.OOBInteraction
+	logged []string
 	keep   int
 	before time.Time
 }
@@ -76,6 +77,11 @@ func (s *oobMemStore) RecordOOBInteraction(_ context.Context, _ int64, in tools.
 	in.ID = int64(len(s.stored) + 1)
 	s.stored = append(s.stored, in)
 	return in, nil
+}
+
+func (s *oobMemStore) LogTaskActivity(_ context.Context, taskID int64, entry tools.ActivityEntry) error {
+	s.logged = append(s.logged, fmt.Sprintf("%d %s", taskID, entry.Kind))
+	return nil
 }
 
 func (s *oobMemStore) ListOOBInteractions(context.Context, int64, tools.OOBInteractionFilter) ([]tools.OOBInteraction, error) {
@@ -166,6 +172,9 @@ func TestStartOOB(t *testing.T) {
 	}
 	if !slices.Equal(log.names, []string{audit.EventOOB, "oob.unmatched"}) {
 		t.Errorf("audited %v, want the callback and the one no token matched", log.names)
+	}
+	if !slices.Equal(st.logged, []string{"7 callback"}) {
+		t.Errorf("activity log = %v, want one entry of engagement 7", st.logged)
 	}
 	stop(time.Second)
 	if !srv.Hit(t, host, oobtest.Interaction{Protocol: "dns"}) {

@@ -50,6 +50,9 @@ const (
 	storeTimeout = 5 * time.Minute
 	pruneTimeout = 30 * time.Second
 	flushTimeout = 30 * time.Second
+
+	// fetchedTimeout is short because the next fetch waits for OnFetch.
+	fetchedTimeout = 5 * time.Second
 )
 
 // ErrClosed is what Sync returns once Close was called.
@@ -58,12 +61,15 @@ var ErrClosed = errors.New("the out-of-band listener is shut down")
 // ListenerConfig tunes a Listener. A callback whose subdomain no live token
 // claims is reported through OnUnmatched and not stored. InScope, when set,
 // classifies the sender's address against its engagement's scope, for triage
-// only. OnRecord sees every callback once stored.
+// only. OnRecord sees every callback once stored. OnFetch sees, once per
+// engagement, all that a fetch, or Close, stored for it, without headers and bodies;
+// its context ends after fetchedTimeout.
 type ListenerConfig struct {
 	Retention        time.Duration
 	MaxPerEngagement int
 	InScope          func(ctx context.Context, taskID int64, host string) (bool, error)
 	OnRecord         func(ctx context.Context, in tools.OOBInteraction, taskID int64)
+	OnFetch          func(ctx context.Context, taskID int64, stored []tools.OOBInteraction)
 	OnUnmatched      func(ctx context.Context, in tools.OOBInteraction)
 }
 
@@ -183,9 +189,9 @@ func (l *Listener) Sync(ctx context.Context, activeTask int64) error {
 		return ErrClosed
 	}
 
-	touched := map[int64]bool{}
+	touched := map[int64][]tools.OOBInteraction{}
 	if activeTask > 0 {
-		touched[activeTask] = true
+		touched[activeTask] = nil
 	}
 	defer func() {
 		pruneCtx, cancel := l.detach(ctx, pruneTimeout)
@@ -193,6 +199,7 @@ func (l *Listener) Sync(ctx context.Context, activeTask int64) error {
 		for task := range touched {
 			l.prune(pruneCtx, task)
 		}
+		l.fetched(ctx, touched)
 	}()
 
 	// Store what a previous Sync had to hold, before taking more.
@@ -270,7 +277,9 @@ func (l *Listener) Close(ctx context.Context) error {
 	}
 	flushCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), flushTimeout)
 	defer cancel()
-	held, err := l.storeAll(flushCtx, l.pending, map[int64]bool{})
+	stored := map[int64][]tools.OOBInteraction{}
+	held, err := l.storeAll(flushCtx, l.pending, stored)
+	l.fetched(ctx, stored)
 	l.pending = held
 	if len(held) == 0 {
 		return nil
@@ -283,7 +292,7 @@ func (l *Listener) Close(ctx context.Context) error {
 }
 
 // store is storeAll with a limit of its own.
-func (l *Listener) store(ctx context.Context, batch []pendingCallback, touched map[int64]bool) ([]pendingCallback, error) {
+func (l *Listener) store(ctx context.Context, batch []pendingCallback, touched map[int64][]tools.OOBInteraction) ([]pendingCallback, error) {
 	ctx, cancel := l.detach(ctx, storeTimeout)
 	defer cancel()
 	return l.storeAll(ctx, batch, touched)
@@ -294,7 +303,7 @@ func (l *Listener) store(ctx context.Context, batch []pendingCallback, touched m
 // that costs them no attempt. A callback the store refuses on its own is logged
 // and held without holding up the others, and dropped once refused maxAttempts
 // times.
-func (l *Listener) storeAll(ctx context.Context, batch []pendingCallback, touched map[int64]bool) ([]pendingCallback, error) {
+func (l *Listener) storeAll(ctx context.Context, batch []pendingCallback, touched map[int64][]tools.OOBInteraction) ([]pendingCallback, error) {
 	var held []pendingCallback
 	for i, pc := range batch {
 		err := l.record(ctx, pc.in, touched)
@@ -321,7 +330,7 @@ func (l *Listener) storeAll(ctx context.Context, batch []pendingCallback, touche
 // callback no live token claims — one never minted, or whose engagement was
 // deleted (its token cascaded away) — is reported through OnUnmatched and not
 // stored under any other engagement.
-func (l *Listener) record(ctx context.Context, in tools.OOBInteraction, touched map[int64]bool) error {
+func (l *Listener) record(ctx context.Context, in tools.OOBInteraction, touched map[int64][]tools.OOBInteraction) error {
 	task, err := l.st.OOBTokenTask(ctx, in.UniqueID)
 	if err != nil {
 		return &storeDown{err}
@@ -345,11 +354,25 @@ func (l *Listener) record(ctx context.Context, in tools.OOBInteraction, touched 
 	if err != nil {
 		return err
 	}
-	touched[task] = true
 	if l.cfg.OnRecord != nil {
 		l.cfg.OnRecord(ctx, stored, task)
 	}
+	stored.Headers, stored.Body = nil, nil // a fetch can bring thousands
+	touched[task] = append(touched[task], stored)
 	return nil
+}
+
+func (l *Listener) fetched(ctx context.Context, stored map[int64][]tools.OOBInteraction) {
+	if l.cfg.OnFetch == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), fetchedTimeout)
+	defer cancel()
+	for task, callbacks := range stored {
+		if len(callbacks) > 0 {
+			l.cfg.OnFetch(ctx, task, callbacks)
+		}
+	}
 }
 
 func (l *Listener) prune(ctx context.Context, task int64) {

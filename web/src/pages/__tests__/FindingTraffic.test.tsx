@@ -16,11 +16,12 @@ const finding: FindingDetail = {
     { ...binding, id: 2, position: 1, snapshot_id: 'tcp-1767268800000-0002', missing: true },
     { ...binding, id: 3, position: 2, snapshot_id: '1767268800-0001' },
   ],
+  oob_bindings: [{ ...binding, id: 1, position: 0, interaction: { id: 7, protocol: 'dns', query_name: 'abc.oob.example.com', received_at: '2026-12-28T10:00:00Z' } }],
 }
 
 afterEach(() => vi.unstubAllGlobals())
 
-it('describes the TCP streams a finding cites', async () => {
+function show(finding: FindingDetail) {
   vi.stubGlobal('fetch', vi.fn(async (input: string) => Response.json(input.endsWith('/findings') ? [finding] : finding)))
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
   render(
@@ -30,10 +31,22 @@ it('describes the TCP streams a finding cites', async () => {
       </MemoryRouter>
     </QueryClientProvider>,
   )
-  const link = async (id: string) => (await screen.findByText(id)).closest('a')!
+}
+
+const link = async (id: string) => (await screen.findByText(id)).closest('a')!
+
+it('describes the TCP streams and callbacks a finding cites', async () => {
+  show(finding)
   const stream = await link('tcp-1767268800000-0001')
   expect(stream).toHaveAttribute('href', '/traffic?selected=tcp-1767268800000-0001')
   expect(stream).toHaveTextContent('TCP [2001:db8::1]:6379, 6 B sent, 2.0 KB received, truncated')
   expect(await link('tcp-1767268800000-0002')).toHaveTextContent("Not in this server's recorded traffic")
   expect(await link('1767268800-0001')).not.toHaveTextContent('recorded')
+  expect(screen.getByText('Callback evidence (1)')).toBeInTheDocument()
+})
+
+it('has no callback section for a finding that cites none', async () => {
+  show({ ...finding, oob_bindings: [] })
+  await link('1767268800-0001')
+  expect(screen.queryByText(/Callback evidence/)).toBeNull()
 })

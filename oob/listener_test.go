@@ -364,9 +364,17 @@ func TestListenerFinishesAFetchTheCallerGaveUpOn(t *testing.T) {
 			} else {
 				st.before = cancel
 			}
-			l := NewListener(src, st, ListenerConfig{MaxPerEngagement: 7})
+			reported := 0
+			l := NewListener(src, st, ListenerConfig{MaxPerEngagement: 7, OnFetch: func(ctx context.Context, _ int64, stored []tools.OOBInteraction) {
+				if ctx.Err() == nil {
+					reported += len(stored)
+				}
+			}})
 			if err := l.Sync(ctx, 1); err != nil {
 				t.Fatal(err)
+			}
+			if reported != n {
+				t.Errorf("reported %d of %d on a live context", reported, n)
 			}
 			if len(st.stored) != n || len(st.prunes) != 1 {
 				t.Errorf("stored %d of %d, pruned %d times", len(st.stored), n, len(st.prunes))

@@ -165,10 +165,45 @@ export interface EvidenceBinding {
   capture_exit_code?: number
 }
 
+// Callback is an out-of-band callback. Whoever sent it wrote the names, the
+// record type, the method, the path, the headers and the body.
+export interface Callback {
+  id: number
+  subdomain?: string
+  label?: string
+  protocol: string
+  full_id?: string
+  source_ip?: string
+  query_name?: string
+  dns_qtype?: string
+  http_method?: string
+  http_path?: string
+  headers?: { name: string; value: string }[]
+  body_size?: number
+  in_scope_source?: boolean
+  received_at: string
+}
+
+export interface CallbackDetail {
+  interaction: Callback
+  body: string
+  body_truncated: boolean
+}
+
+export interface CallbackBinding {
+  id: number
+  finding_id: number
+  role: string
+  note: string
+  position: number
+  interaction: Callback
+}
+
 export interface FindingDetail extends Finding {
   created_at?: string
   traffic_bindings: TrafficBinding[]
   evidence_bindings?: EvidenceBinding[]
+  oob_bindings?: CallbackBinding[]
 }
 
 export interface Asset {

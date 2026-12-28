@@ -125,6 +125,8 @@ The Traffic page shows each exchange's [attribution tag](/docs/configuration/#at
 
 A finding's detail panel also lists the command output bound to it with `bind_finding_evidence`, under **Captured evidence**: the evidence id, its role, the command and its exit code. `GET /api/findings/{id}` returns these as `evidence_bindings`. Bound traffic is listed under **Traffic evidence**, in `traffic_bindings`; a raw TCP stream shows its host, port, bytes each way and whether it was truncated (`tcp_stream`), and traffic that is not in this server's store is marked (`missing`): it was deleted, or recorded in another data directory that uses the same database.
 
+[Out-of-band callbacks](/docs/configuration/#callbacks-as-evidence) bound with `bind_finding_oob` are listed under **Callback evidence**: the protocol and role, the name called with its HTTP method or DNS record type, the sender (marked when its address is in scope, as every address is while the engagement has no scope entries), the time, the label given to `oob_url` and the note. Click one to see its headers and body. The name, method, record type, path, headers and body are whatever the sender wrote, and the sender of a DNS callback is usually a resolver rather than the target. `GET /api/findings/{id}` returns them as `oob_bindings`, without headers and bodies, which `GET /api/callbacks/{id}` returns for one callback.
+
 ### Refused requests
 
 When the model declines a request and Claude Code has no other model to answer it, the turn ends. The transcript says which model declined and the category the provider gave, and the conversation shows a **Refused** badge in the header and the list until its next turn starts. While the declined request is in the conversation's history, the same model may decline later messages too. ARTEX does not switch models or send the request again. Your choices:
@@ -170,7 +172,7 @@ This deliberately reopens the risk that approval closes. Target content can carr
 Besides the engagement views, the UI includes:
 
 - **Chat** with a Claude subprocess runner (uses the `claude` CLI, see `--claude-bin`), and **Agents**, the presets chat conversations start from. Opus 5.6 and Sonnet 5.6 need Claude Code 2.1.354 or later, which the Docker image includes; outside Docker, run `claude update`. Chat shows Markdown images as their alt text and URL rather than loading them.
-- **Activity**, the engagement's activity log (what agents record with `log_activity`, plus `traffic_clear` calls and engagement completion), filterable by kind and tool and exportable as CSV.
+- **Activity**, the engagement's activity log (what agents record with `log_activity`, plus `traffic_clear` calls, out-of-band callbacks and engagement completion), filterable by kind and tool and exportable as CSV.
 - **Credentials** the engagement has recorded.
 - **Search** (`/search`) across findings, assets and graph nodes, also reached from the command palette.
 - **Tasks**, live **logs** and a **commands** log.

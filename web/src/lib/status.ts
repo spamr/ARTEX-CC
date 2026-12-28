@@ -126,6 +126,7 @@ const activity: Record<string, StatusMeta> = {
   node: { label: "Node", tone: "green" },
   edge: { label: "Edge", tone: "violet" },
   coverage: { label: "Coverage", tone: "blue" },
+  callback: { label: "Callback", tone: "violet" },
 };
 
 const outcome: Record<string, StatusMeta> = {

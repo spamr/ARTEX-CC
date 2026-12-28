@@ -19,13 +19,13 @@ func makeListActivity(store Store, explorationID int64) Tool {
 	return Tool{
 		Name:     "list_activity",
 		Category: CategoryActivity,
-		Description: "List recent activity log entries for this engagement: intents started/completed, facts recorded, findings reported, tool calls. " +
+		Description: "List recent activity log entries for this engagement: intents started/completed, facts recorded, findings reported, tool calls, out-of-band callbacks fetched. " +
 			"Optionally filter by node_id, kind, or since (time). Returns newest first.",
 		ReadOnly: true,
 		Schema: obj(map[string]any{
 			"limit":   intp("number of entries to return, default 50, max 500"),
 			"node_id": intp("filter to activity on a specific exploration node"),
-			"kind":    str("filter by activity kind (e.g. tool_use, tool_result, intent_start, intent_done, finding)"),
+			"kind":    str("filter by activity kind (e.g. tool_use, tool_result, intent_start, intent_done, finding, callback)"),
 			"since":   str("only return entries created after this time (RFC 3339 or duration like 1h, 30m)"),
 			"format":  enm([]string{"json", "csv"}, "output format (default json)"),
 		}),

@@ -658,7 +658,9 @@ A blind callback shows only that something reached your listener: anyone who lea
 - **It is kept.** `ARTEX_OOB_RETENTION` and `ARTEX_OOB_MAX` never delete a callback bound to a finding, even one since dismissed or merged, so a target cannot flood out the evidence against it. Bound callbacks can take an engagement past the cap.
 - **It follows a merge.** `merge_findings` copies the bindings to the kept finding. A dismissed or merged finding takes no new ones.
 
-`delete_engagement` deletes the callbacks with their bindings. `export_engagement` includes neither, and `generate_report` and the web UI do not show them.
+`delete_engagement` deletes the callbacks with their bindings. `export_engagement` includes neither, and `generate_report` does not list them.
+
+The web UI shows bound callbacks in a [finding's detail panel](/docs/web-ui/#pages). Its Activity page, like `list_activity`, gets one entry of kind `callback` per engagement for each fetch that stored any: how many came to which names (the first 20), never what a sender wrote. If the entry cannot be written, `serve` logs a warning and the callbacks are still stored.
 
 | Variable | Purpose | Default |
 |----------|---------|---------|

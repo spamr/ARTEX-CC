@@ -1,6 +1,7 @@
 import { ChevronDown, Copy, ExternalLink, GitBranch, SearchX, Shield, X } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
+import { CallbackEvidence } from '../components/CallbackEvidence'
 import { EmptyState, ErrorNotice } from '../components/DataStates'
 import { ExportDropdown } from '../components/ExportDropdown'
 import FindingsTimeline from '../components/FindingsTimeline'
@@ -699,6 +700,8 @@ function DetailBody({ detail }: { detail: FindingDetail }) {
             </div>
           </div>
         )}
+
+        {detail.oob_bindings && detail.oob_bindings.length > 0 && <CallbackEvidence bindings={detail.oob_bindings} />}
 
         <div className="mt-2 hidden border-t border-border pt-3 text-center text-xs text-muted-foreground md:block">
           <kbd className="font-sans">↑↓</kbd> navigate · <kbd className="font-sans">Esc</kbd> close

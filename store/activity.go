@@ -33,6 +33,19 @@ func (s *Store) LogActivity(ctx context.Context, explorationID int64, entry tool
 	return id, err
 }
 
+// LogTaskActivity records entry in the activity log of engagement taskID, or
+// nothing when it was deleted. It waits for a deletion under way, which holds
+// the lock taken here.
+func (s *Store) LogTaskActivity(ctx context.Context, taskID int64, entry tools.ActivityEntry) error {
+	_, err := s.ExecContext(ctx, `
+		INSERT INTO activity (exploration_id, worker, kind, tool, is_error, summary, detail)
+		SELECT e.id, $2, $3, $4, $5::boolean, $6, $7
+		FROM tasks t JOIN explorations e ON e.id = t.exploration_id
+		WHERE t.id = $1 FOR KEY SHARE OF e`,
+		taskID, entry.Worker, entry.Kind, entry.Tool, entry.IsError, entry.Summary, entry.Detail)
+	return err
+}
+
 func (s *Store) ListActivity(ctx context.Context, explorationID int64, filter tools.ActivityFilter) ([]tools.Activity, error) {
 	var conditions []string
 	var args []any

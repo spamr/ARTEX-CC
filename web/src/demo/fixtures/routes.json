@@ -2558,7 +2558,7 @@
   },
   {
    "name": "list_activity",
-   "description": "List recent activity log entries for this engagement: intents started/completed, facts recorded, findings reported, tool calls. Optionally filter by node_id, kind, or since (time). Returns newest first.",
+   "description": "List recent activity log entries for this engagement: intents started/completed, facts recorded, findings reported, tool calls, out-of-band callbacks fetched. Optionally filter by node_id, kind, or since (time). Returns newest first.",
    "read_only": true,
    "category": "activity",
    "schema": {
@@ -2572,7 +2572,7 @@
       "type": "string"
      },
      "kind": {
-      "description": "filter by activity kind (e.g. tool_use, tool_result, intent_start, intent_done, finding)",
+      "description": "filter by activity kind (e.g. tool_use, tool_result, intent_start, intent_done, finding, callback)",
       "type": "string"
      },
      "limit": {

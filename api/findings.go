@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/SREsAreHumanToo/ARTEX-CC/evidence"
@@ -18,6 +19,7 @@ func (a *API) registerFindingsRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/findings", a.handleFindings)
 	mux.HandleFunc("GET /api/findings/{id}", a.handleFindingDetail)
 	mux.HandleFunc("POST /api/findings/{id}/dismiss", a.handleDismissFinding)
+	mux.HandleFunc("GET /api/callbacks/{id}", a.handleCallbackDetail)
 }
 
 type dbQuerier interface {
@@ -116,6 +118,16 @@ func (a *API) handleFindingDetail(w http.ResponseWriter, r *http.Request) {
 				out = append(out, m)
 			}
 			result["evidence_bindings"] = out
+			callbacks, err := a.store.ListFindingOOB(r.Context(), a.taskID, id)
+			if err != nil {
+				slog.Error("list the callbacks bound to a finding", "finding_id", id, "err", err)
+				writeError(w, http.StatusInternalServerError, "internal error")
+				return
+			}
+			if callbacks == nil {
+				callbacks = []tools.OOBBinding{}
+			}
+			result["oob_bindings"] = callbacks
 			timestamps := a.findingTimestamps(r.Context())
 			if ts, ok := timestamps[f.ID]; ok {
 				result["created_at"] = ts
@@ -125,6 +137,33 @@ func (a *API) handleFindingDetail(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeError(w, http.StatusNotFound, "finding not found")
+}
+
+// handleCallbackDetail returns one out-of-band callback with its headers and
+// body. Whoever sent it wrote both.
+func (a *API) handleCallbackDetail(w http.ResponseWriter, r *http.Request) {
+	id, ok := parseID(r)
+	if !ok {
+		writeError(w, http.StatusBadRequest, "invalid callback id")
+		return
+	}
+	in, err := a.store.GetOOBInteraction(r.Context(), a.taskID, id)
+	if err != nil {
+		slog.Error("read an out-of-band callback", "id", id, "err", err)
+		writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	if in == nil {
+		writeError(w, http.StatusNotFound, "callback not found")
+		return
+	}
+	body := in.Body
+	in.Body = nil
+	writeJSON(w, http.StatusOK, map[string]any{
+		"interaction":    in,
+		"body":           strings.ToValidUTF8(string(body), "\uFFFD"),
+		"body_truncated": in.BodySize > int64(len(body)),
+	})
 }
 
 // boundTraffic is a traffic binding with what the traffic store says about it.
