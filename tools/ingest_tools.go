@@ -20,9 +20,9 @@ func makeIngestScannerOutput(store Store, taskID, explorationID int64) Tool {
 		Category: CategoryEnrichment,
 		Description: "Parse output from common security scanners and import the results as assets and/or findings. " +
 			"Supported scanners: nmap (XML or greppable), nuclei (JSONL), httpx (JSONL), ffuf (JSON). " +
-			"nmap hosts not reported up are skipped and counted in hosts_down. A -Pn host with no open, closed or unfiltered ports, " +
-			"most of whose filtered ports gave an unreachable reason (host-unreach, admin-prohibited, no-route and similar), " +
-			"is not imported: the scan never reached it, so it is not a host with no open ports. Each such host is listed " +
+			"nmap hosts not reported up are skipped and counted in hosts_down, which means no probe got an answer from them, not that they have no open ports. A -Pn host with no open, closed or unfiltered ports, " +
+			"at least a tenth of whose filtered ports gave an unreachable reason (host-unreach, admin-prohibited, no-route and similar), " +
+			"is not imported: the scan may never have reached it, so it is not known to have no open ports. Each such host is listed " +
 			"in inconclusive_hosts and recorded as a fact (the first 100 of inconclusive_count).\n" +
 			"Each nuclei match of severity low or above becomes a finding without any check, and info matches are dropped. " +
 			"They are stored as leads, and prove_goal refuses a lead until recorded evidence backs it: reproduce each one " +

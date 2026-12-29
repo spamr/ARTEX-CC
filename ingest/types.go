@@ -12,7 +12,7 @@ type Result struct {
 }
 
 // InconclusiveHost is a host the scanner reported up but whose probes all came
-// back filtered with unreachable reasons, so it yields no assets.
+// back filtered, some with unreachable reasons, so it yields no assets.
 type InconclusiveHost struct {
 	IP              string
 	FilteredPorts   int

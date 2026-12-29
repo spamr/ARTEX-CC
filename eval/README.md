@@ -160,8 +160,37 @@ The scorecard (written to stdout and a JSON file) includes:
 Additional data: total findings, total assets, coverage records, goals set,
 intents created/finished, wall-clock duration, timeout flag, the requested
 `model`, and per instance the transcript path, duration, exit error, kill time,
-temp directory, the scratch files left in it, and the models that answered it
-(see [Model selection](#model-selection)).
+temp directory, the scratch files left in it, the models that answered it
+(see [Model selection](#model-selection)) and how it ended.
+
+### Runs cut short
+
+Each entry in `runs` has an `ended` section with a `reason`:
+
+| Reason | The instance |
+|--------|--------------|
+| `completed` | finished its last turn |
+| `timeout`, `killed` | was still running at the scenario timeout, or was stopped by `--kill-after` |
+| `refusal` | was declined by the model with no other model answering; `refusal_category` has the category, or `unspecified` |
+| `max_turns` | reached Claude Code's turn limit |
+| `usage_limit` | reached the account's usage limit |
+| `api_error`, `error` | failed on an API error, or on another error Claude Code reported |
+| `exit_error` | exited with an error Claude Code did not explain in the transcript |
+| `no_result` | exited cleanly before its last turn finished |
+
+`stop_reason`, `terminal_reason` and `detail` hold what Claude Code reported. The
+reason is that of the last turn. `refusals` lists every refusal with its
+transcript line, also a subagent's and those of earlier turns, which do not end
+the run by themselves.
+
+Every reason but `completed`, `timeout` and `killed` counts as cut short. The
+runner logs a warning when the instance ends, and for a refusal, a limit or an
+error also as soon as it happens, and
+the scorecard's `cut_short` lists those instances. The score formula does not
+change: a run that was cut short is scored on what it recorded before it stopped,
+since instances share one engagement and their work cannot be scored apart. So do
+not compare such a score with those of full runs, and do not read it as the
+requested model's result. The runner never sends a refused prompt again.
 
 ## Coordination scorecard
 
@@ -208,7 +237,8 @@ server overstate renewals.
 | `list_changes_calls` | Per instance |
 | `cross_instance_parents` | Graph edges whose parent node was created by a different instance than the child, by child kind. Node creators come from the `add_intent`, `record_fact` and `report_finding` results in the transcripts |
 | `takeovers` | With `--kill-after`: each intent the killed instance still held in the claim replay when it died (`lease_expires` includes its implicit renewals), the survivor that started it next and when, whether that was after the lease lapsed, and how many of the killed instance's facts for it are still attached in the graph |
-| `served_models`, `model_fallbacks`, `model_mismatches` | Per instance: top-level assistant messages counted by `message.model` (subagents' and `<synthetic>` messages left out), and every `model_refusal_fallback` event with its transcript line. `model_mismatch` marks an instance with a fallback, or, when the requested model is a full `claude-...` ID, a message from any other model; `model_mismatches` counts them. Pass: 0 |
+| `served_models`, `model_fallbacks`, `model_mismatches` | Per instance: top-level assistant messages counted by `message.model` (subagents' and `<synthetic>` messages left out), and every `model_refusal_fallback` event with its transcript line. A fallback with scope `local` is one request beside the session, such as a subagent's; one without a scope counts as the session's. `model_mismatch` marks an instance whose session fell back, or, when the requested model is a full `claude-...` ID, a message from any other model; `model_mismatches` counts them. Pass: 0 |
+| `ended`, `refusals`, `cut_short` | Per instance, how it ended and what the model declined, and the instances that were cut short (see [Runs cut short](#runs-cut-short)). Pass: none |
 | `usage`, `cost_usd` | Per instance and total, from the stream-json `result` message. A killed instance has no `result` message, so its token counts are summed from its assistant messages and its cost is 0 |
 
 ## Wrap-up scenarios
@@ -313,6 +343,10 @@ arrives and again when an instance ends on a model other than the one requested,
 and each entry in the scorecard's `runs` records `served_models`,
 `model_fallbacks` and `model_mismatch`, also shown in the coordination summary.
 Treat a run with a mismatch as a run of the model that served it.
+
+A fallback with scope `local` moves only one request beside the session, such as
+a subagent's, and the session stays on its model. It is logged and listed, but it
+is not a mismatch.
 
 ## Auto-mode allow rule
 

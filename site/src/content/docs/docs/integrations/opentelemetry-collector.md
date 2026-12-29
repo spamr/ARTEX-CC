@@ -88,6 +88,7 @@ processors:
       - span_id
       - artex.exchange_id
       - artex.anthropic.request_id
+      - artex.anthropic.refusal_category
       - gen_ai.provider.name
       - gen_ai.operation.name
       - gen_ai.request.model

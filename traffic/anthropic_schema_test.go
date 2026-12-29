@@ -14,9 +14,14 @@ import (
 )
 
 func TestModelRequestEventsMatchSchema(t *testing.T) {
+	refuse := false
 	api := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Request-Id", "req_011TEST")
+		if refuse {
+			_, _ = w.Write([]byte(`{"id":"msg_02TEST","type":"message","model":"claude-test-1-20260101","stop_reason":"refusal","stop_details":{"type":"refusal","category":"cyber","explanation":null},"content":[],"usage":{"input_tokens":12,"output_tokens":0}}`))
+			return
+		}
 		_, _ = w.Write([]byte(`{"id":"msg_01TEST","type":"message","model":"claude-test-1-20260101","stop_reason":"end_turn","content":[{"type":"text","text":"ok"}],"usage":{"input_tokens":12,"cache_read_input_tokens":100,"cache_creation_input_tokens":7,"output_tokens":34}}`))
 	}))
 	t.Cleanup(api.Close)
@@ -64,7 +69,16 @@ func TestModelRequestEventsMatchSchema(t *testing.T) {
 	}
 	res.Body.Close()
 
-	lines := schematest.ReadLines(t, path, 3)
+	schematest.ReadLines(t, path, 3)
+
+	refuse = true
+	res, err = client.Do(anthropicRequest(t, api.URL, false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+
+	lines := schematest.ReadLines(t, path, 4)
 	replace := append(portReplacements(apiURL.Host, "8443"), portReplacements(dead, "9")...)
 	schematest.Check(t, audit.EventModelRequest, lines, replace...)
 }

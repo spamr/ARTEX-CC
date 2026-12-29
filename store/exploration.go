@@ -802,7 +802,7 @@ func scanNodeDetail(nodeID int64, row *sql.Row) (*tools.Node, error) {
 		&anchorsJSON, &n.CreatedAt, &n.UpdatedAt, &n.ClaimExpires,
 	)
 	if err == sql.ErrNoRows {
-		return nil, fmt.Errorf("node %d not found", nodeID)
+		return nil, fmt.Errorf("node %d: %w", nodeID, tools.ErrNodeNotFound)
 	}
 	if err != nil {
 		return nil, err

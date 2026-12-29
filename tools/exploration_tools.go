@@ -137,8 +137,11 @@ func makeAddIntent(store Store, explorationID int64) Tool {
 
 			checkParents := func(parents []int64) error {
 				for _, p := range parents {
-					n, err := store.ExplorationNode(ctx, explorationID, p)
-					if err != nil || n == nil {
+					n, err := findNode(ctx, store, explorationID, p)
+					if err != nil {
+						return fmt.Errorf("check parent_id %d: %w", p, err)
+					}
+					if n == nil {
 						return fmt.Errorf("parent_id %d does not exist", p)
 					}
 					if n.Kind != KindFact && n.Kind != KindFinding {
@@ -300,8 +303,11 @@ func makeRecordFact(store Store, explorationID int64) Tool {
 
 				intent := pid(it.IntentID)
 				if intent > 0 {
-					node, err := store.ExplorationNode(ctx, explorationID, intent)
-					if err != nil || node == nil || node.Kind != KindIntent {
+					node, err := findNode(ctx, store, explorationID, intent)
+					if err != nil {
+						return 0, fmt.Errorf("check intent_id: %w", err)
+					}
+					if node == nil || node.Kind != KindIntent {
 						return 0, fmt.Errorf("intent_id must be an intent of this task")
 					}
 				}
@@ -695,13 +701,19 @@ func makeProveGoal(store Store, explorationID int64) Tool {
 				return errResult("goal_id and evidence_id are required"), nil
 			}
 
-			goalNode, err := store.ExplorationNode(ctx, explorationID, goal)
-			if err != nil || goalNode == nil || goalNode.Kind != KindGoal {
+			goalNode, err := findNode(ctx, store, explorationID, goal)
+			if err != nil {
+				return errResult("check goal_id: " + err.Error()), nil
+			}
+			if goalNode == nil || goalNode.Kind != KindGoal {
 				return errResult("goal_id must be a goal node"), nil
 			}
 
-			evidenceNode, err := store.ExplorationNode(ctx, explorationID, ev)
-			if err != nil || evidenceNode == nil || (evidenceNode.Kind != KindFact && evidenceNode.Kind != KindFinding) {
+			evidenceNode, err := findNode(ctx, store, explorationID, ev)
+			if err != nil {
+				return errResult("check evidence_id: " + err.Error()), nil
+			}
+			if evidenceNode == nil || (evidenceNode.Kind != KindFact && evidenceNode.Kind != KindFinding) {
 				return errResult("evidence_id must be a fact/finding node"), nil
 			}
 

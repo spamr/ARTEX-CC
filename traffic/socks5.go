@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -26,6 +27,19 @@ const (
 	DefaultSOCKS5HalfClosedIdle   = 30 * time.Second
 	DefaultSOCKS5HandshakeTimeout = 10 * time.Second
 	DefaultSOCKS5DialTimeout      = 30 * time.Second
+)
+
+const (
+	// socks5WaitingPerSlot bounds the connections waiting for a relay slot,
+	// as a multiple of MaxConcurrent.
+	socks5WaitingPerSlot = 4
+	// socks5HandshakeWait is how long the listener stops accepting for a
+	// handshake to end before it turns a connection away. Further ones wait
+	// in the kernel's accept queue.
+	socks5HandshakeWait = time.Second
+	// socks5RejectLogEvery is how long rejections are counted into one log
+	// line.
+	socks5RejectLogEvery = 10 * time.Second
 )
 
 // RFC 1928 and RFC 1929 protocol constants.
@@ -73,7 +87,9 @@ type SOCKS5Config struct {
 	// whose client went away does not hold its slot until IdleTimeout.
 	HalfClosedIdle   time.Duration
 	HandshakeTimeout time.Duration
-	DialTimeout      time.Duration
+	// DialTimeout bounds the dial, and before it the wait for a slot when
+	// MaxConcurrent streams are open.
+	DialTimeout time.Duration
 
 	// touchEvery is how often an active stream renews its host's claims.
 	touchEvery time.Duration
@@ -127,15 +143,18 @@ type socks5Server struct {
 	cfg SOCKS5Config
 	ln  net.Listener
 	// handshakes bounds connections that have not finished their handshake,
-	// sem the streams being relayed.
+	// waiting those that wait for a slot in sem, and sem the streams being
+	// relayed.
 	handshakes chan struct{}
+	waiting    chan struct{}
 	sem        chan struct{}
 	stop       chan struct{}
 	once       sync.Once
 	wg         sync.WaitGroup
 
-	mu     sync.Mutex
-	active map[io.Closer]struct{}
+	mu       sync.Mutex
+	active   map[io.Closer]struct{}
+	rejected int // since the last log line
 }
 
 // StartSOCKS5 starts a SOCKS5 CONNECT listener that relays TCP streams to
@@ -160,6 +179,7 @@ func (t *Traffic) StartSOCKS5(cfg SOCKS5Config) (string, error) {
 		cfg:        cfg,
 		ln:         ln,
 		handshakes: make(chan struct{}, cfg.MaxConcurrent),
+		waiting:    make(chan struct{}, socks5WaitingPerSlot*cfg.MaxConcurrent),
 		sem:        make(chan struct{}, cfg.MaxConcurrent),
 		stop:       make(chan struct{}),
 		active:     map[io.Closer]struct{}{},
@@ -200,7 +220,30 @@ func (s *socks5Server) Close() error {
 		s.mu.Unlock()
 	})
 	s.wg.Wait()
+	s.logRejected()
 	return closeErr
+}
+
+// reject counts a connection turned away because the listener is full. A
+// scan can cause thousands, so they are logged as a count.
+func (s *socks5Server) reject() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.rejected++
+	if s.rejected == 1 {
+		time.AfterFunc(socks5RejectLogEvery, s.logRejected)
+	}
+}
+
+func (s *socks5Server) logRejected() {
+	s.mu.Lock()
+	n := s.rejected
+	s.rejected = 0
+	s.mu.Unlock()
+	if n > 0 {
+		slog.Warn("socks5 connections rejected because too many were open, not because of their targets; use fewer parallel connections",
+			"count", n, "max_streams", s.cfg.MaxConcurrent, "max_waiting", cap(s.waiting), "max_wait", s.cfg.DialTimeout)
+	}
 }
 
 func (s *socks5Server) stopping() bool {
@@ -245,9 +288,13 @@ func (s *socks5Server) serve() {
 		}
 		select {
 		case s.handshakes <- struct{}{}:
-		default:
+		case <-time.After(socks5HandshakeWait):
+			s.reject()
 			_ = conn.Close()
 			continue
+		case <-s.stop:
+			_ = conn.Close()
+			return
 		}
 		if !s.trackConn(conn) {
 			_ = conn.Close()
@@ -275,6 +322,7 @@ func (s *socks5Server) handleConn(client net.Conn) {
 	}
 	host, port, rep := readSOCKS5Request(client)
 	handshaken()
+	_ = client.SetDeadline(time.Time{})
 	if rep != socks5RepSuccess {
 		_ = writeSOCKS5Reply(client, rep, nil)
 		return
@@ -290,12 +338,29 @@ func (s *socks5Server) handleConn(client net.Conn) {
 		}
 	}
 
+	var early []byte
+	waited := false
 	select {
 	case s.sem <- struct{}{}:
-		defer func() { <-s.sem }()
 	default:
-		_ = writeSOCKS5Reply(client, socks5RepGeneralFailure, nil)
-		return
+		if early, ok = s.waitForSlot(client); !ok {
+			_ = writeSOCKS5Reply(client, socks5RepGeneralFailure, nil)
+			return
+		}
+		waited = true
+	}
+	defer func() { <-s.sem }()
+	if waited && !anthropic {
+		// The scope can have changed meanwhile.
+		before := scope.action
+		scope = s.t.egressVerdict(host, port)
+		if scope.action != before && (scope.action == actionFlag || scope.action == actionBlock) {
+			s.t.alertScope(host, port, scope, attr)
+		}
+		if scope.action == actionBlock {
+			_ = writeSOCKS5Reply(client, socks5RepNotAllowed, nil)
+			return
+		}
 	}
 
 	startedAt := time.Now()
@@ -312,7 +377,6 @@ func (s *socks5Server) handleConn(client net.Conn) {
 	defer s.untrackConn(upstream)
 	defer upstream.Close()
 
-	_ = client.SetDeadline(time.Time{})
 	if err := writeSOCKS5Reply(client, socks5RepSuccess, upstream.LocalAddr()); err != nil {
 		return
 	}
@@ -326,6 +390,10 @@ func (s *socks5Server) handleConn(client net.Conn) {
 		s.t.checkBodySize(host, port, "artex.tcp.bytes_sent", sent, scope, attr)
 	}}
 	s2cCap := &limitedCapture{max: keep}
+	if len(early) > 0 {
+		c2sCap.record(early)
+		_, _ = upstream.Write(early)
+	}
 
 	rl := newRelay(s.cfg)
 	go rl.watch(func() { s.t.touchHost(host, attr) }, client, upstream)
@@ -362,6 +430,58 @@ func (s *socks5Server) handleConn(client net.Conn) {
 		}
 	}
 	s.t.emitTCP(rec, id, anthropic, scope, nil)
+}
+
+// waitForSlot waits for a relay slot for at most DialTimeout and reports
+// whether client got one. It reads from client meanwhile, so that one that
+// hangs up gives up its place instead of having its target dialed for nothing,
+// and returns the byte that read got if the client sent data early.
+func (s *socks5Server) waitForSlot(client net.Conn) (early []byte, ok bool) {
+	select {
+	case s.waiting <- struct{}{}:
+		defer func() { <-s.waiting }()
+	default:
+		s.reject()
+		return nil, false
+	}
+	timeout := time.NewTimer(s.cfg.DialTimeout)
+	defer timeout.Stop()
+
+	buf := make([]byte, 1)
+	read := make(chan error, 1)
+	go func() {
+		_, err := io.ReadFull(client, buf)
+		read <- err
+	}()
+	for {
+		select {
+		case err := <-read:
+			if err != nil {
+				return nil, false
+			}
+			early, read = buf, nil
+		case s.sem <- struct{}{}:
+			if read == nil {
+				return early, true
+			}
+			_ = client.SetReadDeadline(time.Unix(1, 0))
+			err := <-read
+			_ = client.SetReadDeadline(time.Time{})
+			switch {
+			case err == nil:
+				return buf, true
+			case errors.Is(err, os.ErrDeadlineExceeded):
+				return nil, true
+			}
+			<-s.sem
+			return nil, false
+		case <-timeout.C:
+			s.reject()
+			return nil, false
+		case <-s.stop:
+			return nil, false
+		}
+	}
 }
 
 // negotiateAuth runs the RFC 1928 method selection and, when the client

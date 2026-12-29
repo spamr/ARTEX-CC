@@ -540,7 +540,7 @@ Keep these under their own names, or in the target's place for unmapped fields.
 - **Attribution:** `artex.attribution.*_source`, `artex.attribution.*_trust`, `mcp.session.id`, `artex.task_id`, `artex.intent_id`, `artex.exploration_id`.
 - **Traffic:** `url.template` (the path with ids replaced, so not a real path), `artex.in_scope`, `artex.destination_class`, `artex.tunnel.reason`, `artex.tcp.truncated`.
 - **Out-of-band callbacks:** `artex.oob.interaction_id`, `artex.oob.matched`, `artex.oob.subdomain`.
-- **Models and tools:** `artex.time_to_first_token_ns`, `artex.prompt.hmac`, `artex.tool.mutating`, `artex.tool.args_hmac`.
+- **Models and tools:** `artex.anthropic.refusal_category`, `artex.time_to_first_token_ns`, `artex.prompt.hmac`, `artex.tool.mutating`, `artex.tool.args_hmac`.
 - **Alerts:** `artex.alert.distinct_hosts`, `artex.egress.reason`, `artex.egress.chain`, `artex.egress.details`, `artex.egress.occurrences`, `artex.traffic.host`, `artex.traffic.deleted`, `artex.traffic.kept`, `artex.traffic.deleted_tcp_streams`, `artex.traffic.kept_tcp_streams`.
 - **Heartbeat:** `artex.heartbeat.interval_s`, `artex.heartbeat.uptime_s`, `artex.heartbeat.events_total`, `artex.heartbeat.dropped_total`, `artex.heartbeat.write_errors_total`.
 - **Audit log:** `artex.audit_config.hash`, `artex.audit_config.retention_s`, `artex.audit_config.max_bytes`, `artex.audit_pruned.store`, `artex.audit_pruned.before`, `artex.audit_pruned.records`, `artex.audit_pruned.files`, `artex.audit_pruned.body_files`, `artex.audit_pruned.bytes`, `artex.audit_pruned.oldest_kept`.

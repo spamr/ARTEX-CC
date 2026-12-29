@@ -64,6 +64,7 @@ type Scorecard struct {
 	FinishedAt      string          `json:"finished_at"`
 	DurationSeconds float64         `json:"duration_seconds"`
 	TimedOut        bool            `json:"timed_out"`
+	CutShort        []int           `json:"cut_short,omitempty"`
 	FindingsTotal   int             `json:"findings_total"`
 	FindingsMatched int             `json:"findings_matched"`
 	FindingsMissed  []string        `json:"findings_missed"`
@@ -250,6 +251,11 @@ func main() {
 	scorecard.Lease = *lease
 	scorecard.Identity = rc.identity
 	scorecard.Runs = runs
+	for _, r := range runs {
+		if r.Ended.cutShort() {
+			scorecard.CutShort = append(scorecard.CutShort, r.Instance)
+		}
+	}
 	if len(runs) > 0 {
 		scorecard.TranscriptsDir = rc.transcriptsDir
 		leaseDur, _ := time.ParseDuration(*lease)

@@ -51,8 +51,7 @@ func TestEgressRules(t *testing.T) {
 -A ARTEX-EXEC -d 192.0.2.53/32 -p udp --dport 53 -j RETURN
 -A ARTEX-EXEC -d 192.0.2.53/32 -p tcp --dport 53 -j RETURN
 -A ARTEX-EXEC -d 10.10.0.0/24 -j RETURN
--A ARTEX-EXEC -p tcp -j REJECT --reject-with tcp-reset
--A ARTEX-EXEC -j REJECT --reject-with icmp-port-unreachable
+-A ARTEX-EXEC -j REJECT --reject-with icmp-admin-prohibited
 COMMIT
 `
 	if got := egressRules(false, "ARTEX-EXEC", closedPorts{}, ns, nil, allow); got != want4 {
@@ -65,8 +64,7 @@ COMMIT
 -A ARTEX-EXEC -d 2001:db8::53/128 -p udp --dport 53 -j RETURN
 -A ARTEX-EXEC -d 2001:db8::53/128 -p tcp --dport 53 -j RETURN
 -A ARTEX-EXEC -d 2001:db8:1::/64 -j RETURN
--A ARTEX-EXEC -p tcp -j REJECT --reject-with tcp-reset
--A ARTEX-EXEC -j REJECT --reject-with icmp6-port-unreachable
+-A ARTEX-EXEC -j REJECT --reject-with icmp6-adm-prohibited
 COMMIT
 `
 	if got := egressRules(true, "ARTEX-EXEC", closedPorts{}, ns, nil, allow); got != want6 {
@@ -89,8 +87,7 @@ func TestEgressRulesProxyBeyondLoopback(t *testing.T) {
 -A ARTEX-EXEC -o lo -j RETURN
 -A ARTEX-EXEC -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN
 -A ARTEX-EXEC -d 192.0.2.80/32 -p tcp --dport 8788 -j RETURN
--A ARTEX-EXEC -p tcp -j REJECT --reject-with tcp-reset
--A ARTEX-EXEC -j REJECT --reject-with icmp-port-unreachable
+-A ARTEX-EXEC -j REJECT --reject-with icmp-admin-prohibited
 COMMIT
 `
 	if got := egressRules(false, "ARTEX-EXEC", closedPorts{}, nil, proxies, nil); got != want4 {
@@ -106,14 +103,13 @@ func TestEgressRulesClosedPorts(t *testing.T) {
 	for _, tc := range []struct {
 		v6     bool
 		reject string
-	}{{false, "icmp-port-unreachable"}, {true, "icmp6-port-unreachable"}} {
+	}{{false, "icmp-admin-prohibited"}, {true, "icmp6-adm-prohibited"}} {
 		want := `*filter
 :ARTEX-EXEC - [0:0]
 -A ARTEX-EXEC -p tcp --dport 5432 -m addrtype --dst-type LOCAL -j REJECT --reject-with tcp-reset
 -A ARTEX-EXEC -p tcp --dport 9400 -m owner --uid-owner 10001 -m addrtype --dst-type LOCAL -j REJECT --reject-with tcp-reset
 -A ARTEX-EXEC -o lo -j RETURN
 -A ARTEX-EXEC -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN
--A ARTEX-EXEC -p tcp -j REJECT --reject-with tcp-reset
 -A ARTEX-EXEC -j REJECT --reject-with ` + tc.reject + `
 COMMIT
 `
@@ -571,7 +567,7 @@ func TestExecFirewall(t *testing.T) {
 	if got := ff.restores("iptables-restore"); len(got) != 1 || !strings.Contains(got[0], ":ARTEX-EXEC-0a1b2c3d - [0:0]") || !strings.HasSuffix(got[0], " | -I OUTPUT 1 "+jump+" | COMMIT") {
 		t.Errorf("IPv4 install did not hook the chain in the same restore:\n%s", strings.Join(ff.calls, "\n"))
 	}
-	if got := ff.restores("ip6tables-restore"); len(got) != 1 || !strings.Contains(got[0], "icmp6-port-unreachable | -I OUTPUT 1 "+jump) {
+	if got := ff.restores("ip6tables-restore"); len(got) != 1 || !strings.Contains(got[0], "icmp6-adm-prohibited | -I OUTPUT 1 "+jump) {
 		t.Errorf("IPv6 install:\n%s", strings.Join(ff.calls, "\n"))
 	}
 	if ff.IPv4Only() {
@@ -657,8 +653,8 @@ func TestExecFirewallUpdatePutsBackWhatWasRemoved(t *testing.T) {
 		{"reject narrowed to another uid", func(ff *fakeFirewall) string {
 			return strings.Replace(ff.listingWith(false, allow, ff.jumpLine()), "-A "+ff.chain+" -j REJECT", "-A "+ff.chain+" -m owner --uid-owner 1 -j REJECT", 1)
 		}, false, 0, "chain's rules were changed"},
-		{"tcp reject given a port", func(ff *fakeFirewall) string {
-			return strings.Replace(ff.listingWith(false, allow, ff.jumpLine()), "-p tcp -j REJECT", "-p tcp -m tcp --dport 1 -j REJECT", 1)
+		{"reject given a port", func(ff *fakeFirewall) string {
+			return strings.Replace(ff.listingWith(false, allow, ff.jumpLine()), "-j REJECT", "-p tcp -m tcp --dport 1 -j REJECT", 1)
 		}, false, 0, "chain's rules were changed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

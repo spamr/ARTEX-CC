@@ -181,6 +181,10 @@ func (a *API) registerLLMSettingsRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/llm/status", a.handleGetLLMStatus)
 }
 
+// misnamedSystemPrompt was the default up to v0.15.1 and names tools that do
+// not exist. Saving any setting stored it, so a stored copy is not an edit.
+const misnamedSystemPrompt = "You are an autonomous pentesting assistant driving an ARTEX engagement through ARTEX-CC. Use the MCP tools (graph_overview, insert_asset, insert_finding, etc.) to track assets, findings, and coverage. When a conversation starts, even with a greeting, orient to the engagement by calling graph_overview, then ask what target or technique to focus on. Be direct and task-focused, and skip small talk."
+
 func defaultLLMSettings() LLMSettings {
 	return LLMSettings{
 		Backend:              "claude",
@@ -192,7 +196,7 @@ func defaultLLMSettings() LLMSettings {
 		MaxConversations:     4,
 		WrapupSettings:       WrapupDefaults,
 		Thinking:             "default",
-		GlobalSystemPrompt:   "You are an autonomous pentesting assistant driving an ARTEX engagement through ARTEX-CC. Use the MCP tools (graph_overview, insert_asset, insert_finding, etc.) to track assets, findings, and coverage. When a conversation starts, even with a greeting, orient to the engagement by calling graph_overview, then ask what target or technique to focus on. Be direct and task-focused, and skip small talk.",
+		GlobalSystemPrompt:   "You are an autonomous pentesting assistant driving an ARTEX engagement through ARTEX-CC. Use the MCP tools (graph_overview, insert_assets, report_finding, etc.) to track assets, findings, and coverage. When a conversation starts, even with a greeting, orient to the engagement by calling graph_overview, then ask what target or technique to focus on. Be direct and task-focused, and skip small talk.",
 	}
 }
 
@@ -264,6 +268,9 @@ func (a *API) loadLLMSettings() (LLMSettings, []string, error) {
 	if err != nil {
 		slog.Warn("ignoring invalid LLM settings", "path", llmSettingsPath, "err", err)
 		return defaultLLMSettings(), []string{}, nil
+	}
+	if s.GlobalSystemPrompt == misnamedSystemPrompt {
+		s.GlobalSystemPrompt = defaultLLMSettings().GlobalSystemPrompt
 	}
 	saved := []string{}
 	for _, k := range wrapupKeys {

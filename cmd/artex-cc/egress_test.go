@@ -276,6 +276,25 @@ func TestBannerEgress(t *testing.T) {
 	}
 }
 
+func TestConfineExec(t *testing.T) {
+	t.Cleanup(func() { tools.ExecEgress = "" })
+	for _, tc := range []struct {
+		drop       bool
+		mode, want string
+		noNewPrivs bool
+	}{
+		{true, "scope", "scope", true},
+		{true, "proxy", "proxy", true},
+		{true, "off", "off", false},
+		{false, "scope", "", false},
+	} {
+		t.Setenv("ARTEX_EXEC_EGRESS", tc.mode)
+		if cfg := confineExec(tools.ExecConfig{Drop: tc.drop}); cfg.NoNewPrivs != tc.noNewPrivs || tools.ExecEgress != tc.want {
+			t.Errorf("drop %v, mode %q: NoNewPrivs = %v, ExecEgress = %q; want %v, %q", tc.drop, tc.mode, cfg.NoNewPrivs, tools.ExecEgress, tc.noNewPrivs, tc.want)
+		}
+	}
+}
+
 func TestExecEgressOn(t *testing.T) {
 	for mode, want := range map[string]bool{"": false, "off": false, " OFF ": false, "proxy": true, "scope": true, "bogus": true} {
 		t.Setenv("ARTEX_EXEC_EGRESS", mode)

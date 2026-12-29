@@ -3,11 +3,14 @@ package store
 import (
 	"context"
 	"database/sql"
-	"fmt"
+	"errors"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
+
+	"github.com/SREsAreHumanToo/ARTEX-CC/tools"
 )
 
 // newRegexpMockStore is defined in mock_helpers_test.go
@@ -364,12 +367,15 @@ func TestMockNodeDetail_NotFound(t *testing.T) {
 		WillReturnError(sql.ErrNoRows)
 
 	_, err := s.NodeDetail(ctx, 999)
-	if err == nil {
-		t.Fatal("expected error for not found")
+	if !errors.Is(err, tools.ErrNodeNotFound) || !strings.Contains(err.Error(), "999") {
+		t.Errorf("error = %v, want ErrNodeNotFound naming node 999", err)
 	}
-	want := fmt.Sprintf("node %d not found", 999)
-	if err.Error() != want {
-		t.Errorf("error = %q, want %q", err.Error(), want)
+
+	mock.ExpectQuery(`SELECT .+ FROM exploration_nodes n WHERE n.id`).
+		WithArgs(int64(999)).
+		WillReturnError(context.DeadlineExceeded)
+	if _, err := s.NodeDetail(ctx, 999); !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, tools.ErrNodeNotFound) {
+		t.Errorf("error = %v, want the timeout itself", err)
 	}
 }
 

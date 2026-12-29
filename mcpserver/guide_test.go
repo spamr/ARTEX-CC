@@ -36,6 +36,15 @@ func TestGuideNamesShippedWordlists(t *testing.T) {
 	}
 }
 
+func TestGuideExplainsRejectedConnections(t *testing.T) {
+	guide := strings.Join(strings.Fields(orchestrationGuide), " ")
+	for _, want := range []string{"A rejected connection is not a closed port", "only through the recording proxy until its address or range is in scope"} {
+		if !strings.Contains(guide, want) {
+			t.Errorf("orchestration guide does not say %q", want)
+		}
+	}
+}
+
 func TestGuideScanAndEvidenceNameRealTools(t *testing.T) {
 	known := map[string]bool{"tool_output": true, "third_party_intel": true}
 	for _, e := range Catalog() {

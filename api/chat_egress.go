@@ -750,7 +750,10 @@ func parseEgressChains(listing string) []egressChainInfo {
 
 // egressRules is the iptables-restore input that replaces the chain's rules
 // for one address family, leaving the rest of the filter table alone.
-// Allowed traffic returns to OUTPUT and is never accepted here.
+// Allowed traffic returns to OUTPUT and is never accepted here. The last
+// rule answers with an ICMP error, since a reset or port unreachable would
+// show a host executors never reached as one with closed ports. The closed
+// ports are this host's own, so a reset misleads nobody there.
 func egressRules(v6 bool, chain string, closed closedPorts, nameservers []netip.Addr, proxies []netip.AddrPort, allow []netip.Prefix) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "*filter\n:%s - [0:0]\n", chain)
@@ -784,11 +787,10 @@ func egressRules(v6 bool, chain string, closed closedPorts, nameservers []netip.
 			rule("-d %s -j RETURN", p)
 		}
 	}
-	rule("-p tcp -j REJECT --reject-with tcp-reset")
 	if v6 {
-		rule("-j REJECT --reject-with icmp6-port-unreachable")
+		rule("-j REJECT --reject-with icmp6-adm-prohibited")
 	} else {
-		rule("-j REJECT --reject-with icmp-port-unreachable")
+		rule("-j REJECT --reject-with icmp-admin-prohibited")
 	}
 	b.WriteString("COMMIT\n")
 	return b.String()

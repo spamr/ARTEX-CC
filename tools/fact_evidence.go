@@ -308,8 +308,11 @@ func makeBindFactEvidence(es *evidence.Store, store Store, taskID, explorationID
 			if factID <= 0 || evidenceID == "" {
 				return errResult("fact_id and evidence_id are required"), nil
 			}
-			node, err := store.ExplorationNode(ctx, explorationID, factID)
-			if err != nil || node == nil || node.Kind != KindFact {
+			node, err := findNode(ctx, store, explorationID, factID)
+			if err != nil {
+				return errResult("check fact_id: " + err.Error()), nil
+			}
+			if node == nil || node.Kind != KindFact {
 				return errResult("fact_id must be a fact node"), nil
 			}
 			quote, _ := node.Payload["evidence"].(string)

@@ -115,8 +115,11 @@ func makeBindFactTraffic(store Store, explorationID int64, exchangeText func(id 
 			if strings.HasPrefix(trafficID, traffic.RawTCPIDPrefix) {
 				return errResult(fmt.Sprintf("%s is a raw TCP stream, which cannot verify a fact: a service such as a shell sends back what the client typed. Run the session with capture_command_output and verify the fact with bind_fact_evidence, or report a finding and bind the stream to it with bind_finding_traffic", trafficID)), nil
 			}
-			node, err := store.ExplorationNode(ctx, explorationID, factID)
-			if err != nil || node == nil || node.Kind != KindFact {
+			node, err := findNode(ctx, store, explorationID, factID)
+			if err != nil {
+				return errResult("check fact_id: " + err.Error()), nil
+			}
+			if node == nil || node.Kind != KindFact {
 				return errResult("fact_id must be a fact node"), nil
 			}
 			evidence, _ := node.Payload["evidence"].(string)

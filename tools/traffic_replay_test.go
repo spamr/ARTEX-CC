@@ -1,0 +1,229 @@
+package tools
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/SREsAreHumanToo/ARTEX-CC/traffic"
+)
+
+type replayScopeStore struct {
+	mockStore
+	inScope map[string]bool
+}
+
+func (s *replayScopeStore) IsInScope(_ context.Context, _ int64, target string) (bool, string, string, error) {
+	u, err := url.Parse(target)
+	if err != nil || !s.inScope[u.Host] {
+		return false, "target does not match any scope rule", "", nil
+	}
+	return true, "", u.Host, nil
+}
+
+func replayTarget(t *testing.T, name string, tls bool) (*httptest.Server, *[]string) {
+	t.Helper()
+	hits := &[]string{}
+	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		*hits = append(*hits, r.Host+r.URL.Path)
+		_, _ = io.WriteString(w, name)
+	})
+	s := httptest.NewUnstartedServer(h)
+	if tls {
+		s.StartTLS()
+	} else {
+		s.Start()
+	}
+	t.Cleanup(s.Close)
+	return s, hits
+}
+
+func hostOfURL(t *testing.T, raw string) string {
+	t.Helper()
+	u, err := url.Parse(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return u.Host
+}
+
+func TestTrafficReplaySchemeAndHost(t *testing.T) {
+	plain, plainHits := replayTarget(t, "plain", false)
+	secure, secureHits := replayTarget(t, "secure", true)
+	other, otherHits := replayTarget(t, "other", false)
+	outside, outsideHits := replayTarget(t, "outside", false)
+
+	tr := startReplayProxy(t)
+	insert := func(id string, recordedURL any, host, hostHeader string) {
+		t.Helper()
+		insertExchange(t, tr, id, recordedURL, "GET /a HTTP/1.1\n"+hostHeader+": "+host+"\n")
+	}
+	plainHost, secureHost, otherHost := hostOfURL(t, plain.URL), hostOfURL(t, secure.URL), hostOfURL(t, other.URL)
+	insert("plain", plain.URL+"/a", plainHost, "Host")
+	insert("secure", secure.URL+"/a", secureHost, "Host")
+	insert("lower", plain.URL+"/a", plainHost, "host")
+	insert("no-url", nil, plainHost, "Host")
+	insert("no-scheme", "/a", secureHost, "Host")
+	insertExchange(t, tr, "url-in-query", plain.URL+"/a?next="+outside.URL, "GET /a?next="+outside.URL+" HTTP/1.1\nHost: "+plainHost+"\n")
+
+	reg := NewRegistry()
+	RegisterTrafficTools(reg, tr, &replayScopeStore{inScope: map[string]bool{plainHost: true, secureHost: true, otherHost: true}}, 1, 1, nil)
+	tool, _ := reg.Lookup("traffic_replay")
+
+	type m = map[string]any
+	for _, c := range []struct {
+		name string
+		in   m
+		want string
+		ok   bool
+		hits *[]string
+		hit  string
+	}{
+		{"plain http", m{"id": "plain"}, "plain", true, plainHits, plainHost + "/a"},
+		{"https", m{"id": "secure"}, "secure", true, secureHits, secureHost + "/a"},
+		{"URL in the query", m{"id": "url-in-query"}, "plain", true, plainHits, plainHost + "/a"},
+		{"no scheme recorded, https target", m{"id": "no-scheme"}, "secure", true, secureHits, secureHost + "/a"},
+		{"no URL recorded, http target", m{"id": "no-url"}, "https was assumed", false, nil, ""},
+		{"no URL recorded, http modify_url", m{"id": "no-url", "modify_url": plain.URL + "/b"}, "plain", true, plainHits, plainHost + "/b"},
+		{"another host in scope", m{"id": "plain", "modify_url": other.URL + "/b"}, "other", true, otherHits, otherHost + "/b"},
+		{"another host, lower-case recorded header", m{"id": "lower", "modify_url": other.URL + "/b"}, "other", true, otherHits, otherHost + "/b"},
+		{"another host, its own Host", m{"id": "plain", "modify_url": other.URL + "/b", "modify_headers": m{"Host": otherHost}}, "other", true, otherHits, otherHost + "/b"},
+		{"another host out of scope", m{"id": "plain", "modify_url": outside.URL + "/b"}, "out of scope", false, nil, ""},
+		{"Host set to another one", m{"id": "plain", "modify_headers": m{"Host": otherHost}}, "differs from the URL host", false, nil, ""},
+		{"Host set to another one with modify_url", m{"id": "plain", "modify_url": other.URL + "/b", "modify_headers": m{"host": plainHost}}, "differs from the URL host", false, nil, ""},
+		{"Host set out of scope with modify_url", m{"id": "plain", "modify_url": other.URL + "/b", "modify_headers": m{"HOST": hostOfURL(t, outside.URL)}}, "differs from the URL host", false, nil, ""},
+		{"unknown id", m{"id": "nope"}, "not found in captured traffic", false, nil, ""},
+	} {
+		all := []*[]string{plainHits, secureHits, otherHits, outsideHits}
+		for _, h := range all {
+			*h = nil
+		}
+		in, _ := json.Marshal(c.in)
+		r, err := tool.Run(context.Background(), in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r.IsError == c.ok || !strings.Contains(r.Content, c.want) {
+			t.Errorf("%s: error %v, %q; want %q", c.name, r.IsError, r.Content, c.want)
+		}
+		for _, h := range all {
+			switch {
+			case h == c.hits && (len(*h) != 1 || (*h)[0] != c.hit):
+				t.Errorf("%s: target got %q, want one request to %s", c.name, *h, c.hit)
+			case h != c.hits && len(*h) > 0:
+				t.Errorf("%s: another host was contacted: %q", c.name, *h)
+			}
+		}
+	}
+
+	_ = tr.Close()
+	r, err := tool.Run(context.Background(), json.RawMessage(`{"id":"plain"}`))
+	if err != nil || !r.IsError || !strings.Contains(r.Content, "closed") || strings.Contains(r.Content, "not found") {
+		t.Errorf("closed index: %q, %v; want the database error", r.Content, err)
+	}
+}
+
+func TestTrafficReplayCredentialsStayWithTheirOrigin(t *testing.T) {
+	var got http.Header
+	h := http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { got = r.Header.Clone() })
+	target, other := httptest.NewServer(h), httptest.NewServer(h)
+	defer target.Close()
+	defer other.Close()
+	secure := httptest.NewTLSServer(h)
+	defer secure.Close()
+	targetHost, otherHost, secureHost := hostOfURL(t, target.URL), hostOfURL(t, other.URL), hostOfURL(t, secure.URL)
+
+	tr := startReplayProxy(t)
+	creds := "Cookie: sid=A\nAuthorization: Bearer A\nProxy-Authorization: Basic A\nX-Api-Key: A\n"
+	insertExchange(t, tr, "a", target.URL+"/a", "GET /a HTTP/1.1\nHost: "+targetHost+"\n"+creds)
+	insertExchange(t, tr, "no-scheme", nil, "GET /a HTTP/1.1\nHost: "+targetHost+"\n"+creds)
+	insertExchange(t, tr, "plain-to-secure", "http://"+secureHost+"/a", "GET /a HTTP/1.1\nHost: "+secureHost+"\n"+creds)
+	insertExchange(t, tr, "bare", target.URL+"/a", "GET /a HTTP/1.1\nHost: "+targetHost+"\n")
+
+	reg := NewRegistry()
+	RegisterTrafficTools(reg, tr, &replayScopeStore{inScope: map[string]bool{targetHost: true, strings.Replace(targetHost, "127.0.0.1", "localhost", 1): true, otherHost: true, secureHost: true}}, 1, 1, nil)
+	tool, _ := reg.Lookup("traffic_replay")
+
+	type m = map[string]any
+	for _, c := range []struct {
+		name                  string
+		in                    m
+		cookie, auth, dropped string
+	}{
+		{"as recorded", m{"id": "a"}, "sid=A", "Bearer A", ""},
+		{"same origin", m{"id": "a", "modify_url": target.URL + "/b"}, "sid=A", "Bearer A", ""},
+		{"same host, no scheme recorded", m{"id": "no-scheme", "modify_url": target.URL + "/b"}, "sid=A", "Bearer A", ""},
+		{"another port", m{"id": "a", "modify_url": other.URL + "/b"}, "", "", "Cookie Authorization Proxy-Authorization"},
+		{"another port, no scheme recorded", m{"id": "no-scheme", "modify_url": other.URL + "/b"}, "", "", "Cookie Authorization Proxy-Authorization"},
+		{"another host name", m{"id": "a", "modify_url": strings.Replace(target.URL, "127.0.0.1", "localhost", 1) + "/b"}, "", "", "Cookie Authorization Proxy-Authorization"},
+		{"another scheme", m{"id": "plain-to-secure", "modify_url": secure.URL + "/b"}, "", "", "Cookie Authorization Proxy-Authorization"},
+		{"another port, cookie set on purpose", m{"id": "a", "modify_url": other.URL + "/b", "modify_headers": m{"cookie": "sid=B"}}, "sid=B", "", "Authorization Proxy-Authorization"},
+		{"another port, nothing recorded", m{"id": "bare", "modify_url": other.URL + "/b"}, "", "", ""},
+		{"set in another case", m{"id": "a", "modify_headers": m{"cookie": "sid=B", "AUTHORIZATION": "Bearer B"}}, "sid=B", "Bearer B", ""},
+		{"removed in another case", m{"id": "a", "modify_headers": m{"cookie": "", "authorization": ""}}, "", "", ""},
+	} {
+		got = nil
+		in, _ := json.Marshal(c.in)
+		r, err := tool.Run(context.Background(), in)
+		if err != nil || r.IsError {
+			t.Errorf("%s: %q, %v", c.name, r.Content, err)
+			continue
+		}
+		if cookie, auth := strings.Join(got["Cookie"], "|"), strings.Join(got["Authorization"], "|"); cookie != c.cookie || auth != c.auth {
+			t.Errorf("%s: target got cookie %q and authorization %q, want %q and %q", c.name, cookie, auth, c.cookie, c.auth)
+		}
+		if c.name != "another port, nothing recorded" && got.Get("X-Api-Key") != "A" {
+			t.Errorf("%s: X-Api-Key = %q, want it sent as recorded", c.name, got.Get("X-Api-Key"))
+		}
+		var out struct {
+			Dropped []string `json:"dropped_headers"`
+		}
+		if err := json.Unmarshal([]byte(r.Content), &out); err != nil {
+			t.Fatal(err)
+		}
+		if dropped := strings.Join(out.Dropped, " "); dropped != c.dropped {
+			t.Errorf("%s: dropped_headers = %q, want %q", c.name, dropped, c.dropped)
+		}
+	}
+}
+
+func startReplayProxy(t *testing.T) *traffic.Traffic {
+	t.Helper()
+	tr, err := traffic.Open(t.TempDir(), "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = tr.Start() }()
+	t.Cleanup(func() { _ = tr.Shutdown(context.Background()); _ = tr.Close() })
+	waitForProxy(t, tr.Addr())
+	return tr
+}
+
+func insertExchange(t *testing.T, tr *traffic.Traffic, id string, recordedURL any, reqHead string) {
+	t.Helper()
+	if _, err := tr.DB().Exec(`INSERT INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path)
+		VALUES(?,1,'127.0.0.1','GET','/a',?,200,'',0,0,'')`, id, recordedURL); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tr.DB().Exec(`INSERT INTO exchange_bodies(id,req_head,resp_head) VALUES(?,?,'HTTP 200')`, id, reqHead); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func waitForProxy(t *testing.T, addr string) {
+	t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if res, err := http.Get("http://" + addr + "/"); err == nil {
+			_ = res.Body.Close()
+			return
+		} else if time.Now().After(deadline) {
+			t.Fatal(err)
+		}
+	}
+}

@@ -522,3 +522,24 @@ func TestAnthropicDefaults(t *testing.T) {
 		t.Error("an anthropic store inside the traffic directory was accepted")
 	}
 }
+
+func TestRefusalCategory(t *testing.T) {
+	for _, tc := range []struct{ name, reason, details, want string }{
+		{"known", "refusal", `{"type":"refusal","category":"cyber","explanation":"x"}`, "cyber"},
+		{"new value", "refusal", `{"type":"refusal","category":"not_seen_before"}`, "not_seen_before"},
+		{"no named category", "refusal", `{"type":"refusal","category":null}`, ""},
+		{"no details", "refusal", `null`, ""},
+		{"another shape", "refusal", `["cyber"]`, ""},
+		{"another stop reason", "end_turn", `{"type":"end_turn","category":"cyber"}`, ""},
+	} {
+		body := parseMessageBody([]byte(`{"id":"m","stop_reason":"` + tc.reason + `","stop_details":` + tc.details + `,"usage":{"output_tokens":3}}`))
+		var stream modelResult
+		stream.sseEvent("message_start", `{"type":"message_start","message":{"id":"m","stop_reason":null,"stop_details":null}}`, time.Time{})
+		stream.sseEvent("message_delta", `{"type":"message_delta","delta":{"stop_reason":"`+tc.reason+`","stop_details":`+tc.details+`},"usage":{"output_tokens":3}}`, time.Time{})
+		for how, r := range map[string]modelResult{"body": body, "stream": stream} {
+			if r.refusalCategory != tc.want || r.stopReason != tc.reason || r.usage.OutputTokens == nil {
+				t.Errorf("%s, %s: category %q, stop reason %q, want %q and %q with the usage kept", tc.name, how, r.refusalCategory, r.stopReason, tc.want, tc.reason)
+			}
+		}
+	}
+}

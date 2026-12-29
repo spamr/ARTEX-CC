@@ -63,17 +63,23 @@ func TestExecFirewallLive(t *testing.T) {
 		t.Fatalf("dial %s as %d: %v: %s", addr, uid, err, out)
 		return ""
 	}
-	for _, c := range []struct {
+	type dialCase struct {
 		uid  int
 		addr string
 		want string
-	}{
-		{base, "203.0.113.9:80", "refused"},
-		{base + execIDRange - 1, "203.0.113.9:80", "refused"},
+	}
+	cases := []dialCase{
+		{base, "203.0.113.9:80", "prohibited"},
+		{base + execIDRange - 1, "203.0.113.9:80", "prohibited"},
 		{base + 1, ln.Addr().String(), "ok"},
 		{base + 1, "198.51.100.7:80", "other"},
 		{base + execIDRange, "203.0.113.9:80", "other"},
-	} {
+	}
+	if c, err := net.Dial("udp6", "[2001:db8:2::9]:9"); err == nil {
+		c.Close()
+		cases = append(cases, dialCase{base, "[2001:db8:2::9]:80", "prohibited"})
+	}
+	for _, c := range cases {
 		if got := dial(c.uid, c.addr); got != c.want {
 			t.Errorf("uid %d to %s: %s, want %s", c.uid, c.addr, got, c.want)
 		}
@@ -82,16 +88,16 @@ func TestExecFirewallLive(t *testing.T) {
 	if _, err := fw.Update(nil); err != nil {
 		t.Fatal(err)
 	}
-	if got := dial(base+1, "198.51.100.7:80"); got != "refused" {
-		t.Errorf("after the allow list emptied: %s, want refused", got)
+	if got := dial(base+1, "198.51.100.7:80"); got != "prohibited" {
+		t.Errorf("after the allow list emptied: %s, want prohibited", got)
 	}
 	for _, bin := range []string{"iptables", "ip6tables"} {
 		out, err := exec.Command(bin, "-S", fw.Chain()).CombinedOutput() //nolint:gosec // fixed binaries
 		if err != nil {
 			t.Fatalf("%s: %v: %s", bin, err, out)
 		}
-		if n := strings.Count(string(out), "-A "+fw.Chain()); n != 4 {
-			t.Errorf("%s chain has %d rules after an update, want 4:\n%s", bin, n, out)
+		if n := strings.Count(string(out), "-A "+fw.Chain()); n != 3 {
+			t.Errorf("%s chain has %d rules after an update, want 3:\n%s", bin, n, out)
 		}
 	}
 	fw.Remove()
@@ -116,6 +122,8 @@ func TestExecFirewallLiveDial(t *testing.T) {
 		os.Stdout.WriteString("DIAL ok\n")
 	case errors.Is(err, syscall.ECONNREFUSED):
 		os.Stdout.WriteString("DIAL refused\n")
+	case errors.Is(err, syscall.EHOSTUNREACH), errors.Is(err, syscall.EACCES):
+		os.Stdout.WriteString("DIAL prohibited\n")
 	default:
 		os.Stdout.WriteString("DIAL other\n")
 	}

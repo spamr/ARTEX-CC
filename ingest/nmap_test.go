@@ -261,6 +261,95 @@ func TestNmapXMLReachedHostsNotInconclusive(t *testing.T) {
 	}
 }
 
+// TestNmapXMLRejectedConnections reads nmap 7.95 -sT scans of a host the
+// executor firewall rejects, port lists shortened: with -Pn over IPv4, 1000
+// and all ports, and over IPv6, and without -Pn, with and without -v.
+func TestNmapXMLRejectedConnections(t *testing.T) {
+	t.Parallel()
+	scan := func(hosts, up, down string) string {
+		return `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE nmaprun>
+<nmaprun scanner="nmap" version="7.95" xmloutputversion="1.05">
+<scaninfo type="connect" protocol="tcp" numservices="3" services="22,80,443"/>
+` + hosts + `<runstats><finished time="1798494251" elapsed="0.02" exit="success"/><hosts up="` + up + `" down="` + down + `" total="1"/>
+</runstats>
+</nmaprun>`
+	}
+	noPing := func(addrType, addr, ports string) string {
+		return scan(`<host starttime="1798494251" endtime="1798494251"><status state="up" reason="user-set" reason_ttl="0"/>
+<address addr="`+addr+`" addrtype="`+addrType+`"/>
+<hostnames>
+</hostnames>
+<ports>`+ports+`</ports>
+</host>
+`, "1", "0")
+	}
+	for name, tc := range map[string]struct {
+		data         string
+		assets       int
+		down         int
+		inconclusive []InconclusiveHost
+	}{
+		"IPv4, few ports": {
+			data: noPing("ipv4", "203.0.113.9", `<port protocol="tcp" portid="22"><state state="filtered" reason="host-unreach" reason_ttl="0"/><service name="ssh" method="table" conf="3"/></port>
+<port protocol="tcp" portid="80"><state state="filtered" reason="host-unreach" reason_ttl="0"/><service name="http" method="table" conf="3"/></port>
+<port protocol="tcp" portid="443"><state state="filtered" reason="host-unreach" reason_ttl="0"/><service name="https" method="table" conf="3"/></port>
+`),
+			inconclusive: []InconclusiveHost{{IP: "203.0.113.9", FilteredPorts: 3, FilteredReasons: []string{"host-unreach"}}},
+		},
+		"IPv4, 1000 ports": {
+			data: noPing("ipv4", "203.0.113.9", `<extraports state="filtered" count="1000">
+<extrareasons reason="host-unreach" count="720" proto="tcp" ports="1,3-4,6"/>
+<extrareasons reason="no-response" count="280" proto="tcp" ports="7,9,13,17"/>
+</extraports>
+`),
+			inconclusive: []InconclusiveHost{{IP: "203.0.113.9", FilteredPorts: 1000, FilteredReasons: []string{"host-unreach", "no-response"}}},
+		},
+		"IPv4, all ports": {
+			data: noPing("ipv4", "203.0.113.9", `<extraports state="filtered" count="65535">
+<extrareasons reason="no-response" count="45699" proto="tcp" ports="1-4,7-9"/>
+<extrareasons reason="host-unreach" count="19836" proto="tcp" ports="5-6,10-13"/>
+</extraports>
+`),
+			inconclusive: []InconclusiveHost{{IP: "203.0.113.9", FilteredPorts: 65535, FilteredReasons: []string{"host-unreach", "no-response"}}},
+		},
+		"IPv6, 1000 ports": {
+			data: noPing("ipv6", "2001:db8:2::9", `<extraports state="filtered" count="1000">
+<extrareasons reason="admin-prohibited" count="503" proto="tcp" ports="1,3,7,13"/>
+<extrareasons reason="no-response" count="497" proto="tcp" ports="4,6,9"/>
+</extraports>
+`),
+			inconclusive: []InconclusiveHost{{IP: "2001:db8:2::9", FilteredPorts: 1000, FilteredReasons: []string{"admin-prohibited", "no-response"}}},
+		},
+		"no ports scanned": {data: noPing("ipv4", "203.0.113.9", ""), assets: 1},
+		"host discovery":   {data: scan("", "0", "1"), down: 1},
+		"host discovery, verbose": {
+			data: scan(`<host><status state="down" reason="host-unreach" reason_ttl="0"/>
+<address addr="203.0.113.9" addrtype="ipv4"/>
+</host>
+`, "0", "1"),
+			down: 1,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r, err := ParseNmap(tc.data)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(r.Assets) != tc.assets {
+				t.Errorf("Assets = %+v, want %d", r.Assets, tc.assets)
+			}
+			if r.HostsDown != tc.down {
+				t.Errorf("HostsDown = %d, want %d", r.HostsDown, tc.down)
+			}
+			if !reflect.DeepEqual(r.Inconclusive, tc.inconclusive) {
+				t.Errorf("Inconclusive = %+v, want %+v", r.Inconclusive, tc.inconclusive)
+			}
+		})
+	}
+}
+
 func TestNmapXMLInvalidAddress(t *testing.T) {
 	t.Parallel()
 	data := `<?xml version="1.0"?>

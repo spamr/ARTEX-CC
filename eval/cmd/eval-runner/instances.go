@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -56,6 +55,8 @@ type InstanceRun struct {
 	ServedModels    map[string]int  `json:"served_models,omitempty"`
 	ModelFallbacks  []ModelFallback `json:"model_fallbacks,omitempty"`
 	ModelMismatch   bool            `json:"model_mismatch,omitempty"`
+	Ended           RunEnd          `json:"ended"`
+	Refusals        []ModelRefusal  `json:"refusals,omitempty"`
 }
 
 // Scratch is what an instance left in its temp dir after the run.
@@ -317,7 +318,13 @@ func claudeArgs(mcpConfigPath, model, prompt string) []string {
 
 func runInstance(ctx context.Context, rc runConfig, sc Scenario, mcpConfigPath string, instance int, timeout time.Duration) (run InstanceRun) {
 	transcript := filepath.Join(rc.transcriptsDir, fmt.Sprintf("instance-%d.jsonl", instance))
-	run = InstanceRun{Instance: instance, Transcript: transcript}
+	run = InstanceRun{Instance: instance, Transcript: transcript, Ended: RunEnd{Reason: endNoResult}}
+	defer func() {
+		run.Ended = run.Ended.withExit(ctx.Err(), run.KilledAt != "", run.ExitError)
+		if run.Ended.cutShort() {
+			slog.Warn("instance was cut short, so its results are not a full run", "instance", instance, "end", run.Ended.String())
+		}
+	}()
 
 	out, err := os.OpenFile(transcript, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0600)
 	if err != nil {
@@ -344,7 +351,7 @@ func runInstance(ctx context.Context, rc runConfig, sc Scenario, mcpConfigPath s
 
 	args := claudeArgs(mcpConfigPath, sc.Model, buildPrompt(sc, instance, rc.instances, rc.transport == "http" && !rc.identity))
 	cmd := exec.CommandContext(ctx, rc.claudeBin, args...)
-	cmd.Stdout = io.MultiWriter(out, &fallbackWatch{instance: instance})
+	cmd.Stdout = io.MultiWriter(out, newRunWatch(instance))
 	cmd.Stderr = os.Stderr
 	cmd.Dir = rc.dataDir
 	cmd.Env = instanceEnv(rc, tmpDir)
@@ -388,46 +395,13 @@ func runInstance(ctx context.Context, rc runConfig, sc Scenario, mcpConfigPath s
 	slog.Info("instance finished", "instance", instance, "duration", time.Since(started).Round(time.Second), "err", run.ExitError)
 	if t, err := parseTranscript(instance, transcript); err == nil {
 		run.ServedModels, run.ModelFallbacks = t.Models, t.Fallbacks
+		run.Ended, run.Refusals = t.End, t.Refusals
 		if run.ModelMismatch = modelMismatch(sc.Model, t); run.ModelMismatch {
 			slog.Warn("instance was answered by a model other than the one requested", "instance", instance,
 				"requested", sc.Model, "served", formatModels(t.Models), "fallbacks", len(t.Fallbacks))
 		}
 	}
 	return run
-}
-
-// fallbackWatch warns as soon as claude's stream-json output reports a
-// safeguard model fallback, so whoever watches a long run sees it then
-// rather than in the scorecard.
-type fallbackWatch struct {
-	instance int
-	partial  []byte
-}
-
-func (w *fallbackWatch) Write(p []byte) (int, error) {
-	data := append(w.partial, p...)
-	for {
-		i := bytes.IndexByte(data, '\n')
-		if i < 0 {
-			break
-		}
-		w.check(data[:i])
-		data = data[i+1:]
-	}
-	w.partial = append(w.partial[:0], data...)
-	return len(p), nil
-}
-
-func (w *fallbackWatch) check(line []byte) {
-	if !bytes.Contains(line, []byte("model_refusal_fallback")) {
-		return
-	}
-	var l streamLine
-	if json.Unmarshal(line, &l) != nil || l.Type != "system" || l.Subtype != "model_refusal_fallback" {
-		return
-	}
-	slog.Warn("safeguards moved the instance to another model", "instance", w.instance,
-		"from", l.OriginalModel, "to", l.FallbackModel, "category", l.RefusalCategory, "scope", l.Scope)
 }
 
 // startHTTPServer runs one artex-cc serve --listen for every instance to share

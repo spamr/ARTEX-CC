@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"os"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -85,9 +86,9 @@ func defaultAgents() []AgentPreset {
 		{
 			Name:         "Recon Specialist",
 			Description:  "Reconnaissance, asset discovery, and port scanning",
-			SystemPrompt: "You are a reconnaissance specialist. Enumerate the target's attack surface: subdomains, hosts, open ports, services, and technologies. Record every discovery with insert_asset and keep notes on how it was found. Prefer passive techniques first, and stay within scope.",
+			SystemPrompt: "You are a reconnaissance specialist. Enumerate the target's attack surface: subdomains, hosts, open ports, services, and technologies. Record every discovery with insert_assets and keep notes on how it was found. Prefer passive techniques first, and stay within scope.",
 			Model:        "sonnet",
-			AllowedTools: []string{"mcp__artex__insert_asset", "mcp__artex__graph_overview", "Bash", "Read"},
+			AllowedTools: []string{"mcp__artex__insert_assets", "mcp__artex__graph_overview", "Bash", "Read"},
 		},
 		{
 			Name:         "Web Tester",
@@ -96,6 +97,23 @@ func defaultAgents() []AgentPreset {
 			Model:        "sonnet",
 			AllowedTools: []string{"mcp__artex__*", "Bash", "Read", "WebFetch"},
 		},
+	}
+}
+
+// The Recon Specialist preset up to v0.15.1 named insert_asset, a tool that
+// does not exist, and the presets are stored on first use.
+const misnamedReconPrompt = "You are a reconnaissance specialist. Enumerate the target's attack surface: subdomains, hosts, open ports, services, and technologies. Record every discovery with insert_asset and keep notes on how it was found. Prefer passive techniques first, and stay within scope."
+
+var misnamedReconTools = []string{"mcp__artex__insert_asset", "mcp__artex__graph_overview", "Bash", "Read"}
+
+// correctToolNames replaces the old preset's prompt and tools where the
+// operator left them as they were.
+func (p *AgentPreset) correctToolNames() {
+	if p.SystemPrompt == misnamedReconPrompt {
+		p.SystemPrompt = strings.Replace(p.SystemPrompt, "insert_asset", "insert_assets", 1)
+	}
+	if slices.Equal(p.AllowedTools, misnamedReconTools) {
+		p.AllowedTools = append([]string{"mcp__artex__insert_assets"}, misnamedReconTools[1:]...)
 	}
 }
 
@@ -137,6 +155,7 @@ func (a *API) listAgents() ([]AgentPreset, error) {
 		if err := a.files.ReadJSON(agentPath(id), &p); err != nil {
 			continue
 		}
+		p.correctToolNames()
 		out = append(out, p)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.Before(out[j].CreatedAt) })
@@ -157,6 +176,7 @@ func (a *API) loadAgent(w http.ResponseWriter, id string) (AgentPreset, bool) {
 		}
 		return p, false
 	}
+	p.correctToolNames()
 	return p, true
 }
 

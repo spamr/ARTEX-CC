@@ -59,7 +59,7 @@ func (s *Server) maskedEngagements(boundTo int64) func() []int64 {
 // redact.Distinctive accepts, wherever it appears as a whole token. The
 // credential tools and the password fields of export_engagement's credential
 // records are left as they are. When the passwords cannot be listed the result
-// is withheld.
+// is withheld, and the message says whether the call completed.
 func (s *Server) maskCredentials(ctx context.Context, req mcp.CallToolRequest, taskIDs []int64, tool string, res *mcp.CallToolResult) *mcp.CallToolResult {
 	if !s.maskCreds || res == nil || credentialTools[tool] {
 		return res
@@ -71,7 +71,11 @@ func (s *Server) maskCredentials(ctx context.Context, req mcp.CallToolRequest, t
 	e, err := s.credentialMasker(ctx, taskIDs, tool)
 	if err != nil {
 		slog.Warn("tool result withheld: stored passwords could not be listed to mask them", "tool", tool, "err", err)
-		return mcp.NewToolResultError(redact.SkippedMarker + " tool result withheld: ARTEX_MCP_MASK_CREDENTIALS is on and the stored passwords could not be listed to mask them")
+		outcome := "The call itself completed and what it did stands: do not repeat one that records, sends or runs something, and read its result again later."
+		if res.IsError {
+			outcome = "The call itself failed, and its error is withheld too. It may have done part of its work first: check before you repeat one that records, sends or runs something."
+		}
+		return mcp.NewToolResultError(redact.SkippedMarker + " tool result withheld: ARTEX_MCP_MASK_CREDENTIALS is on and the stored passwords could not be listed to mask them. " + outcome)
 	}
 	if e == nil {
 		return res

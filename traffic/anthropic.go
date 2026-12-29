@@ -254,10 +254,11 @@ func (u *anthropicUsage) merge(o *anthropicUsage) {
 }
 
 type anthropicMessage struct {
-	ID         string          `json:"id"`
-	Model      string          `json:"model"`
-	StopReason string          `json:"stop_reason"`
-	Usage      *anthropicUsage `json:"usage"`
+	ID          string          `json:"id"`
+	Model       string          `json:"model"`
+	StopReason  string          `json:"stop_reason"`
+	StopDetails json.RawMessage `json:"stop_details"`
+	Usage       *anthropicUsage `json:"usage"`
 }
 
 type anthropicError struct {
@@ -268,9 +269,26 @@ type anthropicError struct {
 // or its event stream.
 type modelResult struct {
 	id, model, stopReason string
+	refusalCategory       string
 	usage                 anthropicUsage
 	errorType             string
 	firstToken            time.Time
+}
+
+func (r *modelResult) stop(reason string, details json.RawMessage) {
+	if reason == "" {
+		return
+	}
+	r.stopReason, r.refusalCategory = reason, ""
+	if reason != "refusal" {
+		return
+	}
+	var d struct {
+		Category string `json:"category"`
+	}
+	if json.Unmarshal(details, &d) == nil {
+		r.refusalCategory = d.Category
+	}
 }
 
 func (r *modelResult) message(m anthropicMessage) {
@@ -280,9 +298,7 @@ func (r *modelResult) message(m anthropicMessage) {
 	if m.Model != "" {
 		r.model = m.Model
 	}
-	if m.StopReason != "" {
-		r.stopReason = m.StopReason
-	}
+	r.stop(m.StopReason, m.StopDetails)
 	r.usage.merge(m.Usage)
 }
 
@@ -307,7 +323,8 @@ func (r *modelResult) sseEvent(event, data string, at time.Time) {
 		Type    string           `json:"type"`
 		Message anthropicMessage `json:"message"`
 		Delta   struct {
-			StopReason string `json:"stop_reason"`
+			StopReason  string          `json:"stop_reason"`
+			StopDetails json.RawMessage `json:"stop_details"`
 		} `json:"delta"`
 		Usage *anthropicUsage `json:"usage"`
 		Error *anthropicError `json:"error"`
@@ -326,9 +343,7 @@ func (r *modelResult) sseEvent(event, data string, at time.Time) {
 			r.firstToken = at
 		}
 	case "message_delta":
-		if e.Delta.StopReason != "" {
-			r.stopReason = e.Delta.StopReason
-		}
+		r.stop(e.Delta.StopReason, e.Delta.StopDetails)
 		r.usage.merge(e.Usage)
 	case "error":
 		if e.Error != nil {
@@ -513,6 +528,9 @@ func (a *anthropicStream) event(id string, x anthropicExchange, now time.Time) a
 	}
 	if r.stopReason != "" {
 		attrs["gen_ai.response.finish_reasons"] = []string{r.stopReason}
+	}
+	if r.refusalCategory != "" {
+		attrs["artex.anthropic.refusal_category"] = r.refusalCategory
 	}
 	if u := r.usage; u.InputTokens != nil || u.CacheReadInputTokens != nil || u.CacheCreationInputTokens != nil {
 		var in int64

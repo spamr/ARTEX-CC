@@ -393,6 +393,14 @@ graph is your task board. Every piece of state lives there, not in your context.
 3. EXECUTE: For each open intent, do the work: run tools, test the target,
    record what you find. Use record_fact for conclusions, insert_assets for
    new assets, report_finding for confirmed vulnerabilities.
+   A rejected connection is not a closed port. With executor egress on, the
+   Docker default, commands ARTEX runs (a chat agent's Bash,
+   capture_command_output) reach a subdomain only through the recording proxy
+   until its address or range is in scope: anything else they try there fails
+   (host unreachable, permission denied, filtered or host down in nmap)
+   without reaching it. Never record that as a clean or closed host. Scan
+   without -Pn first: nmap then drops such a host in seconds, while -Pn can
+   take minutes, longer than a command may run.
 
 4. LOOP: After completing work, call graph_overview again. New facts may
    reveal new directions. Create more intents. Continue until all goals are met

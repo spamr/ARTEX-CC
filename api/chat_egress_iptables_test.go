@@ -104,7 +104,7 @@ func TestExecFirewallIPTables(t *testing.T) {
 		{{"-F", fw.Chain()}},
 		{{"-R", fw.Chain(), "1", "!", "-o", "lo", "-j", "RETURN"}},
 		{{"-R", fw.Chain(), "2", "-m", "conntrack", "!", "--ctstate", "RELATED,ESTABLISHED", "-j", "RETURN"}},
-		{{"-D", fw.Chain(), "-p", "tcp", "-j", "REJECT", "--reject-with", "tcp-reset"}, {"-A", fw.Chain(), "-p", "tcp", "-m", "owner", "--uid-owner", "1", "-j", "REJECT", "--reject-with", "tcp-reset"}},
+		{{"-I", fw.Chain(), "3", "-p", "tcp", "-j", "RETURN"}},
 	} {
 		for _, cmd := range families {
 			for _, args := range tamper {

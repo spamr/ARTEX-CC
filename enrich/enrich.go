@@ -3,6 +3,7 @@ package enrich
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -32,10 +33,18 @@ type Asset struct {
 type Result struct {
 	Facts  []Fact  `json:"facts,omitempty"`
 	Assets []Asset `json:"assets,omitempty"`
+	// Note says that DNS has no records, or which lookups failed.
+	Note string `json:"note,omitempty"`
 }
 
-// EnrichDomain collects DNS records and reverse lookups for a domain.
+// EnrichDomain collects DNS records and reverse lookups for a domain. It
+// fails when it found nothing and a lookup failed. When only some failed, the
+// result's note names them.
 func EnrichDomain(ctx context.Context, domain string) (*Result, error) {
+	return enrichDomain(ctx, net.DefaultResolver, domain)
+}
+
+func enrichDomain(ctx context.Context, resolver *net.Resolver, domain string) (*Result, error) {
 	domain = strings.TrimSpace(domain)
 	if domain == "" {
 		return nil, fmt.Errorf("domain is required")
@@ -43,95 +52,119 @@ func EnrichDomain(ctx context.Context, domain string) (*Result, error) {
 	domain = strings.TrimSuffix(strings.ToLower(domain), ".")
 
 	r := &Result{}
-	resolver := net.DefaultResolver
-
-	lookupRecords(ctx, resolver, domain, r)
-	lookupReverseDNSForDomain(ctx, resolver, domain, r)
-
+	failed := lookupRecords(ctx, resolver, domain, r)
+	if len(failed) > 0 {
+		if len(r.Facts) == 0 {
+			return nil, fmt.Errorf("DNS lookups of %s failed, which does not mean that it has no records: %s", domain, strings.Join(failed, "; "))
+		}
+		r.Note = "incomplete, since these lookups failed; what they would have found is unknown, not absent: " + strings.Join(failed, "; ")
+	} else if len(r.Facts) == 0 {
+		r.Note = "no records: DNS has no A, AAAA, CNAME, MX, NS or TXT record for " + domain
+	}
 	return r, nil
 }
 
-func lookupRecords(ctx context.Context, resolver *net.Resolver, domain string, r *Result) {
-	if addrs, err := resolver.LookupHost(ctx, domain); err == nil {
-		for _, addr := range addrs {
-			ip := net.ParseIP(addr)
-			if ip == nil {
-				continue
-			}
-			if ip.To4() != nil {
-				r.Facts = append(r.Facts, Fact{Parent: domain, Text: fmt.Sprintf("A %s", addr), Source: "dns"})
-			} else {
-				r.Facts = append(r.Facts, Fact{Parent: domain, Text: fmt.Sprintf("AAAA %s", addr), Source: "dns"})
-			}
-			r.Assets = append(r.Assets, Asset{Type: "ip", Value: addr})
-		}
+// lookupFailed reports whether err is a failed lookup rather than the answer
+// that there is no such record.
+func lookupFailed(err error) bool {
+	var dnsErr *net.DNSError
+	if errors.As(err, &dnsErr) && dnsErr.IsNotFound {
+		return false
 	}
-
-	if cname, err := resolver.LookupCNAME(ctx, domain); err == nil {
-		cname = strings.TrimSuffix(cname, ".")
-		if !strings.EqualFold(cname, domain) {
-			r.Facts = append(r.Facts, Fact{Parent: domain, Text: fmt.Sprintf("CNAME %s", cname), Source: "dns"})
-			r.Assets = append(r.Assets, Asset{Type: "subdomain", Value: cname})
-		}
+	var addrErr *net.AddrError // an IP address of the other family
+	if errors.As(err, &addrErr) {
+		return false
 	}
-
-	if mxs, err := resolver.LookupMX(ctx, domain); err == nil {
-		for _, mx := range mxs {
-			host := strings.TrimSuffix(mx.Host, ".")
-			r.Facts = append(r.Facts, Fact{Parent: domain, Text: fmt.Sprintf("MX %s (pref %d)", host, mx.Pref), Source: "dns"})
-		}
-	}
-
-	if nss, err := resolver.LookupNS(ctx, domain); err == nil {
-		for _, ns := range nss {
-			host := strings.TrimSuffix(ns.Host, ".")
-			r.Facts = append(r.Facts, Fact{Parent: domain, Text: fmt.Sprintf("NS %s", host), Source: "dns"})
-		}
-	}
-
-	if txts, err := resolver.LookupTXT(ctx, domain); err == nil {
-		for _, txt := range txts {
-			r.Facts = append(r.Facts, Fact{Parent: domain, Text: fmt.Sprintf("TXT %s", txt), Source: "dns"})
-		}
-	}
+	return err != nil
 }
 
-func lookupReverseDNSForDomain(ctx context.Context, resolver *net.Resolver, domain string, r *Result) {
-	addrs, err := resolver.LookupHost(ctx, domain)
-	if err != nil {
-		return
+// lookupRecords adds what the lookups find to r and returns the ones that
+// failed. A lookup can return records along with an error.
+func lookupRecords(ctx context.Context, resolver *net.Resolver, domain string, r *Result) (failed []string) {
+	check := func(what string, err error) {
+		if lookupFailed(err) {
+			failed = append(failed, what+": "+err.Error())
+		}
 	}
+
+	// Looked up apart, since a lookup of both hides the failure of one when
+	// the other has an answer.
+	var addrs []string
+	for _, family := range []struct{ network, record string }{{"ip4", "A"}, {"ip6", "AAAA"}} {
+		ips, err := resolver.LookupIP(ctx, family.network, domain)
+		check(family.record, err)
+		for _, ip := range ips {
+			addrs = append(addrs, ip.String())
+			r.Facts = append(r.Facts, Fact{Parent: domain, Text: family.record + " " + ip.String(), Source: "dns"})
+			r.Assets = append(r.Assets, Asset{Type: "ip", Value: ip.String()})
+		}
+	}
+
+	cname, err := resolver.LookupCNAME(ctx, domain)
+	check("CNAME", err)
+	if cname = strings.TrimSuffix(cname, "."); cname != "" && !strings.EqualFold(cname, domain) {
+		r.Facts = append(r.Facts, Fact{Parent: domain, Text: fmt.Sprintf("CNAME %s", cname), Source: "dns"})
+		r.Assets = append(r.Assets, Asset{Type: "subdomain", Value: cname})
+	}
+
+	mxs, err := resolver.LookupMX(ctx, domain)
+	check("MX", err)
+	for _, mx := range mxs {
+		host := strings.TrimSuffix(mx.Host, ".")
+		r.Facts = append(r.Facts, Fact{Parent: domain, Text: fmt.Sprintf("MX %s (pref %d)", host, mx.Pref), Source: "dns"})
+	}
+
+	nss, err := resolver.LookupNS(ctx, domain)
+	check("NS", err)
+	for _, ns := range nss {
+		host := strings.TrimSuffix(ns.Host, ".")
+		r.Facts = append(r.Facts, Fact{Parent: domain, Text: fmt.Sprintf("NS %s", host), Source: "dns"})
+	}
+
+	txts, err := resolver.LookupTXT(ctx, domain)
+	check("TXT", err)
+	for _, txt := range txts {
+		r.Facts = append(r.Facts, Fact{Parent: domain, Text: fmt.Sprintf("TXT %s", txt), Source: "dns"})
+	}
+
 	for _, addr := range addrs {
 		names, err := resolver.LookupAddr(ctx, addr)
-		if err != nil {
-			continue
-		}
+		check("reverse DNS of "+addr, err)
 		for _, name := range names {
 			name = strings.TrimSuffix(name, ".")
 			r.Facts = append(r.Facts, Fact{Parent: domain, Text: fmt.Sprintf("reverse-dns %s -> %s", addr, name), Source: "reverse-dns"})
 		}
 	}
+	return failed
 }
 
-// EnrichIP collects reverse DNS records for an IP address.
+// EnrichIP collects reverse DNS records for an IP address, with failed lookups
+// reported as by EnrichDomain.
 func EnrichIP(ctx context.Context, ip string) (*Result, error) {
+	return enrichIP(ctx, net.DefaultResolver, ip)
+}
+
+func enrichIP(ctx context.Context, resolver *net.Resolver, ip string) (*Result, error) {
 	ip = strings.TrimSpace(ip)
 	if net.ParseIP(ip) == nil {
 		return nil, fmt.Errorf("invalid IP address: %s", ip)
 	}
 
 	r := &Result{}
-	resolver := net.DefaultResolver
-
 	names, err := resolver.LookupAddr(ctx, ip)
-	if err == nil {
-		for _, name := range names {
-			name = strings.TrimSuffix(name, ".")
-			r.Facts = append(r.Facts, Fact{Parent: ip, Text: fmt.Sprintf("PTR %s", name), Source: "reverse-dns"})
-			r.Assets = append(r.Assets, Asset{Type: "subdomain", Value: name})
-		}
+	for _, name := range names {
+		name = strings.TrimSuffix(name, ".")
+		r.Facts = append(r.Facts, Fact{Parent: ip, Text: fmt.Sprintf("PTR %s", name), Source: "reverse-dns"})
+		r.Assets = append(r.Assets, Asset{Type: "subdomain", Value: name})
 	}
-
+	switch {
+	case lookupFailed(err) && len(names) == 0:
+		return nil, fmt.Errorf("reverse DNS lookup of %s failed, which does not mean that it has no PTR record: %w", ip, err)
+	case lookupFailed(err):
+		r.Note = "incomplete: " + err.Error()
+	case len(names) == 0:
+		r.Note = "no records: DNS has no PTR record for " + ip
+	}
 	return r, nil
 }
 

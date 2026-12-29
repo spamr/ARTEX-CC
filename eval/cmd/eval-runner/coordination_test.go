@@ -1058,11 +1058,22 @@ func TestModelMismatch(t *testing.T) {
 	}
 	fellBack := served("claude-opus-4-8")
 	fellBack.Fallbacks = []ModelFallback{{Original: "claude-opus-5-5", Fallback: "claude-opus-4-8"}}
+	withFallbacks := func(tr *Transcript, scopes ...string) *Transcript {
+		for _, s := range scopes {
+			tr.Fallbacks = append(tr.Fallbacks, ModelFallback{Original: "claude-opus-5-5", Fallback: "claude-opus-4-8", Scope: s})
+		}
+		return tr
+	}
 	for _, tc := range []struct {
 		requested string
 		t         *Transcript
 		want      bool
 	}{
+		{"claude-opus-5-5", withFallbacks(served("claude-opus-5-5"), "local"), false},
+		{"opus", withFallbacks(served("claude-opus-5-5"), "local"), false},
+		{"claude-opus-5-5", withFallbacks(served("claude-opus-5-5", "claude-opus-4-8"), "local"), true},
+		{"claude-opus-5-5", withFallbacks(served("claude-opus-5-5"), "local", "session"), true},
+		{"claude-opus-5-5", withFallbacks(served("claude-opus-5-5"), ""), true},
 		{"claude-opus-5-5", served("claude-opus-5-5"), false},
 		{"claude-opus-5-5[1m]", served("claude-opus-5-5"), false},
 		{"claude-opus-5-5", served("claude-opus-5-5", "claude-opus-4-8"), true},
@@ -1077,7 +1088,29 @@ func TestModelMismatch(t *testing.T) {
 	}
 }
 
-func TestFallbackWatchSplitsLines(t *testing.T) {
+func TestLocalFallback(t *testing.T) {
+	tr := parseLines(t,
+		`{"type":"system","subtype":"init","model":"claude-opus-5-5","session_id":"s"}`,
+		`{"type":"system","subtype":"model_refusal_fallback","direction":"retry","scope":"local","original_model":"claude-opus-5-5","fallback_model":"claude-opus-4-8","api_refusal_category":"cyber","session_id":"s"}`,
+		`{"type":"assistant","message":{"id":"m1","model":"claude-opus-4-8","content":[]},"parent_tool_use_id":"toolu_1","session_id":"s"}`,
+		`{"type":"assistant","message":{"id":"m2","model":"claude-opus-5-5","content":[]},"parent_tool_use_id":null,"session_id":"s"}`,
+		`{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn","terminal_reason":"completed","session_id":"s"}`)
+	c := scoreCoordination(CoordinationInput{Transcripts: []*Transcript{tr}, Model: "claude-opus-5-5"})
+	if c.ModelMismatches != 0 || c.Instances[0].ModelMismatch || len(c.Instances[0].ModelFallbacks) != 1 {
+		t.Fatalf("mismatches %d, instance %+v", c.ModelMismatches, c.Instances[0])
+	}
+	s := c.Summary()
+	for _, line := range []string{
+		"0 instances answered by another model (pass)\n",
+		"    safeguard fallback at line 2: claude-opus-5-5 to claude-opus-4-8 (cyber, scope local, the session stayed on its model)\n",
+	} {
+		if !strings.Contains(s, line) {
+			t.Errorf("summary lacks %q:\n%s", line, s)
+		}
+	}
+}
+
+func TestRunWatchSplitsLines(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join("testdata", "claude-fallback.jsonl"))
 	if err != nil {
 		t.Fatal(err)
@@ -1087,7 +1120,7 @@ func TestFallbackWatchSplitsLines(t *testing.T) {
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
 	defer slog.SetDefault(prev)
 
-	w := &fallbackWatch{instance: 3}
+	w := newRunWatch(3)
 	for len(data) > 0 {
 		n := min(7, len(data))
 		if _, err := w.Write(data[:n]); err != nil {
@@ -1103,4 +1136,17 @@ func TestFallbackWatchSplitsLines(t *testing.T) {
 			t.Errorf("warning lacks %s:\n%s", want, logs.String())
 		}
 	}
+}
+
+func parseLines(t *testing.T, lines ...string) *Transcript {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "instance-1.jsonl")
+	if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tr, err := parseTranscript(1, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tr
 }

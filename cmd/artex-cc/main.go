@@ -754,7 +754,7 @@ func cmdServe(args []string) {
 			os.Exit(1)
 		}
 	}
-	execCfg.NoNewPrivs = execCfg.Drop && execEgressOn()
+	execCfg = confineExec(execCfg)
 	riskScorer := tools.RiskScorer(func(cmd string) (int, string, []string) {
 		r := api.ShellRisk(cmd)
 		return r.Score, r.Level, r.Reasons
@@ -1787,6 +1787,14 @@ func bannerEgress(drop bool, getenv func(string) string) string {
 	}
 	mode, _ := api.ResolveEgress(getenv)
 	return mode
+}
+
+// confineExec applies ARTEX_EXEC_EGRESS to capture_command_output's commands
+// and has check_scope tell agents how commands are confined.
+func confineExec(cfg tools.ExecConfig) tools.ExecConfig {
+	cfg.NoNewPrivs = cfg.Drop && execEgressOn()
+	tools.ExecEgress = bannerEgress(cfg.Drop, os.Getenv)
+	return cfg
 }
 
 // execEgressOn reports whether ARTEX_EXEC_EGRESS confines executors, or is

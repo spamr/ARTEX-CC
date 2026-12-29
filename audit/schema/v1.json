@@ -127,6 +127,10 @@
     "gen_ai.usage.cache_creation.input_tokens": { "type": "integer", "minimum": 0 },
     "artex.time_to_first_token_ns": { "type": "integer", "minimum": 0 },
     "artex.anthropic.request_id": { "type": "string" },
+    "artex.anthropic.refusal_category": {
+      "description": "The category the API gave for a refusal (finish reason refusal). An open set: accept values you do not know. Absent when the API named none.",
+      "type": "string"
+    },
     "artex.prompt.hmac": { "$ref": "#/$defs/hmac" },
 
     "security_rule.name": { "description": "The detector code, such as scope.out.", "type": "string" },

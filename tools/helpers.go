@@ -1,7 +1,9 @@
 package tools
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -49,6 +51,16 @@ func errResult(msg string) Result {
 
 func textResult(msg string) Result {
 	return Result{Content: msg}
+}
+
+// findNode returns nil without an error when the engagement has no node id, so
+// that a failed read is not reported as a wrong id.
+func findNode(ctx context.Context, store Store, explorationID, id int64) (*Node, error) {
+	node, err := store.ExplorationNode(ctx, explorationID, id)
+	if errors.Is(err, ErrNodeNotFound) {
+		return nil, nil
+	}
+	return node, err
 }
 
 // TaskIDArg returns the engagement a tool call names in its task_id argument,

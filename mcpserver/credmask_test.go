@@ -206,6 +206,13 @@ func TestToolResultsWithheldWhenPasswordsUnlisted(t *testing.T) {
 	if !isErr || strings.Contains(got, "Tr0ub4dor") || !strings.Contains(got, "[redaction-skipped]") || !strings.Contains(got, "ARTEX_MCP_MASK_CREDENTIALS") {
 		t.Errorf("got %q (error %v), want the result withheld", got, isErr)
 	}
+	if !strings.Contains(got, "The call itself completed") {
+		t.Errorf("got %q, want it to say that the call completed", got)
+	}
+	got, isErr = callText(t, srv, "echo_error")
+	if !isErr || strings.Contains(got, "Tr0ub4dor") || !strings.Contains(got, "The call itself failed") || !strings.Contains(got, "may have done part of its work") {
+		t.Errorf("failed call: got %q (error %v), want the error withheld and the failure said", got, isErr)
+	}
 }
 
 func TestToolResultsMaskedForTheEngagementTheCallStartedIn(t *testing.T) {

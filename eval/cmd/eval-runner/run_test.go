@@ -19,6 +19,8 @@ import (
 const (
 	fakeEnv        = "EVAL_RUNNER_TEST_FAKE"
 	fakeCatalogEnv = "EVAL_RUNNER_TEST_CATALOG"
+	fakeStreamEnv  = "EVAL_RUNNER_TEST_STREAM"
+	fakeHangEnv    = "EVAL_RUNNER_TEST_HANG"
 )
 
 // TestMain lets the test binary stand in for artex-cc (serve --listen) and
@@ -62,6 +64,16 @@ func fakeMain(args []string) {
 		case a == "-p" && i+1 < len(args):
 			out.Prompt = args[i+1]
 		}
+	}
+	if lines := os.Getenv(fakeStreamEnv); lines != "" {
+		fmt.Print(lines)
+		if os.Getenv(fakeHangEnv) == "1" {
+			time.Sleep(time.Minute)
+		}
+		if strings.Contains(lines, `"is_error":true`) {
+			os.Exit(1)
+		}
+		os.Exit(0)
 	}
 	out.TMPDIR, out.TMP, out.TEMP = os.Getenv("TMPDIR"), os.Getenv("TMP"), os.Getenv("TEMP")
 	_ = os.WriteFile(filepath.Join(out.TMPDIR, "wf.sh"), []byte("echo hi\n"), 0644)

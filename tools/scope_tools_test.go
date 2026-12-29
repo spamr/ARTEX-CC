@@ -42,6 +42,40 @@ func TestCheckScopeInScope(t *testing.T) {
 	}
 }
 
+func TestCheckScopeEgressNote(t *testing.T) {
+	t.Cleanup(func() { ExecEgress = "" })
+	for _, tc := range []struct {
+		mode    string
+		inScope bool
+		want    string
+	}{
+		{"scope", true, "until its address or range is in scope"},
+		{"proxy", true, "rejects every direct connection"},
+		{"scope", false, ""},
+		{"proxy", false, ""},
+		{"off", true, ""},
+		{"", true, ""},
+	} {
+		ExecEgress = tc.mode
+		reg := NewRegistry()
+		RegisterScopeTools(reg, &scopeMockStore{inScope: tc.inScope}, 1, 1)
+		tool, _ := reg.Lookup("check_scope")
+		r, err := tool.Run(context.Background(), json.RawMessage(`{"target": "app.example.com"}`))
+		if err != nil || r.IsError {
+			t.Fatalf("mode %q: %v %s", tc.mode, err, r.Content)
+		}
+		var got struct {
+			Note string `json:"egress_note"`
+		}
+		if err := json.Unmarshal([]byte(r.Content), &got); err != nil {
+			t.Fatal(err)
+		}
+		if tc.want == "" && got.Note != "" || !strings.Contains(got.Note, tc.want) || tc.want != "" && !strings.Contains(got.Note, "not a closed port") {
+			t.Errorf("mode %q, in scope %v: egress_note = %q, want %q", tc.mode, tc.inScope, got.Note, tc.want)
+		}
+	}
+}
+
 func TestCheckScopeOutOfScope(t *testing.T) {
 	t.Parallel()
 	ms := &scopeMockStore{inScope: false, reason: "target does not match any scope rule"}

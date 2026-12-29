@@ -7,6 +7,20 @@ import (
 	"strings"
 )
 
+// ExecEgress is the ARTEX_EXEC_EGRESS mode that confines executors' commands.
+// serve sets it before any tool runs.
+var ExecEgress string
+
+// execEgressNotes tell an agent what a target being in scope does not say:
+// whether its commands can connect to it.
+var execEgressNotes = map[string]string{
+	"proxy": "Commands ARTEX runs (a chat agent's Bash, capture_command_output) reach this target only through the recording proxy, since ARTEX_EXEC_EGRESS=proxy rejects every direct connection. " + rejectedNote,
+	"scope": "Commands ARTEX runs (a chat agent's Bash, capture_command_output) connect directly only to in-scope IPs and CIDRs and to the addresses in-scope domain names themselves resolve to. " +
+		"Any other subdomain is reached only through the recording proxy until its address or range is in scope. " + rejectedNote,
+}
+
+const rejectedNote = "A rejected connection (host unreachable, permission denied, filtered or host down in nmap) is not a closed port: the target was never reached, so do not record it as clean."
+
 func RegisterScopeTools(reg *Registry, store Store, taskID, explorationID int64) {
 	reg.Register(makeRecordCoverage(store, taskID, explorationID))
 	reg.Register(makeCheckScope(store, taskID))
@@ -35,11 +49,15 @@ func makeCheckScope(store Store, taskID int64) Tool {
 			if err != nil {
 				return errResult("scope check failed: " + err.Error()), nil
 			}
-			return jsonResult(map[string]any{
+			out := map[string]any{
 				"in_scope":      ok,
 				"reason":        reason,
 				"matching_rule": rule,
-			})
+			}
+			if note := execEgressNotes[ExecEgress]; ok && note != "" {
+				out["egress_note"] = note
+			}
+			return jsonResult(out)
 		},
 	}
 }

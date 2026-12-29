@@ -11,8 +11,13 @@ import (
 )
 
 type nmapRun struct {
-	XMLName xml.Name   `xml:"nmaprun"`
-	Hosts   []nmapHost `xml:"host"`
+	XMLName xml.Name     `xml:"nmaprun"`
+	Hosts   []nmapHost   `xml:"host"`
+	Total   nmapRunHosts `xml:"runstats>hosts"`
+}
+
+type nmapRunHosts struct {
+	Down string `xml:"down,attr"`
 }
 
 type nmapHost struct {
@@ -189,9 +194,11 @@ func parseNmapXML(data string) (*Result, error) {
 			}
 		}
 		// A host that answered discovery was reached whatever its ports say;
-		// only a -Pn host (reason user-set) can be wholly unreachable.
+		// only a -Pn host (reason user-set) can be wholly unreachable. The
+		// kernel limits how many ICMP errors it sends, so a fast scan gets
+		// no-response for most ports of an unreachable host.
 		discovered := host.Status.Reason != "" && host.Status.Reason != "user-set"
-		if len(services) == 0 && !reached && !discovered && unreach*2 > filtered {
+		if len(services) == 0 && !reached && !discovered && unreach > 0 && unreach*10 >= filtered {
 			r.Inconclusive = append(r.Inconclusive, InconclusiveHost{
 				IP:              ip,
 				FilteredPorts:   filtered,
@@ -209,6 +216,10 @@ func parseNmapXML(data string) (*Result, error) {
 		r.Assets = append(r.Assets, services...)
 	}
 	r.FilteredReasons = sortedKeys(allReasons)
+	// Without -v nmap lists no down host, only their number.
+	if n, err := strconv.Atoi(run.Total.Down); err == nil {
+		r.HostsDown = max(r.HostsDown, n)
+	}
 
 	return r, nil
 }

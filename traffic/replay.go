@@ -131,6 +131,23 @@ var replayDropped = map[string]bool{
 	http.CanonicalHeaderKey(replayNonceHeader): true,
 }
 
+// RecordedScheme returns "http" or "https" from the URL exchange id was
+// recorded with, or "" when the record has no usable one.
+func (t *Traffic) RecordedScheme(id string) (string, error) {
+	var recorded string
+	if err := t.db.QueryRow(`SELECT COALESCE(url, '') FROM exchanges WHERE id=?`, id).Scan(&recorded); err != nil {
+		return "", err
+	}
+	scheme, _, _ := strings.Cut(recorded, "://")
+	switch strings.ToLower(scheme) {
+	case "http", "ws":
+		return "http", nil
+	case "https", "wss":
+		return "https", nil
+	}
+	return "", nil
+}
+
 // replayRecorded reports whether the proxy records a request to scheme://host:
 // plain http is always intercepted, https is unless the host is in passthrough.
 func (t *Traffic) replayRecorded(scheme, host string) bool {
