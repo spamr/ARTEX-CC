@@ -23,7 +23,9 @@ func makeIngestScannerOutput(store Store, taskID, explorationID int64) Tool {
 			"nmap hosts not reported up are skipped and counted in hosts_down, which means no probe got an answer from them, not that they have no open ports. A -Pn host with no open, closed or unfiltered ports, " +
 			"at least a tenth of whose filtered ports gave an unreachable reason (host-unreach, admin-prohibited, no-route and similar), " +
 			"is not imported: the scan may never have reached it, so it is not known to have no open ports. Each such host is listed " +
-			"in inconclusive_hosts and recorded as a fact (the first 100 of inconclusive_count).\n" +
+			"in inconclusive_hosts and recorded as a fact (the first 100 of inconclusive_count). " +
+			"The product, version, extra info and CPE names that nmap -sV detects are kept in the service's software field, from XML (-oX) only: " +
+			"greppable output joins them into one string without the CPE names, so nothing is kept from it. A scan that detects none leaves the stored ones alone.\n" +
 			"Each nuclei match of severity low or above becomes a finding without any check, and info matches are dropped. " +
 			"They are stored as leads, and prove_goal refuses a lead until recorded evidence backs it: reproduce each one " +
 			"through the recording proxy and bind it with bind_finding_traffic using role proof or verification, or run the " +
@@ -181,6 +183,10 @@ func ingestAssetToInput(a ingest.Asset) AssetInput {
 	}
 	if len(a.Technologies) > 0 {
 		input.Technologies = a.Technologies
+	}
+	if a.Software != nil {
+		sw := Software(*a.Software)
+		input.Software = &sw
 	}
 	if a.StatusCode > 0 {
 		sc := a.StatusCode

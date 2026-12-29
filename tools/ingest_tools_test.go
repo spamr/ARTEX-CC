@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -15,15 +16,17 @@ type ingestMockStore struct {
 	addFindID   int64
 	addFindErr  error
 	insertCount int
+	inserted    []AssetInput
 	facts       []map[string]any
 	findings    []FindingInput
 }
 
-func (m *ingestMockStore) InsertAsset(_ context.Context, _ int64, _ AssetInput) (int64, error) {
+func (m *ingestMockStore) InsertAsset(_ context.Context, _ int64, in AssetInput) (int64, error) {
 	if m.insertErr != nil {
 		return 0, m.insertErr
 	}
 	m.insertCount++
+	m.inserted = append(m.inserted, in)
 	return m.insertedID, nil
 }
 
@@ -455,6 +458,31 @@ func TestIngestScannerOutputNmapHostStatus(t *testing.T) {
 	if f["ip"] != "10.0.0.3" || f["filtered_ports"] != 1000 || f["source"] != "tool_output" ||
 		f["summary"] != "nmap: host 10.0.0.3 scan inconclusive (0 open ports; 1000 filtered: host-unreach)" {
 		t.Errorf("fact payload = %v", f)
+	}
+}
+
+func TestIngestScannerOutputNmapSoftware(t *testing.T) {
+	t.Parallel()
+	ms := &ingestMockStore{insertedID: 1}
+	reg := NewRegistry()
+	RegisterIngestTools(reg, ms, 1, 1)
+	tool, _ := reg.Lookup("ingest_scanner_output")
+	in, _ := json.Marshal(map[string]string{"scanner": "nmap", "output": `<nmaprun><host><status state="up"/><address addr="10.0.0.1" addrtype="ipv4"/><ports>
+<port protocol="tcp" portid="80"><state state="open"/><service name="http" product="Apache httpd" version="2.4.49" extrainfo="(Unix) PHP/7.4.33" method="probed"><cpe>cpe:/a:apache:http_server:2.4.49</cpe></service></port>
+<port protocol="tcp" portid="22"><state state="open"/><service name="ssh" method="table"/></port>
+</ports></host></nmaprun>`})
+	if r, err := tool.Run(context.Background(), in); err != nil || r.IsError {
+		t.Fatalf("run: %v, %s", err, r.Content)
+	}
+	if len(ms.inserted) != 3 {
+		t.Fatalf("inserted %d assets, want 3", len(ms.inserted))
+	}
+	want := &Software{Product: "Apache httpd", Version: "2.4.49", ExtraInfo: "(Unix) PHP/7.4.33", CPE: []string{"cpe:/a:apache:http_server:2.4.49"}}
+	if got := ms.inserted[1].Software; !reflect.DeepEqual(got, want) {
+		t.Errorf("software = %+v, want %+v", got, want)
+	}
+	if got := ms.inserted[2].Software; got != nil {
+		t.Errorf("software without version detection = %+v, want nil", got)
 	}
 }
 

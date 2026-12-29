@@ -379,6 +379,25 @@ func TestRecordingAssetAgain(t *testing.T) {
 			live:     map[string]any{"proto": "udp", "description": "sftp only"},
 			imported: map[string]any{"proto": "tcp", "description": "sftp only"},
 		},
+		// A new product must not keep the old one's version, extra info or CPE.
+		"http service with other software": {
+			first:    tools.AssetInput{Type: AssetService, URL: "http://" + host + "/sw", Software: &tools.Software{Product: "Apache httpd", Version: "2.4.49", ExtraInfo: "(Unix)", CPE: []string{"cpe:/a:apache:http_server:2.4.49"}}},
+			second:   tools.AssetInput{Type: AssetService, URL: "http://" + host + "/sw", Software: &tools.Software{Product: "nginx"}},
+			live:     map[string]any{"software": "map[product:nginx]"},
+			imported: map[string]any{"software": "map[cpe:[cpe:/a:apache:http_server:2.4.49] extra_info:(Unix) product:Apache httpd version:2.4.49]"},
+		},
+		"other service scanned without version detection": {
+			first:    tools.AssetInput{Type: AssetService, ServiceName: "ssh", Domain: host, Port: 2222, Software: &tools.Software{Product: "OpenSSH", Version: "8.2p1"}},
+			second:   tools.AssetInput{Type: AssetService, ServiceName: "ssh", Domain: host, Port: 2222, Proto: "tcp"},
+			live:     map[string]any{"software": "map[product:OpenSSH version:8.2p1]", "proto": "tcp"},
+			imported: map[string]any{"software": "map[product:OpenSSH version:8.2p1]", "proto": "tcp"},
+		},
+		"other service with blank software": {
+			first:    tools.AssetInput{Type: AssetService, ServiceName: "smtp", Domain: host, Port: 25, Software: &tools.Software{Product: " Postfix smtpd ", CPE: []string{"", " cpe:/a:postfix:postfix "}}},
+			second:   tools.AssetInput{Type: AssetService, ServiceName: "smtp", Domain: host, Port: 25, Software: &tools.Software{Product: " ", CPE: []string{""}}},
+			live:     map[string]any{"software": "map[cpe:[cpe:/a:postfix:postfix] product:Postfix smtpd]"},
+			imported: map[string]any{"software": "map[cpe:[cpe:/a:postfix:postfix] product:Postfix smtpd]"},
+		},
 		"endpoint": {
 			first:    tools.AssetInput{Type: AssetEndpoint, URL: "http://" + host + "/a", Method: "GET", IP: "192.0.2.1", Params: []map[string]any{{"name": "a"}}},
 			second:   tools.AssetInput{Type: AssetEndpoint, URL: "http://" + host + "/a", Method: "get", IP: "192.0.2.2", Domain: host, StatusCode: status(403), Params: []map[string]any{{"name": "b"}}},

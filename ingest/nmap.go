@@ -56,11 +56,21 @@ type nmapState struct {
 }
 
 type nmapService struct {
-	Name    string `xml:"name,attr"`
-	Product string `xml:"product,attr"`
-	Version string `xml:"version,attr"`
-	Tunnel  string `xml:"tunnel,attr"`
-	Method  string `xml:"method,attr"`
+	Name      string   `xml:"name,attr"`
+	Product   string   `xml:"product,attr"`
+	Version   string   `xml:"version,attr"`
+	ExtraInfo string   `xml:"extrainfo,attr"`
+	Tunnel    string   `xml:"tunnel,attr"`
+	Method    string   `xml:"method,attr"`
+	CPE       []string `xml:"cpe"`
+}
+
+// software returns nil when nmap detected none, with or without -sV.
+func (s nmapService) software() *Software {
+	if s.Product == "" && s.Version == "" && s.ExtraInfo == "" && len(s.CPE) == 0 {
+		return nil
+	}
+	return &Software{Product: s.Product, Version: s.Version, ExtraInfo: s.ExtraInfo, CPE: s.CPE}
 }
 
 type nmapExtraPorts struct {
@@ -161,7 +171,9 @@ func parseNmapXML(data string) (*Result, error) {
 			switch state := port.State.State; {
 			case state == "open":
 				svc := port.Service
-				services = append(services, nmapServiceAsset(ip, port.PortID, port.Protocol, svc.Name, svc.Tunnel, svc.Method == "probed"))
+				asset := nmapServiceAsset(ip, port.PortID, port.Protocol, svc.Name, svc.Tunnel, svc.Method == "probed")
+				asset.Software = svc.software()
+				services = append(services, asset)
 			case nmapReachedState(state):
 				reached = true
 			case nmapFilteredState(state):
@@ -307,6 +319,8 @@ func nmapServiceAsset(ip string, port int, proto, name, tunnel string, probed bo
 	return Asset{Type: "service", URL: fmt.Sprintf("%s://%s:%d", scheme, h, port), IP: ip, Port: port}
 }
 
+// parseNmapGreppable imports no software: this format joins product, version and
+// extra info into one string that cannot be split again.
 func parseNmapGreppable(data string) (*Result, error) {
 	r := &Result{}
 	for _, line := range strings.Split(data, "\n") {

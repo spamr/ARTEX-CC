@@ -30,9 +30,19 @@ type Asset struct {
 	URL           string
 	Method        string
 	Technologies  []string
+	Software      *Software
 	StatusCode    int
 	PageTitle     string
 	ContentLength int64
+}
+
+// Software is what version detection found listening on a port, in the
+// scanner's own words: a version can name a range such as "9.6.0 or later".
+type Software struct {
+	Product   string
+	Version   string
+	ExtraInfo string
+	CPE       []string
 }
 
 // Finding is a vulnerability finding extracted from scanner output.

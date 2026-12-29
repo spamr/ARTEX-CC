@@ -132,6 +132,10 @@ const (
 	statusCodeExpr = "(CASE WHEN jsonb_typeof(extra->'status_code') = 'number' THEN (extra->>'status_code')::numeric ELSE status_code END)"
 )
 
+// softwareExpr joins product, version and extra info with spaces, and is empty
+// for an asset without software.
+const softwareExpr = "concat_ws(' ', extra->'software'->>'product', extra->'software'->>'version', extra->'software'->>'extra_info')"
+
 // Subdomains keep the record type in its column, but older ones and other asset
 // types have it only in extra, as it was given.
 const recordTypeExpr = `UPPER(BTRIM(COALESCE(record_type, extra->>'record_type'), E' \t\n\r\f\x0B'))`
@@ -146,6 +150,7 @@ var fieldToColumn = map[string]string{
 	"port":         "port",
 	"status_code":  statusCodeExpr,
 	"technology":   "technology",
+	"software":     softwareExpr,
 	"task_id":      "task_id",
 	"company_id":   "company_id",
 	"type":         "type",

@@ -234,6 +234,9 @@ type AssetInput struct {
 	ServiceName   string           `json:"service_name,omitempty"`
 	ServiceIP     string           `json:"service_ip,omitempty"`
 
+	// service (either)
+	Software *Software `json:"software,omitempty"`
+
 	// service (other)
 	Port  int    `json:"port,omitempty"`
 	Proto string `json:"proto,omitempty"`
@@ -241,6 +244,37 @@ type AssetInput struct {
 	// endpoint
 	Method string           `json:"method,omitempty"`
 	Params []map[string]any `json:"params,omitempty"`
+}
+
+// Software is the software a service runs. It is stored and replaced as one
+// value, so a version never outlives the product it was detected with.
+type Software struct {
+	Product   string   `json:"product,omitempty"`
+	Version   string   `json:"version,omitempty"`
+	ExtraInfo string   `json:"extra_info,omitempty"`
+	CPE       []string `json:"cpe,omitempty"`
+}
+
+// Clean returns s without surrounding spaces and empty CPE names, or nil if
+// nothing is left.
+func (s *Software) Clean() *Software {
+	if s == nil {
+		return nil
+	}
+	out := Software{
+		Product:   strings.TrimSpace(s.Product),
+		Version:   strings.TrimSpace(s.Version),
+		ExtraInfo: strings.TrimSpace(s.ExtraInfo),
+	}
+	for _, c := range s.CPE {
+		if c = strings.TrimSpace(c); c != "" {
+			out.CPE = append(out.CPE, c)
+		}
+	}
+	if out.Product == "" && out.Version == "" && out.ExtraInfo == "" && len(out.CPE) == 0 {
+		return nil
+	}
+	return &out
 }
 
 // PortService is a port number and optional service name for an IP asset.

@@ -1565,6 +1565,31 @@
          "description": "service name, e.g. ssh/mysql/redis (required for non-HTTP service)",
          "type": "string"
         },
+        "software": {
+         "description": "what a service runs, as version detection such as nmap -sV reports it (optional for service); replaces the stored one as a whole",
+         "properties": {
+          "cpe": {
+           "description": "CPE names, e.g. cpe:/a:openbsd:openssh:8.2p1",
+           "items": {
+            "type": "string"
+           },
+           "type": "array"
+          },
+          "extra_info": {
+           "description": "anything else reported, e.g. (Ubuntu) PHP/7.4.3",
+           "type": "string"
+          },
+          "product": {
+           "description": "product name, e.g. OpenSSH",
+           "type": "string"
+          },
+          "version": {
+           "description": "version as reported, distribution suffix included, e.g. 8.2p1 Ubuntu 4ubuntu0.5",
+           "type": "string"
+          }
+         },
+         "type": "object"
+        },
         "status_code": {
          "description": "HTTP response status code (optional)",
          "type": "integer"
@@ -1609,7 +1634,7 @@
   },
   {
    "name": "list_assets",
-   "description": "Query this engagement's assets: search by DSL expression, or fetch directly by id/ids; supports pagination.\nDSL: field=value fuzzy (ILIKE) | field==value exact | field!=value exclusion | numeric fields support > >= < <= | a bare word = full-text fuzzy; combine with AND/OR (AND binds tighter), parentheses for grouping.\nWhen neither id nor ids is passed, dsl must be non-empty.\nAvailable fields: domain, root_domain, ip, url, page_title, icp, service_name, app_name, method, service_type, record_type, technology, port, status_code, company_id.",
+   "description": "Query this engagement's assets: search by DSL expression, or fetch directly by id/ids; supports pagination.\nDSL: field=value fuzzy (ILIKE) | field==value exact | field!=value exclusion | numeric fields support > >= < <= | a bare word = full-text fuzzy; combine with AND/OR (AND binds tighter), parentheses for grouping.\nWhen neither id nor ids is passed, dsl must be non-empty.\nAvailable fields: domain, root_domain, ip, url, page_title, icp, service_name, app_name, method, service_type, record_type, technology, software (product, version and extra info, such as software=\"OpenSSH 8.2\"), port, status_code, company_id.",
    "read_only": true,
    "category": "assets",
    "schema": {
@@ -2945,7 +2970,7 @@
   },
   {
    "name": "ingest_scanner_output",
-   "description": "Parse output from common security scanners and import the results as assets and/or findings. Supported scanners: nmap (XML or greppable), nuclei (JSONL), httpx (JSONL), ffuf (JSON). nmap hosts not reported up are skipped and counted in hosts_down, which means no probe got an answer from them, not that they have no open ports. A -Pn host with no open, closed or unfiltered ports, at least a tenth of whose filtered ports gave an unreachable reason (host-unreach, admin-prohibited, no-route and similar), is not imported: the scan may never have reached it, so it is not known to have no open ports. Each such host is listed in inconclusive_hosts and recorded as a fact (the first 100 of inconclusive_count).\nEach nuclei match of severity low or above becomes a finding without any check, and info matches are dropped. They are stored as leads, and prove_goal refuses a lead until recorded evidence backs it: reproduce each one through the recording proxy and bind it with bind_finding_traffic using role proof or verification, or run the reproduction with capture_command_output and bind its output with bind_finding_evidence, or dismiss_finding it as a false positive. Run nuclei with -duc -ni, an explicit -rl, -proxy set to the recording proxy and -jsonl.",
+   "description": "Parse output from common security scanners and import the results as assets and/or findings. Supported scanners: nmap (XML or greppable), nuclei (JSONL), httpx (JSONL), ffuf (JSON). nmap hosts not reported up are skipped and counted in hosts_down, which means no probe got an answer from them, not that they have no open ports. A -Pn host with no open, closed or unfiltered ports, at least a tenth of whose filtered ports gave an unreachable reason (host-unreach, admin-prohibited, no-route and similar), is not imported: the scan may never have reached it, so it is not known to have no open ports. Each such host is listed in inconclusive_hosts and recorded as a fact (the first 100 of inconclusive_count). The product, version, extra info and CPE names that nmap -sV detects are kept in the service's software field, from XML (-oX) only: greppable output joins them into one string without the CPE names, so nothing is kept from it. A scan that detects none leaves the stored ones alone.\nEach nuclei match of severity low or above becomes a finding without any check, and info matches are dropped. They are stored as leads, and prove_goal refuses a lead until recorded evidence backs it: reproduce each one through the recording proxy and bind it with bind_finding_traffic using role proof or verification, or run the reproduction with capture_command_output and bind its output with bind_finding_evidence, or dismiss_finding it as a false positive. Run nuclei with -duc -ni, an explicit -rl, -proxy set to the recording proxy and -jsonl.",
    "read_only": false,
    "category": "enrichment",
    "schema": {

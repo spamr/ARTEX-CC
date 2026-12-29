@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/SREsAreHumanToo/ARTEX-CC/tools"
 )
@@ -524,6 +525,8 @@ func TestBuildDSLWhereListedFields(t *testing.T) {
 		"app_name=shop":      "app_name ILIKE $1",
 		"method==GET":        "method = $1",
 		"service_type!=http": "(service_type IS NULL OR service_type != $1)",
+		"software=nginx":     softwareExpr + " ILIKE $1",
+		"software!=nginx":    "(" + softwareExpr + " IS NULL OR " + softwareExpr + " != $1)",
 		"icp=12345":          "COALESCE(extra->>'icp', icp) ILIKE $1",
 		"record_type==CNAME": recordTypeExpr + " = $1",
 	} {
@@ -567,6 +570,8 @@ func TestListAssetsFiltersOnListedFields(t *testing.T) {
 		"endpoint":  {Type: AssetEndpoint, URL: fmt.Sprintf("http://dsl-fields-%d.invalid/a", taskID), Method: "get"},
 		"app":       {Type: AssetApp, AppName: fmt.Sprintf("dsl-fields-app-%d", taskID), ICP: "ICP-dsl-12345"},
 		"subdomain": {Type: AssetSubdomain, Domain: fmt.Sprintf("www.dsl-fields-%d.invalid", taskID), RecordType: "CNAME"},
+		"service": {Type: AssetService, URL: fmt.Sprintf("http://dsl-fields-%d.invalid/", taskID), Software: &tools.Software{
+			Product: "Apache httpd", Version: "2.4.41", ExtraInfo: "(Ubuntu) PHP/7.4.3", CPE: []string{"cpe:/a:apache:http_server:2.4.41"}}},
 	} {
 		id, err := s.InsertAsset(ctx, taskID, in)
 		if err != nil {
@@ -581,6 +586,9 @@ func TestListAssetsFiltersOnListedFields(t *testing.T) {
 		`app_name="dsl-fields-app"`: "app",
 		`icp=dsl-12345`:             "app",
 		`record_type==CNAME`:        "subdomain",
+		`software="httpd 2.4.41"`:   "service",
+		`software=php/7.4`:          "service",
+		`software=="Apache httpd 2.4.41 (Ubuntu) PHP/7.4.3"`: "service",
 	} {
 		got, total, err := s.ListAssets(ctx, tools.AssetFilter{DSL: dsl, TaskID: taskID})
 		if err != nil {
@@ -589,6 +597,62 @@ func TestListAssetsFiltersOnListedFields(t *testing.T) {
 		}
 		if total != 1 || len(got) != 1 || got[0].ID != ids[want] {
 			t.Errorf("%s: got %d assets (total %d), want the %s", dsl, len(got), total, want)
+		}
+	}
+
+	// Assets with no software are not equal to any, and hold nothing to match.
+	for dsl, want := range map[string]int{
+		`software!="Apache httpd 2.4.41 (Ubuntu) PHP/7.4.3"`: 3,
+		`software!=nginx`:      4,
+		`software=product`:     0,
+		`software=http_server`: 0,
+	} {
+		if _, total, err := s.ListAssets(ctx, tools.AssetFilter{DSL: dsl, TaskID: taskID}); err != nil || total != want {
+			t.Errorf("%s: total = %d, %v, want %d", dsl, total, err, want)
+		}
+	}
+}
+
+// An imported bundle can hold any JSON where software belongs. It must not
+// break a query, and a real value must come through an export and import.
+func TestSoftwareImportedShapes(t *testing.T) {
+	t.Parallel()
+	s := testDB(t)
+	ctx := context.Background()
+	host := fmt.Sprintf("software-shapes-%d.invalid", time.Now().UnixNano())
+	data := &tools.EngagementExport{Version: 1, Goal: "software shapes"}
+	for i, sw := range []any{
+		map[string]any{"product": "nginx", "version": "1.18.0", "cpe": []any{"cpe:/a:igor_sysoev:nginx:1.18.0"}},
+		map[string]any{"product": "nginx"}, "nginx", 7.0, true, nil, []any{"nginx"}, map[string]any{"product": map[string]any{"a": 1.0}},
+	} {
+		data.Assets = append(data.Assets, map[string]any{"id": float64(i + 1), "type": AssetService, "service_type": "http",
+			"url": fmt.Sprintf("http://%s/%d", host, i), "extra": map[string]any{"software": sw}})
+	}
+	for range 2 {
+		taskID, _, err := s.ImportEngagementData(ctx, data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for dsl, want := range map[string]int{
+			`software=nginx`:           2,
+			`software==nginx`:          1,
+			`software=="nginx 1.18.0"`: 1,
+			`software!=nginx`:          7,
+			`type==service`:            8,
+		} {
+			got, total, err := s.ListAssets(ctx, tools.AssetFilter{DSL: dsl, TaskID: taskID})
+			if err != nil || total != want {
+				t.Fatalf("%s: total = %d, %v, want %d", dsl, total, err, want)
+			}
+			if dsl == `software=="nginx 1.18.0"` {
+				if sw := fmt.Sprint(got[0].Data["software"]); sw != "map[cpe:[cpe:/a:igor_sysoev:nginx:1.18.0] product:nginx version:1.18.0]" {
+					t.Errorf("software = %s", sw)
+				}
+			}
+		}
+		// The second round imports what the first one exports.
+		if data, err = s.ExportEngagementData(ctx, taskID); err != nil {
+			t.Fatal(err)
 		}
 	}
 }

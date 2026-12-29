@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -25,13 +26,15 @@ type assetMockStore struct {
 	scopeErrors  []string
 	untestedErr  error
 	inScope      bool
+	inserted     []AssetInput
 	scopeReason  string
 }
 
-func (m *assetMockStore) InsertAsset(_ context.Context, _ int64, _ AssetInput) (int64, error) {
+func (m *assetMockStore) InsertAsset(_ context.Context, _ int64, in AssetInput) (int64, error) {
 	if m.insertErr != nil {
 		return 0, m.insertErr
 	}
+	m.inserted = append(m.inserted, in)
 	return m.insertedID, nil
 }
 
@@ -81,6 +84,37 @@ func TestInsertAssetsHappyPath(t *testing.T) {
 	}
 	if !strings.Contains(r.Content, `"type":"root_domain"`) {
 		t.Errorf("expected type root_domain in result, got: %s", r.Content)
+	}
+}
+
+func TestInsertAssetsSoftware(t *testing.T) {
+	t.Parallel()
+	ms := &assetMockStore{insertedID: 1, inScope: true}
+	r, err := makeInsertAssets(ms, 1).Run(context.Background(), json.RawMessage(`{"assets":[{"type":"service","service_name":"ssh","port":22,
+		"software":{"product":"OpenSSH","version":"8.2p1","extra_info":"protocol 2.0","cpe":["cpe:/a:openbsd:openssh:8.2p1"]}}]}`))
+	if err != nil || r.IsError || len(ms.inserted) != 1 {
+		t.Fatalf("run: %v, %s, inserted %d", err, r.Content, len(ms.inserted))
+	}
+	want := &Software{Product: "OpenSSH", Version: "8.2p1", ExtraInfo: "protocol 2.0", CPE: []string{"cpe:/a:openbsd:openssh:8.2p1"}}
+	if got := ms.inserted[0].Software; !reflect.DeepEqual(got, want) {
+		t.Errorf("software = %+v, want %+v", got, want)
+	}
+}
+
+func TestSoftwareClean(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct{ in, want *Software }{
+		{nil, nil},
+		{&Software{}, nil},
+		{&Software{Product: " ", Version: "\t", ExtraInfo: "\n", CPE: []string{"", " "}}, nil},
+		{&Software{Product: " a "}, &Software{Product: "a"}},
+		{&Software{Version: " 1 "}, &Software{Version: "1"}},
+		{&Software{ExtraInfo: " x "}, &Software{ExtraInfo: "x"}},
+		{&Software{CPE: []string{" ", " cpe:/a:b "}}, &Software{CPE: []string{"cpe:/a:b"}}},
+	} {
+		if got := tt.in.Clean(); !reflect.DeepEqual(got, tt.want) {
+			t.Errorf("Clean(%+v) = %+v, want %+v", tt.in, got, tt.want)
+		}
 	}
 }
 

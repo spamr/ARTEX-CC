@@ -1,6 +1,7 @@
 package ingest
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -415,11 +416,31 @@ func TestNmapXMLServiceVersion(t *testing.T) {
     <ports>
       <port protocol="tcp" portid="22">
         <state state="open"/>
-        <service name="ssh" product="OpenSSH" version="9.3p1"/>
+        <service name="ssh" product="OpenSSH" version="8.2p1 Ubuntu 4ubuntu0.5" extrainfo="Ubuntu Linux; protocol 2.0" ostype="Linux" method="probed" conf="10"><cpe>cpe:/a:openbsd:openssh:8.2p1</cpe><cpe>cpe:/o:linux:linux_kernel</cpe></service>
+      </port>
+      <port protocol="tcp" portid="80">
+        <state state="open"/>
+        <service name="http" product="Apache httpd" version="2.4.49" extrainfo="(Unix) PHP/7.4.33 OpenSSL/1.1.1k" method="probed" conf="10"><cpe>cpe:/a:apache:http_server:2.4.49</cpe></service>
       </port>
       <port protocol="tcp" portid="3306">
         <state state="open"/>
-        <service name="mysql" product="MySQL" version="8.0.35"/>
+        <service name="mysql" method="table" conf="3"/>
+      </port>
+      <port protocol="tcp" portid="5432">
+        <state state="open"/>
+        <service name="postgresql" product="PostgreSQL DB" version="9.6.0 or later" method="probed" conf="10"/>
+      </port>
+      <port protocol="tcp" portid="9100">
+        <state state="open"/>
+        <service name="custom" method="probed" conf="10"><cpe>cpe:/h:hp:jetdirect</cpe></service>
+      </port>
+      <port protocol="tcp" portid="9101">
+        <state state="open"/>
+        <service name="custom" version="1.2" method="probed" conf="10"/>
+      </port>
+      <port protocol="tcp" portid="9102">
+        <state state="open"/>
+        <service name="custom" extrainfo="protocol 2.0" method="probed" conf="10"/>
       </port>
     </ports>
   </host>
@@ -430,20 +451,43 @@ func TestNmapXMLServiceVersion(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
-	var sshFound, mysqlFound bool
+	got := map[int]*Software{}
 	for _, a := range r.Assets {
-		if a.Type == "service" && a.Port == 22 && a.ServiceName == "ssh" {
-			sshFound = true
-		}
-		if a.Type == "service" && a.Port == 3306 && a.ServiceName == "mysql" {
-			mysqlFound = true
+		if a.Type == "service" {
+			got[a.Port] = a.Software
+		} else if a.Software != nil {
+			t.Errorf("%s asset has software %+v", a.Type, a.Software)
 		}
 	}
-	if !sshFound {
-		t.Error("missing SSH service with version detection")
+	want := map[int]*Software{
+		22: {Product: "OpenSSH", Version: "8.2p1 Ubuntu 4ubuntu0.5", ExtraInfo: "Ubuntu Linux; protocol 2.0",
+			CPE: []string{"cpe:/a:openbsd:openssh:8.2p1", "cpe:/o:linux:linux_kernel"}},
+		80: {Product: "Apache httpd", Version: "2.4.49", ExtraInfo: "(Unix) PHP/7.4.33 OpenSSL/1.1.1k",
+			CPE: []string{"cpe:/a:apache:http_server:2.4.49"}},
+		3306: nil,
+		5432: {Product: "PostgreSQL DB", Version: "9.6.0 or later"},
+		9100: {CPE: []string{"cpe:/h:hp:jetdirect"}},
+		9101: {Version: "1.2"},
+		9102: {ExtraInfo: "protocol 2.0"},
 	}
-	if !mysqlFound {
-		t.Error("missing MySQL service with version detection")
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("software by port = %+v, want %+v", got, want)
+	}
+}
+
+func TestNmapGreppableHasNoSoftware(t *testing.T) {
+	t.Parallel()
+	r, err := ParseNmap("Host: 10.10.10.7 ()\tPorts: 22/open/tcp//ssh//OpenSSH 8.2p1 Ubuntu 4ubuntu0.5 (Ubuntu Linux; protocol 2.0)/, 80/open/tcp//http//Apache httpd 2.4.49 ((Unix) PHP|7.4.33)/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.Assets) != 3 {
+		t.Fatalf("assets = %+v, want the host and two services", r.Assets)
+	}
+	for _, a := range r.Assets {
+		if a.Software != nil {
+			t.Errorf("port %d: software = %+v, want none", a.Port, a.Software)
+		}
 	}
 }
 
