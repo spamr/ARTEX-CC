@@ -148,7 +148,9 @@ func makeListAssets(store Store, taskID int64) Tool {
 		Description: "Query this engagement's assets: search by DSL expression, or fetch directly by id/ids; supports pagination.\n" +
 			"DSL: field=value fuzzy (ILIKE) | field==value exact | field!=value exclusion | numeric fields support > >= < <= | a bare word = full-text fuzzy; combine with AND/OR (AND binds tighter), parentheses for grouping.\n" +
 			"When neither id nor ids is passed, dsl must be non-empty.\n" +
-			"Available fields: domain, root_domain, ip, url, page_title, icp, service_name, app_name, method, service_type, record_type, technology, software (product, version and extra info, such as software=\"OpenSSH 8.2\"), port, status_code, company_id.",
+			"Available fields: domain, root_domain, ip, url, page_title, icp, service_name, app_name, method, service_type, record_type, technology, software (product, version and extra info), port, status_code, company_id.\n" +
+			"Match the parts of software separately, as in software=Apache AND software=2.4.49: nmap calls that product \"Apache httpd\", so software=\"Apache 2.4.49\" finds nothing. " +
+			"Only services whose software was recorded can match, so no match does not mean that a product is absent.",
 		ReadOnly: true,
 		Schema: obj(map[string]any{
 			"dsl":    str("DSL query expression (must be non-empty when id/ids are not passed)"),

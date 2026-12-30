@@ -588,6 +588,9 @@ func TestListAssetsFiltersOnListedFields(t *testing.T) {
 		`record_type==CNAME`:        "subdomain",
 		`software="httpd 2.4.41"`:   "service",
 		`software=php/7.4`:          "service",
+		// The product is "Apache httpd", so the parts match only separately.
+		`software=Apache AND software=2.4.41`:                "service",
+		`software=php AND software=7.4.3`:                    "service",
 		`software=="Apache httpd 2.4.41 (Ubuntu) PHP/7.4.3"`: "service",
 	} {
 		got, total, err := s.ListAssets(ctx, tools.AssetFilter{DSL: dsl, TaskID: taskID})
@@ -603,9 +606,11 @@ func TestListAssetsFiltersOnListedFields(t *testing.T) {
 	// Assets with no software are not equal to any, and hold nothing to match.
 	for dsl, want := range map[string]int{
 		`software!="Apache httpd 2.4.41 (Ubuntu) PHP/7.4.3"`: 3,
-		`software!=nginx`:      4,
-		`software=product`:     0,
-		`software=http_server`: 0,
+		`software!=nginx`:                     4,
+		`software=product`:                    0,
+		`software="Apache 2.4.41"`:            0,
+		`software=Apache AND software=2.4.49`: 0,
+		`software=http_server`:                0,
 	} {
 		if _, total, err := s.ListAssets(ctx, tools.AssetFilter{DSL: dsl, TaskID: taskID}); err != nil || total != want {
 			t.Errorf("%s: total = %d, %v, want %d", dsl, total, err, want)
