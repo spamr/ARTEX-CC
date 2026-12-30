@@ -6,12 +6,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func TestLogTeeCapturesAndForwards(t *testing.T) {
@@ -41,6 +43,22 @@ func TestLogTeeCapturesAndForwards(t *testing.T) {
 	}
 	if e := buf.Entries(got[0].Seq, ""); len(e) != 1 {
 		t.Fatalf("after filter failed: %+v", e)
+	}
+}
+
+func TestLogBufferClipsLongText(t *testing.T) {
+	buf := NewLogBuffer(NewHub())
+	l := slog.New(&logTee{next: slog.NewTextHandler(io.Discard, nil), buf: buf})
+	long := strings.Repeat("\u00e9", maxLogText)
+	l.Warn(long, "s", long, "err", errors.New(long), "list", []string{long}, slog.Group("g", "s", long), "short", "x")
+	e := buf.Entries(0, "")[0]
+	for name, v := range map[string]any{"message": e.Message, "s": e.Attrs["s"], "err": e.Attrs["err"], "list": e.Attrs["list"], "g.s": e.Attrs["g"].(map[string]any)["s"]} {
+		if s, ok := v.(string); !ok || len(s) > maxLogText+50 || !strings.Contains(s, "[cut, ") || !utf8.ValidString(s) {
+			t.Errorf("%s: %T of %d bytes", name, v, len(s))
+		}
+	}
+	if e.Attrs["short"] != "x" {
+		t.Errorf("short = %v", e.Attrs["short"])
 	}
 }
 

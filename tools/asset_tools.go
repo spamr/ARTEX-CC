@@ -12,8 +12,8 @@ func RegisterAssetTools(reg *Registry, store Store, taskID int64) {
 	reg.Register(makeInsertAssets(store, taskID))
 	reg.Register(makeListAssets(store, taskID))
 	reg.Register(makeListCompanies(store, taskID))
-	reg.Register(makeAddCompanyScope(store))
-	reg.Register(makeAddTaskScope(store, taskID))
+	reg.Register(makeAddCompanyScope(store, pendingScopeNote(taskID, reg.explorationID, reg.served)))
+	reg.Register(makeAddTaskScope(store, taskID, pendingScopeNote(taskID, reg.explorationID, reg.served)))
 	reg.Register(makeListUntestedAssets(store, taskID))
 }
 
@@ -106,6 +106,7 @@ func makeInsertAssets(store Store, taskID int64) Tool {
 
 			var results []result
 			var errs []errEntry
+			var outsideHosts []string
 
 			for i, item := range a.Assets {
 				typ := strings.TrimSpace(item.Type)
@@ -113,17 +114,14 @@ func makeInsertAssets(store Store, taskID int64) Tool {
 					errs = append(errs, errEntry{Index: i, Error: "type is required"})
 					continue
 				}
-				target := assetTarget(item)
-				if target != "" {
-					ok, reason, _, scopeErr := store.IsInScope(ctx, taskID, target)
-					if scopeErr != nil {
-						errs = append(errs, errEntry{Index: i, Error: "scope check failed: " + scopeErr.Error()})
-						continue
-					}
-					if !ok {
-						errs = append(errs, errEntry{Index: i, Error: fmt.Sprintf("out of scope (%s): %s", RedactURLUserinfo(target), reason)})
-						continue
-					}
+				refused, outside, err := checkAssetScope(ctx, store, taskID, item)
+				if err != nil {
+					errs = append(errs, errEntry{Index: i, Error: "scope check failed: " + err.Error()})
+					continue
+				}
+				if refused != "" {
+					errs = append(errs, errEntry{Index: i, Error: refused})
+					continue
 				}
 				id, err := store.InsertAsset(ctx, taskID, item)
 				if err != nil {
@@ -131,12 +129,21 @@ func makeInsertAssets(store Store, taskID int64) Tool {
 					continue
 				}
 				results = append(results, result{Index: i, ID: id, Type: typ})
+				for _, host := range outside {
+					if !slices.Contains(outsideHosts, host) {
+						outsideHosts = append(outsideHosts, host)
+					}
+				}
 			}
 
-			return jsonResult(map[string]any{
+			out := map[string]any{
 				"results": results,
 				"errors":  errs,
-			})
+			}
+			if len(outsideHosts) > 0 {
+				out["note"] = "stored as part of in-scope assets, but not in scope themselves, so do not test them: " + strings.Join(outsideHosts, ", ")
+			}
+			return jsonResult(out)
 		},
 	}
 }
@@ -147,6 +154,7 @@ func makeListAssets(store Store, taskID int64) Tool {
 		Category: CategoryAssets,
 		Description: "Query this engagement's assets: search by DSL expression, or fetch directly by id/ids; supports pagination.\n" +
 			"DSL: field=value fuzzy (ILIKE) | field==value exact | field!=value exclusion | numeric fields support > >= < <= | a bare word = full-text fuzzy; combine with AND/OR (AND binds tighter), parentheses for grouping.\n" +
+			"A filter may have at most 200 terms (comparisons and bare words) and 8192 bytes; split a longer list over several calls.\n" +
 			"When neither id nor ids is passed, dsl must be non-empty.\n" +
 			"Available fields: domain, root_domain, ip, url, page_title, icp, service_name, app_name, method, service_type, record_type, technology, software (product, version and extra info), port, status_code, company_id.\n" +
 			"Match the parts of software separately, as in software=Apache AND software=2.4.49: nmap calls that product \"Apache httpd\", so software=\"Apache 2.4.49\" finds nothing. " +
@@ -240,15 +248,15 @@ func makeListCompanies(store Store, taskID int64) Tool {
 	}
 }
 
-func makeAddCompanyScope(store Store) Tool {
+func makeAddCompanyScope(store Store, pendingNote string) Tool {
 	return Tool{
 		Name:     "add_company_scope",
 		Category: CategoryAssets,
 		Description: "Add domains/IPs/CIDRs/ICP registrations/company keywords to a company's asset scope. " +
 			"Company names are unique: if the company doesn't exist it is created; if it exists it is reused.\n" +
 			"This alone does not change what is in scope. Once the company is added to a task with add_task_scope kind=company, its domain, IP and CIDR lines are enforced as part of that task's scope; ICP and keyword lines are recorded for attribution only. " +
-			"While the company is part of an enforced task scope, new domain, IP and CIDR lines are pending: they are not enforced until the operator approves them in the web UI (unless the operator turned on agent scope auto-approve), and pending counts them.\n" +
-			"scope is one entry per line; the system auto-recognizes: root domain / URL / single IP / CIDR range / ICP registration / company keyword.\n" +
+			"While a task's scope names the company, also in an entry that waits for approval, and always under ARTEX_EGRESS_POLICY=block, new domain, IP and CIDR lines are pending: they are not enforced until the operator approves them in the web UI (unless the operator turned on agent scope auto-approve), and pending counts them, a line that was already waiting included.\n" +
+			"scope is one entry per line; the system auto-recognizes: root domain / URL / single IP / CIDR range / ICP registration / company keyword. A URL or host:port stands for its whole host, any port and path.\n" +
 			"Always give reason explaining the attribution basis.",
 		Schema: obj(map[string]any{
 			"company": str("company name (created if absent, reused if present)"),
@@ -285,7 +293,7 @@ func makeAddCompanyScope(store Store) Tool {
 				"invalid":    invalid,
 			}
 			if pending > 0 {
-				out["note"] = pendingScopeNote
+				out["note"] = pendingNote
 			}
 			if len(errMsgs) > 0 {
 				out["errors"] = errMsgs
@@ -295,19 +303,33 @@ func makeAddCompanyScope(store Store) Tool {
 	}
 }
 
-const pendingScopeNote = "pending entries widen an enforced scope and wait for the operator to approve them in the web UI; until then they are not in scope"
+// pendingScopeNote says how the operator approves entries an agent proposed
+// for engagement taskID. served is the engagement serve started with, or 0
+// when that is taskID.
+func pendingScopeNote(taskID, explorationID, served int64) string {
+	if served == 0 || served == taskID {
+		return "pending entries wait for the operator to approve them on the web UI Scope page; until then they are not in scope. " + scopeAnswerNote
+	}
+	return fmt.Sprintf("pending entries are not in scope until the operator approves them, and the web UI Scope page shows only the scope of engagement %d, which serve started with; "+
+		"to have entries of engagement %d approved, ask the operator to %s. "+scopeAnswerNote, served, taskID, RestartServeOn(taskID, explorationID))
+}
 
-func makeAddTaskScope(store Store, taskID int64) Tool {
+const scopeAnswerNote = "The answer shows in list_changes, so check it when you next need the entry: an approved one is under scope or company_scope with pending false, a declined one under declined_scope"
+
+const heldScopeNote = "this server blocks every target that is not in scope (ARTEX_EGRESS_POLICY=block), so only the first host entry of an engagement takes effect without approval, and a company's hosts never do; "
+
+func makeAddTaskScope(store Store, taskID int64, pendingNote string) Tool {
 	return Tool{
 		Name:     "add_task_scope",
 		Category: CategoryAssets,
 		Description: "Add entries to this task's scope. Scope is enforced: insert_assets, the enrich tools and traffic_replay refuse targets outside it, capture_command_output refuses a command that names one, leaving what the command connects to at run time to executor egress, and check_scope tests a target against it. " +
-			"Targets are matched against root_domain, subdomain, ip and cidr entries and, for each company entry, the domain, IP and CIDR lines add_company_scope recorded for that company. A task with none of those allows every target, so the first one restricts the task to what is listed. A task that no longer exists, as after delete_engagement, allows nothing. " +
-			"Once the task is restricted, a new company, root_domain, subdomain, ip or cidr entry from an agent is pending: it is not enforced until the operator approves it in the web UI, unless the operator turned on agent scope auto-approve for the engagement. Assets inside the approved scope, such as a subdomain of an approved root_domain, need no new entry: record them with insert_assets. " +
+			"Targets are matched against root_domain, subdomain, ip and cidr entries and, for each company entry, the domain, IP and CIDR lines add_company_scope recorded for that company. A task with none of those allows every target, so the first call that adds one restricts the task to what that call lists, and all of its entries take effect at once: put every authorized target in that one call. Under ARTEX_EGRESS_POLICY=block only the first host entry does, and the others are pending, as are all of a company's lines. A task that no longer exists, as after delete_engagement, allows nothing. " +
+			"Once the task is restricted, by an earlier call or by the operator, a new company, root_domain, subdomain, ip or cidr entry from an agent is pending: it is not enforced until the operator approves it in the web UI, unless the operator turned on agent scope auto-approve for the engagement. Assets inside the approved scope, such as a subdomain of an approved root_domain, need no new entry: record them with insert_assets. " +
 			"A company entry whose company has no domain, IP or CIDR lines allows nothing on its own rather than everything; add them with add_company_scope. " +
+			"Every engagement is limited to the scope of the one serve started with, once that has a host scope: entries added to another engagement cannot reach past it. " +
 			"Task scope is also the denominator of list_untested_assets, which counts a company entry's assets too. icp and keyword entries are not matched or counted; plugins receive every entry plus each company's scope lines.\n" +
-			"Supported kinds: company / root_domain / subdomain / ip / cidr / icp / keyword.\n" +
-			"Use the entries array for multiple entries.",
+			"Supported kinds: company / root_domain / subdomain / ip / cidr / icp / keyword. A URL or host:port given for a root_domain, subdomain or ip stands for its whole host, any port and path: value in the result is the rule stored.\n" +
+			"Use the entries array for multiple entries. An entry that cannot be stored is listed in errors and does not affect the others.",
 		Schema: obj(map[string]any{
 			"entries": map[string]any{"type": "array", "description": "batch: [{kind, value}]", "items": map[string]any{"type": "object"}},
 			"kind":    str("company / root_domain / subdomain / ip / cidr / icp / keyword"),
@@ -318,12 +340,8 @@ func makeAddTaskScope(store Store, taskID int64) Tool {
 			if taskID <= 0 {
 				return errResult("add_task_scope requires a task context"), nil
 			}
-			type scopeEntry struct {
-				Kind  string `json:"kind"`
-				Value string `json:"value"`
-			}
 			var a struct {
-				Entries []scopeEntry `json:"entries"`
+				Entries []ScopeInput `json:"entries"`
 				Kind    string       `json:"kind"`
 				Value   string       `json:"value"`
 				Reason  string       `json:"reason"`
@@ -336,27 +354,37 @@ func makeAddTaskScope(store Store, taskID int64) Tool {
 				return errResult(fmt.Sprintf("entries array too large (%d items, max %d)", len(items), maxBatchLen)), nil
 			}
 			if len(items) == 0 {
-				items = []scopeEntry{{Kind: a.Kind, Value: a.Value}}
+				items = []ScopeInput{{Kind: a.Kind, Value: a.Value}}
+			}
+			for i := range items {
+				items[i].Kind = strings.TrimSpace(items[i].Kind)
+			}
+			results, err := store.AddTaskScopes(ctx, taskID, items, a.Reason, "agent")
+			if err != nil {
+				return errResult(err.Error()), nil
 			}
 			var added []map[string]any
 			errs := map[string]string{}
-			anyPending := false
-			for i, e := range items {
-				pending, err := store.AddTaskScope(ctx, taskID, strings.TrimSpace(e.Kind), e.Value, a.Reason, "agent")
-				if err != nil {
-					errs[fmt.Sprintf("%d", i)] = err.Error()
+			anyPending, heldByPolicy := false, false
+			for i, r := range results {
+				if r.Err != nil {
+					errs[fmt.Sprintf("%d", i)] = r.Err.Error()
 					continue
 				}
-				entry := map[string]any{"kind": e.Kind, "value": e.Value}
-				if pending {
+				entry := map[string]any{"kind": items[i].Kind, "value": r.Rule}
+				if r.Pending {
 					entry["pending"] = true
 					anyPending = true
+					heldByPolicy = heldByPolicy || r.HeldByPolicy
 				}
 				added = append(added, entry)
 			}
 			out := map[string]any{"added": added}
-			if anyPending {
-				out["note"] = pendingScopeNote
+			switch {
+			case heldByPolicy:
+				out["note"] = heldScopeNote + pendingNote
+			case anyPending:
+				out["note"] = pendingNote
 			}
 			if len(errs) > 0 {
 				out["errors"] = errs
@@ -417,6 +445,44 @@ func makeListUntestedAssets(store Store, taskID int64) Tool {
 	}
 }
 
+// checkAssetScope checks every host item names. It is refused when the one
+// that identifies it is out of scope. The others that are, such as the
+// address an in-scope name resolves to, are listed in outside.
+func checkAssetScope(ctx context.Context, store Store, taskID int64, item AssetInput) (refused string, outside []string, err error) {
+	target := assetTarget(item)
+	// The URL is stored without its user info, which can move its host, also
+	// when the stored text is read again by an import.
+	forms := []string{target, strings.TrimSpace(target)}
+	for next := RedactURLUserinfo(forms[1]); next != forms[len(forms)-1]; next = RedactURLUserinfo(next) {
+		forms = append(forms, next)
+	}
+	for _, t := range slices.Compact(forms) {
+		if t == "" {
+			continue
+		}
+		ok, reason, _, err := store.IsInScope(ctx, taskID, t)
+		if err != nil {
+			return "", nil, err
+		}
+		if !ok {
+			return fmt.Sprintf("out of scope (%s): %s", RedactURLUserinfo(target), reason), nil, nil
+		}
+	}
+	for _, host := range []string{item.IP, item.ServiceIP, item.Domain} {
+		if host = strings.TrimSpace(host); host == "" || host == target {
+			continue
+		}
+		ok, _, _, err := store.IsInScope(ctx, taskID, host)
+		if err != nil {
+			return "", nil, err
+		}
+		if !ok {
+			outside = append(outside, host)
+		}
+	}
+	return "", outside, nil
+}
+
 func assetTarget(item AssetInput) string {
 	switch item.Type {
 	case "root_domain", "subdomain":
@@ -430,7 +496,10 @@ func assetTarget(item AssetInput) string {
 		if item.IP != "" {
 			return item.IP
 		}
-		return item.Domain
+		if item.Domain != "" {
+			return item.Domain
+		}
+		return item.ServiceIP
 	}
 	return ""
 }

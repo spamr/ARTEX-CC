@@ -1634,7 +1634,7 @@
   },
   {
    "name": "list_assets",
-   "description": "Query this engagement's assets: search by DSL expression, or fetch directly by id/ids; supports pagination.\nDSL: field=value fuzzy (ILIKE) | field==value exact | field!=value exclusion | numeric fields support > >= < <= | a bare word = full-text fuzzy; combine with AND/OR (AND binds tighter), parentheses for grouping.\nWhen neither id nor ids is passed, dsl must be non-empty.\nAvailable fields: domain, root_domain, ip, url, page_title, icp, service_name, app_name, method, service_type, record_type, technology, software (product, version and extra info), port, status_code, company_id.\nMatch the parts of software separately, as in software=Apache AND software=2.4.49: nmap calls that product \"Apache httpd\", so software=\"Apache 2.4.49\" finds nothing. Only services whose software was recorded can match, so no match does not mean that a product is absent.",
+   "description": "Query this engagement's assets: search by DSL expression, or fetch directly by id/ids; supports pagination.\nDSL: field=value fuzzy (ILIKE) | field==value exact | field!=value exclusion | numeric fields support > >= < <= | a bare word = full-text fuzzy; combine with AND/OR (AND binds tighter), parentheses for grouping.\nA filter may have at most 200 terms (comparisons and bare words) and 8192 bytes; split a longer list over several calls.\nWhen neither id nor ids is passed, dsl must be non-empty.\nAvailable fields: domain, root_domain, ip, url, page_title, icp, service_name, app_name, method, service_type, record_type, technology, software (product, version and extra info), port, status_code, company_id.\nMatch the parts of software separately, as in software=Apache AND software=2.4.49: nmap calls that product \"Apache httpd\", so software=\"Apache 2.4.49\" finds nothing. Only services whose software was recorded can match, so no match does not mean that a product is absent.",
    "read_only": true,
    "category": "assets",
    "schema": {
@@ -1687,7 +1687,7 @@
   },
   {
    "name": "add_company_scope",
-   "description": "Add domains/IPs/CIDRs/ICP registrations/company keywords to a company's asset scope. Company names are unique: if the company doesn't exist it is created; if it exists it is reused.\nThis alone does not change what is in scope. Once the company is added to a task with add_task_scope kind=company, its domain, IP and CIDR lines are enforced as part of that task's scope; ICP and keyword lines are recorded for attribution only. While the company is part of an enforced task scope, new domain, IP and CIDR lines are pending: they are not enforced until the operator approves them in the web UI (unless the operator turned on agent scope auto-approve), and pending counts them.\nscope is one entry per line; the system auto-recognizes: root domain / URL / single IP / CIDR range / ICP registration / company keyword.\nAlways give reason explaining the attribution basis.",
+   "description": "Add domains/IPs/CIDRs/ICP registrations/company keywords to a company's asset scope. Company names are unique: if the company doesn't exist it is created; if it exists it is reused.\nThis alone does not change what is in scope. Once the company is added to a task with add_task_scope kind=company, its domain, IP and CIDR lines are enforced as part of that task's scope; ICP and keyword lines are recorded for attribution only. While a task's scope names the company, also in an entry that waits for approval, and always under ARTEX_EGRESS_POLICY=block, new domain, IP and CIDR lines are pending: they are not enforced until the operator approves them in the web UI (unless the operator turned on agent scope auto-approve), and pending counts them, a line that was already waiting included.\nscope is one entry per line; the system auto-recognizes: root domain / URL / single IP / CIDR range / ICP registration / company keyword. A URL or host:port stands for its whole host, any port and path.\nAlways give reason explaining the attribution basis.",
    "read_only": false,
    "category": "engagement",
    "schema": {
@@ -1718,7 +1718,7 @@
   },
   {
    "name": "add_task_scope",
-   "description": "Add entries to this task's scope. Scope is enforced: insert_assets, the enrich tools and traffic_replay refuse targets outside it, capture_command_output refuses a command that names one, leaving what the command connects to at run time to executor egress, and check_scope tests a target against it. Targets are matched against root_domain, subdomain, ip and cidr entries and, for each company entry, the domain, IP and CIDR lines add_company_scope recorded for that company. A task with none of those allows every target, so the first one restricts the task to what is listed. A task that no longer exists, as after delete_engagement, allows nothing. Once the task is restricted, a new company, root_domain, subdomain, ip or cidr entry from an agent is pending: it is not enforced until the operator approves it in the web UI, unless the operator turned on agent scope auto-approve for the engagement. Assets inside the approved scope, such as a subdomain of an approved root_domain, need no new entry: record them with insert_assets. A company entry whose company has no domain, IP or CIDR lines allows nothing on its own rather than everything; add them with add_company_scope. Task scope is also the denominator of list_untested_assets, which counts a company entry's assets too. icp and keyword entries are not matched or counted; plugins receive every entry plus each company's scope lines.\nSupported kinds: company / root_domain / subdomain / ip / cidr / icp / keyword.\nUse the entries array for multiple entries.",
+   "description": "Add entries to this task's scope. Scope is enforced: insert_assets, the enrich tools and traffic_replay refuse targets outside it, capture_command_output refuses a command that names one, leaving what the command connects to at run time to executor egress, and check_scope tests a target against it. Targets are matched against root_domain, subdomain, ip and cidr entries and, for each company entry, the domain, IP and CIDR lines add_company_scope recorded for that company. A task with none of those allows every target, so the first call that adds one restricts the task to what that call lists, and all of its entries take effect at once: put every authorized target in that one call. Under ARTEX_EGRESS_POLICY=block only the first host entry does, and the others are pending, as are all of a company's lines. A task that no longer exists, as after delete_engagement, allows nothing. Once the task is restricted, by an earlier call or by the operator, a new company, root_domain, subdomain, ip or cidr entry from an agent is pending: it is not enforced until the operator approves it in the web UI, unless the operator turned on agent scope auto-approve for the engagement. Assets inside the approved scope, such as a subdomain of an approved root_domain, need no new entry: record them with insert_assets. A company entry whose company has no domain, IP or CIDR lines allows nothing on its own rather than everything; add them with add_company_scope. Every engagement is limited to the scope of the one serve started with, once that has a host scope: entries added to another engagement cannot reach past it. Task scope is also the denominator of list_untested_assets, which counts a company entry's assets too. icp and keyword entries are not matched or counted; plugins receive every entry plus each company's scope lines.\nSupported kinds: company / root_domain / subdomain / ip / cidr / icp / keyword. A URL or host:port given for a root_domain, subdomain or ip stands for its whole host, any port and path: value in the result is the rule stored.\nUse the entries array for multiple entries. An entry that cannot be stored is listed in errors and does not affect the others.",
    "read_only": false,
    "category": "engagement",
    "schema": {
@@ -2441,7 +2441,7 @@
   },
   {
    "name": "update_engagement",
-   "description": "Update the current engagement's goal or description.",
+   "description": "Update the current engagement's goal or description. The text is recorded as an agent's, not as operator direction, and the previous one is kept in a hint.",
    "read_only": false,
    "category": "engagement",
    "schema": {
@@ -2508,7 +2508,7 @@
   },
   {
    "name": "enrich_domain",
-   "description": "Run DNS enrichment on a domain: resolves A/AAAA/CNAME/MX/NS/TXT records and performs reverse DNS on discovered IPs. Returns discovered facts and any new assets (IPs, subdomains from CNAMEs).",
+   "description": "Run DNS enrichment on a domain: resolves A/AAAA/CNAME/MX/NS/TXT records and performs reverse DNS on discovered IPs. Returns discovered facts and any new assets (IPs, subdomains from CNAMEs). Of very many records it returns the first, and note says how many it left out.",
    "read_only": true,
    "category": "enrichment",
    "schema": {
@@ -2530,7 +2530,7 @@
   },
   {
    "name": "enrich_ip",
-   "description": "Run reverse DNS on an IP address. Returns PTR records and any discovered hostnames as new assets.",
+   "description": "Run reverse DNS on an IP address. Returns PTR records and any discovered hostnames as new assets. Of very many records it returns the first, and note says how many it left out.",
    "read_only": true,
    "category": "enrichment",
    "schema": {
@@ -2552,13 +2552,13 @@
   },
   {
    "name": "enrich_service",
-   "description": "Probe an HTTP(S) service for status code, redirect chain, server headers, page title, TLS certificate info (CN, SAN, issuer, expiry), and technology fingerprinting from headers and HTML meta tags. Scheme defaults to https for ports 443/8443, http otherwise.",
+   "description": "Probe an HTTP(S) service for status code, redirect chain, server headers, page title, TLS certificate info (CN, SAN, issuer, expiry), and technology fingerprinting from headers and HTML meta tags. Scheme defaults to https for ports 443/8443, http otherwise. A very long value ends in [truncated, N bytes total], and note says how many certificate names were left out.",
    "read_only": true,
    "category": "enrichment",
    "schema": {
     "properties": {
      "host": {
-      "description": "hostname or IP",
+      "description": "host name, IPv4 or IPv6 address, without a scheme, port or path",
       "type": "string"
      },
      "port": {
@@ -2792,7 +2792,7 @@
   },
   {
    "name": "list_changes",
-   "description": "What changed since you last looked: new or updated findings, facts, intents (with state and claim holder), goals, hints, assets, task scope entries (scope) the scope lines of companies the task names (company_scope) and the engagement's wrap-up state when it is set or cleared (wrapup), oldest first. A scope or company_scope entry shows its source, whether it is pending the operator's approval, and auto_approved when an agent's entry was enforced without that approval. Pass since as the changes_cursor from graph_overview, the cursor from your previous list_changes call, or an RFC 3339 timestamp. Also returns unrestored_target_changes, changes to targets that nobody has restored yet (see record_target_change), unowned_target_changes, the ids of those with no live owner, and session, your own holder label as it appears in claimed_by, and my_claims, the intents you hold with their expiry; renew one by calling start_intent again. Pass the same owner you pass to start_intent, if any; without a session or owner, session and my_claims are replaced by claims_error. When several agents share an engagement, poll this instead of re-reading graph_overview.",
+   "description": "What changed since you last looked: new or updated findings, facts, intents (with state and claim holder), goals, hints, assets, task scope entries (scope) the scope lines of companies the task names (company_scope) and the engagement's wrap-up state when it is set or cleared (wrapup), oldest first. A scope or company_scope entry shows its source, whether it is pending the operator's approval, and auto_approved when an agent's entry was enforced without that approval. declined_scope lists pending entries the operator declined, with listed_again when the same entry was proposed or added since. Do not wait for a declined entry, and propose it again only when the operator asks for it. Pass since as the changes_cursor from graph_overview, the cursor from your previous list_changes call, or an RFC 3339 timestamp. Also returns unrestored_target_changes, changes to targets that nobody has restored yet (see record_target_change), unowned_target_changes, the ids of those with no live owner, and session, your own holder label as it appears in claimed_by, and my_claims, the intents you hold with their expiry; renew one by calling start_intent again. Pass the same owner you pass to start_intent, if any; without a session or owner, session and my_claims are replaced by claims_error. When several agents share an engagement, poll this instead of re-reading graph_overview.",
    "read_only": true,
    "category": "other",
    "schema": {
@@ -3180,7 +3180,7 @@
   },
   {
    "name": "traffic_search",
-   "description": "Query the target traffic the recording proxy has captured (host is required; accepts a bare host, host:port, or full URL, optionally filtered further by URL substring or body keyword). When a port is specified, only that service's traffic is returned, avoiding cross-talk between different ports on the same IP. body_contains runs a full-text search over the captured request/response headers and bodies, supporting any substring including Chinese (at least 3 characters). Returns only an ultra-light index (id/method/url/status/resp_len) with no response content; once results are non-empty, use traffic_get to verify the request/response of each one, then hand the IDs that actually support the current vulnerability to bind_finding_traffic. kind tcp lists the raw TCP streams the SOCKS5 listener recorded instead (id/host/port/started_at/duration/bytes each way), each once its connection has closed, by host, port, identity and time; their content is not searchable. tcp_streams in a result counts the streams on that host. Returns 3 by default, at most 10 per page; use page to paginate when there are more results.",
+   "description": "Query the target traffic the recording proxy has captured (host is required; accepts a bare host, host:port, or full URL, optionally filtered further by URL substring or body keyword). When a port is specified, only that service's traffic is returned, avoiding cross-talk between different ports on the same IP. body_contains runs a full-text search over the captured request/response headers and bodies, supporting any substring including Chinese (at least 3 characters). query and body_contains take at most 10000 characters each. Returns only an ultra-light index (id/method/url/status/resp_len) with no response content; once results are non-empty, use traffic_get to verify the request/response of each one, then hand the IDs that actually support the current vulnerability to bind_finding_traffic. kind tcp lists the raw TCP streams the SOCKS5 listener recorded instead (id/host/port/started_at/duration/bytes each way), each once its connection has closed, by host, port, identity and time; their content is not searchable. tcp_streams in a result counts the streams on that host. Returns 3 by default, at most 10 per page; use page to paginate when there are more results.",
    "read_only": true,
    "category": "traffic",
    "schema": {

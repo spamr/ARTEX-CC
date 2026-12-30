@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"crypto/tls"
 	"encoding/json"
+	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -11,11 +13,13 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/SREsAreHumanToo/ARTEX-CC/audit"
+	"github.com/gorilla/websocket"
 )
 
 type fakeAuditor struct {
@@ -199,6 +203,88 @@ func TestProxyEmitsTunnelEvent(t *testing.T) {
 	}
 	if n, _ := tr.Count(); n != 0 {
 		t.Errorf("passthrough recorded %d exchanges", n)
+	}
+}
+
+// A tunnel copied as raw bytes, which leaves no exchange, yields one
+// artex.tunnel event, and one whose content is recorded none.
+func TestProxyEmitsRawTunnelEvent(t *testing.T) {
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if websocket.IsWebSocketUpgrade(r) {
+			if c, err := new(websocket.Upgrader).Upgrade(w, r, nil); err == nil {
+				_, _, _ = c.ReadMessage()
+				c.Close()
+			}
+		}
+	}))
+	t.Cleanup(target.Close)
+	host := strings.TrimPrefix(target.URL, "http://")
+	request := func(header string) string {
+		return "GET / HTTP/1.1\r\nHost: " + host + "\r\n" + header + "Connection: close\r\n\r\n"
+	}
+	split := func(s string) []string { return []string{s[:9], s[9:]} }
+	for _, tc := range []struct {
+		name  string
+		plain bool // a request before the CONNECT on the same connection
+		parts []string
+		raw   bool
+	}{
+		{"whole request", false, []string{request("")}, false},
+		{"WebSocket", false, []string{upgradeRequest(host, "/")}, false},
+		{"split request", false, split(request("")), true},
+		{"split WebSocket", false, split(upgradeRequest(host, "/")), true},
+		{"long header", false, []string{request("Cookie: a=" + strings.Repeat("x", 6000) + "\r\n")}, true},
+		{"empty line first", false, []string{"\r\n" + request("")}, true},
+		{"after a plain request", true, split(request("")), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tr := startProxy(t)
+			fa := &fakeAuditor{}
+			tr.SetAudit(fa)
+			c, err := net.Dial("tcp", tr.Addr())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer c.Close()
+			_ = c.SetDeadline(time.Now().Add(10 * time.Second))
+			br := bufio.NewReader(c)
+			if tc.plain {
+				_, _ = fmt.Fprintf(c, "GET http://%s/ HTTP/1.1\r\nHost: %[1]s\r\n\r\n", host)
+				if res, err := http.ReadResponse(br, nil); err != nil || res.StatusCode != http.StatusOK {
+					t.Fatalf("plain request: %v, %v", res, err)
+				}
+			}
+			_, _ = fmt.Fprintf(c, "CONNECT %s HTTP/1.1\r\nHost: %[1]s\r\n\r\n", host)
+			if res, err := http.ReadResponse(br, &http.Request{Method: http.MethodConnect}); err != nil || res.StatusCode != http.StatusOK {
+				t.Fatalf("CONNECT: %v, %v", res, err)
+			}
+			for i, p := range tc.parts {
+				if i > 0 {
+					time.Sleep(100 * time.Millisecond)
+				}
+				_, _ = io.WriteString(c, p)
+			}
+			if _, err := http.ReadResponse(br, nil); err != nil {
+				t.Fatalf("no answer from the target: %v", err)
+			}
+			c.Close()
+			waitFor(t, "the stream has ended", func() bool { return nothingOpen(tr) })
+			if !tc.raw {
+				fa.wait(t, audit.EventHTTP, 1)
+				time.Sleep(100 * time.Millisecond)
+				if n := fa.count(audit.EventTunnel); n != 0 {
+					t.Errorf("%d tunnel events for a recorded exchange", n)
+				}
+				return
+			}
+			ev := fa.wait(t, audit.EventTunnel, 1)[0]
+			time.Sleep(100 * time.Millisecond)
+			name, port, _ := net.SplitHostPort(host)
+			if n := fa.count(audit.EventTunnel); n != 1 || ev.Attrs["artex.tunnel.reason"] != TunnelReasonRawBytes || ev.Attrs["server.address"] != name ||
+				fmt.Sprint(ev.Attrs["server.port"]) != port || ev.Attrs["client.address"] != "127.0.0.1" {
+				t.Errorf("%d tunnel events, the first %+v", n, ev)
+			}
+		})
 	}
 }
 

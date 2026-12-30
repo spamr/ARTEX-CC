@@ -26,8 +26,8 @@ type ExecConfig struct {
 	// cleared, instead of the server's own user.
 	Drop     bool
 	UID, GID int
-	// NoNewPrivs runs the dropped command with no_new_privs and without
-	// NMAP_PRIVILEGED, for executor egress confinement: see SetNoNewPrivs.
+	// NoNewPrivs runs the dropped command under ConfineExecutor and without
+	// NMAP_PRIVILEGED, for executor egress confinement.
 	NoNewPrivs bool
 	// Env is added to the allowlisted environment the command gets, such
 	// as the recording proxy's variables from ProxyEnv.
@@ -35,6 +35,9 @@ type ExecConfig struct {
 	// Gate, when set, must also allow a command, after the check of the
 	// hosts its text names.
 	Gate CommandGate
+	// ServeTaskID is the engagement serve started with, which the web UI's
+	// Scope page shows, for the advice in the gate's refusals.
+	ServeTaskID int64
 	// Proxies are the addresses the recording proxy and the SOCKS5
 	// listener listen on, which the scope gate does not count as targets.
 	Proxies []string
@@ -257,12 +260,6 @@ var (
 	maxCaptureBytes = 10 * 1024 * 1024
 )
 
-// dropShell runs its first argument with RLIMIT_NPROC at 1024, which the
-// kernel counts per real uid, so across every dropped command running at
-// once. exec.Cmd cannot set a limit in the child, and the flag differs: -u
-// in bash and busybox, -p in dash.
-const dropShell = `ulimit -u 1024 2>/dev/null || ulimit -p 1024 || exit 126; exec sh -c "$1"`
-
 // cappedOutput keeps the first limit bytes written to it and calls full
 // once a write goes past them. It accepts and drops the rest, so the
 // command never blocks on a full pipe before it is killed. It grows its
@@ -449,11 +446,7 @@ func makeCaptureCommandOutput(es *evidence.Store, store Store, taskID int64, ec 
 			defer cancel()
 			defer context.AfterFunc(stopCtx, cancel)()
 
-			args := []string{"-c", a.Command}
-			if ec.Drop {
-				args = []string{"-c", dropShell, "sh", a.Command}
-			}
-			cmd := exec.CommandContext(cmdCtx, "sh", args...)
+			cmd := exec.CommandContext(cmdCtx, "sh", "-c", a.Command)
 			cmd.Env = ExecEnv(os.Environ(), ec.Env)
 			cmd.WaitDelay = 2 * time.Second
 			out := &cappedOutput{limit: maxCaptureBytes, full: cancel}
@@ -478,7 +471,7 @@ func makeCaptureCommandOutput(es *evidence.Store, store Store, taskID int64, ec 
 			if ctx.Err() != nil {
 				return errResult("command stopped: the call was canceled"), nil
 			}
-			if cmd.ProcessState == nil {
+			if cmd.ProcessState == nil || errors.Is(execErr, errNotStarted) {
 				return errResult("exec: " + execErr.Error()), nil
 			}
 			exitCode := cmd.ProcessState.ExitCode()

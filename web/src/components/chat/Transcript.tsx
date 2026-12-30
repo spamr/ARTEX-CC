@@ -2,6 +2,7 @@ import { type ReactNode, memo, useCallback, useEffect, useLayoutEffect, useMemo,
 import { ArrowDown, Bot, ChevronRight, Loader2, ShieldAlert, ShieldQuestion } from 'lucide-react'
 import type { ChatEvent, ConversationStatus } from '../../lib/chat-types'
 import { PENDING_SEQ } from '../../hooks/useConversationStream'
+import { inOrder, visibleText } from '../../lib/call-text'
 import { cn } from '../../lib/utils'
 import { Button } from '../ui/button'
 import { Skeleton } from '../ui/skeleton'
@@ -150,8 +151,8 @@ function SubagentGroup({
       >
         <ChevronRight className={cn('size-3 shrink-0 transition-transform duration-150', open && 'rotate-90')} />
         <Bot className="size-3 shrink-0 text-violet-700 dark:text-violet-400" />
-        <span className="shrink-0 font-medium text-violet-700 dark:text-violet-400">{type}</span>
-        <span className="min-w-0 flex-1 truncate">{description}</span>
+        <span className="shrink-0 font-medium text-violet-700 dark:text-violet-400">{visibleText(type)}</span>
+        <span className={cn('min-w-0 flex-1 truncate', inOrder)}>{visibleText(description)}</span>
         {live && <Loader2 className="size-3 shrink-0 animate-spin" aria-label="Running" />}
         <span className="shrink-0">{children.length} {children.length === 1 ? 'step' : 'steps'}</span>
       </button>

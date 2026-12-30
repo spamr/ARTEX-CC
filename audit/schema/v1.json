@@ -97,7 +97,7 @@
     "artex.signals": { "type": "array", "items": { "type": "string" } },
     "artex.duration_ns": { "type": "integer", "minimum": 0 },
 
-    "artex.tunnel.reason": { "enum": ["mitm_failed"] },
+    "artex.tunnel.reason": { "enum": ["mitm_failed", "raw_bytes"] },
     "artex.tunnel.bytes_sent": { "type": "integer", "minimum": 0 },
     "artex.tunnel.bytes_received": { "type": "integer", "minimum": 0 },
 

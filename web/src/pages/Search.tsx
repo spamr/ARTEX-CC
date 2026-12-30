@@ -6,6 +6,7 @@ import { EmptyState, ErrorNotice } from '../components/DataStates'
 import { Page, PageHeader } from '../components/layout/PageHeader'
 import { Input } from '../components/ui/input'
 import { Skeleton } from '../components/ui/skeleton'
+import { responseError } from '../lib/api'
 import { cn } from '../lib/utils'
 
 interface SearchResult {
@@ -39,7 +40,7 @@ const TYPE_COLORS: Record<string, string> = {
 
 async function searchAPI(q: string): Promise<SearchResult[]> {
   const res = await fetch(`/api/search?q=${encodeURIComponent(q)}`)
-  if (!res.ok) throw new Error(`${res.status} ${res.statusText}`)
+  if (!res.ok) throw await responseError(res)
   const data = await res.json()
   return data.results ?? []
 }

@@ -62,6 +62,7 @@ func (t *Traffic) verifyUpstream(hostport string, state *tls.ConnectionState) up
 // completes and before any request goes over it. A connection to an Anthropic
 // host whose certificate fails the check is closed.
 func (s *sink) TlsEstablishedServer(cc *mproxy.ConnContext) {
+	endHandshake(cc)
 	if s.t == nil || cc == nil || cc.ServerConn == nil || cc.ClientConn == nil || !s.t.anthropicHost(cc.ServerConn.Address) {
 		return
 	}

@@ -20,31 +20,31 @@ func SecurityHeaders(next http.Handler) http.Handler {
 	})
 }
 
-// sameOriginWrites refuses state-changing requests sent by a browser from
-// another origin. Handlers decode JSON whatever the Content-Type, so a
-// text/plain form POST needs no preflight and must be stopped here. Requests
-// without Origin or Sec-Fetch-Site come from non-browser clients and pass. An
-// Origin whose host is in allowed passes even when it differs from Host, for
-// a reverse proxy that rewrites Host.
-func sameOriginWrites(allowed []string, next http.Handler) http.Handler {
+// sameOriginOnly refuses requests sent by a browser from another origin.
+// Handlers decode JSON whatever the Content-Type, so a text/plain form POST
+// needs no preflight and must be stopped here. A read is refused by
+// Sec-Fetch-Site alone, so not on plain HTTP other than loopback, where
+// browsers do not send it. Requests without Origin or Sec-Fetch-Site otherwise
+// come from non-browser clients and pass. An Origin whose host is in allowed
+// passes even when it differs from Host, for a reverse proxy that rewrites
+// Host.
+func sameOriginOnly(allowed []string, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.Method {
-		case http.MethodGet, http.MethodHead, http.MethodOptions:
-		default:
-			if !sameOrigin(r, allowed) {
-				writeError(w, http.StatusForbidden, "cross-origin request refused")
-				return
-			}
+		read := r.Method == http.MethodGet || r.Method == http.MethodHead || r.Method == http.MethodOptions
+		if crossSite(r) || !read && !originAllowed(r, allowed) {
+			writeError(w, http.StatusForbidden, "cross-origin request refused")
+			return
 		}
 		next.ServeHTTP(w, r)
 	})
 }
 
-func sameOrigin(r *http.Request, allowed []string) bool {
-	switch r.Header.Get("Sec-Fetch-Site") {
-	case "cross-site", "same-site":
-		return false
-	}
+func crossSite(r *http.Request) bool {
+	site := r.Header.Get("Sec-Fetch-Site")
+	return site == "cross-site" || site == "same-site"
+}
+
+func originAllowed(r *http.Request, allowed []string) bool {
 	origin := r.Header.Get("Origin")
 	if origin == "" {
 		return true

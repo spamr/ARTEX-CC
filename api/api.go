@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/SREsAreHumanToo/ARTEX-CC/store"
@@ -38,6 +39,10 @@ type API struct {
 	loginUnavailable string
 	loginAudit       *claudeLoginAuditor
 
+	claudeVersionMu sync.Mutex
+	claudeVersion   map[string]any
+	claudeVersionAt time.Time
+
 	toolList  []ToolInfo
 	gateTools map[string]bool
 
@@ -45,7 +50,10 @@ type API struct {
 
 	wrapupChanged   func()
 	scopeChanged    func()
+	activeEng       func() int64
 	approvals       approvalWaiters
+	archiveFailing  atomic.Bool
+	stateFiles      stateFileNotices
 	approvalTimeout time.Duration
 
 	authRequired bool
@@ -129,6 +137,12 @@ func WithScopeChanged(fn func()) Option {
 	return func(a *API) { a.scopeChanged = fn }
 }
 
+// WithActiveEngagement sets how the API learns the engagement tool calls work
+// on, which switch_engagement can move off the one it serves.
+func WithActiveEngagement(fn func() int64) Option {
+	return func(a *API) { a.activeEng = fn }
+}
+
 func WithClaudeBin(path string) Option {
 	return func(a *API) { a.claudeBin = path }
 }
@@ -202,5 +216,5 @@ func (a *API) Handler() http.Handler {
 	}
 	a.registerToolsRoutes(mux)
 	a.registerAuthRoutes(mux)
-	return sameOriginWrites(a.allowedHosts, a.authMiddleware(mux))
+	return sameOriginOnly(a.allowedHosts, a.authMiddleware(mux))
 }

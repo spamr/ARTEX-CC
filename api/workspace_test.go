@@ -1,12 +1,16 @@
 package api
 
 import (
+	"bufio"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func workspaceDoHelper(t *testing.T, dir string) func(string, string, string) *httptest.ResponseRecorder {
@@ -53,6 +57,31 @@ func TestWorkspace(t *testing.T) {
 	}
 	if c := do("GET", "/api/workspace/file?path=a/b.txt", "").Code; c != 404 {
 		t.Fatalf("get missing: %d", c)
+	}
+}
+
+func TestWorkspaceStalledUpload(t *testing.T) {
+	mux := http.NewServeMux()
+	New(nil, nil, 1, 1, WithDataDir(t.TempDir())).registerWorkspaceRoutes(mux)
+	srv := httptest.NewUnstartedServer(mux)
+	srv.Config.ReadTimeout = 200 * time.Millisecond
+	srv.Start()
+	defer srv.Close()
+	conn, err := net.Dial("tcp", srv.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := io.WriteString(conn, "PUT /api/workspace/file?path=a.txt HTTP/1.1\r\nHost: x\r\nContent-Length: 10\r\n\r\nabc"); err != nil {
+		t.Fatal(err)
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+	res, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.StatusCode != http.StatusRequestTimeout {
+		t.Errorf("stalled upload: %d, want %d", res.StatusCode, http.StatusRequestTimeout)
 	}
 }
 

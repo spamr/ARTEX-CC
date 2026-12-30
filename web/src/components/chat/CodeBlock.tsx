@@ -12,7 +12,12 @@ const KEYWORDS = new Set(
 const TOKEN =
   /(\/\/.*|#.*|\/\*[\s\S]*?\*\/)|("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`)|(\b\d+(?:\.\d+)?\b)|([A-Za-z_]\w*)/g
 
+// Every token is an element, and a comment that is never closed makes the
+// expression read to the end each time.
+const MAX_HIGHLIGHTED = 20_000
+
 function highlight(code: string): React.ReactNode[] {
+  if (code.length > MAX_HIGHLIGHTED) return [code]
   const out: React.ReactNode[] = []
   let last = 0
   let i = 0

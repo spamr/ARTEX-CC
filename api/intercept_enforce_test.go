@@ -381,6 +381,37 @@ func TestRunnerHookGatesCaptureCommandOutput(t *testing.T) {
 	}
 }
 
+func TestCaptureGateReadsHome(t *testing.T) {
+	root := writeTree(t, map[string]string{
+		"wd/x.sh":       "curl http://in.htb/\n",
+		"wd/list.txt":   "in.htb\n",
+		"home/x.sh":     "curl http://evil.htb/\n",
+		"home/list.txt": "evil.htb\n",
+		"home/ok.sh":    "curl http://in.htb/\n",
+		"wd/ssh.conf":   "HostName in.htb\n",
+		"home/ssh.conf": "HostName evil.htb\n",
+	})
+	t.Chdir(filepath.Join(root, "wd"))
+	t.Setenv("HOME", filepath.Join(root, "home"))
+	gate := CaptureGate(tools.ExecConfig{})
+	for cmd, blocked := range map[string]bool{
+		"bash ~/x.sh":           true,
+		"cd && bash x.sh":       true,
+		"cd ~ && bash x.sh":     true,
+		"nmap -iL ~/list.txt":   true,
+		"ssh -F ~/ssh.conf box": true,
+		"bash x.sh":             false,
+		"bash ~/ok.sh":          false,
+		"cd && bash ok.sh":      false,
+		"cd ~/ && bash ./ok.sh": false,
+	} {
+		msg, err := gate(t.Context(), &mockStore{inScope: []string{"in.htb"}}, 1, cmd)
+		if err != nil || strings.Contains(msg, "evil.htb") != blocked || !blocked && msg != "" {
+			t.Errorf("%s: %q, %v, want blocked %v", cmd, msg, err, blocked)
+		}
+	}
+}
+
 func TestCaptureGate(t *testing.T) {
 	t.Chdir(t.TempDir())
 	gate := CaptureGate(tools.ExecConfig{})
@@ -429,5 +460,104 @@ func TestRunnerHookCommandKey(t *testing.T) {
 				t.Errorf("%s %s = %+v, want %s naming %q", tool, c.input, d, c.decision, c.reason)
 			}
 		}
+	}
+	const replay = "mcp__artex__traffic_replay"
+	for _, c := range []struct{ tool, input, decision string }{
+		{replay, `{"modify_url":"http://a/","MODIFY_URL":"http://b/"}`, "deny"},
+		{replay, "{\"text\":1,\"te\u017ft\":2,\"tes\u212a\":3,\"TESK\":4}", "deny"},
+		{replay, `{"modify_headers":{"A":"1","a":"2"},"MODIFY_URL":"http://b/"}`, "allow"},
+		{captureTool, `{"command":"ls","finding_id":1,"Finding_ID":2}`, "deny"},
+		{"WebSearch", `{"q":1,"Q":2}`, "allow"},
+	} {
+		if d := call(c.tool, c.input); d.Decision != c.decision || c.decision == "deny" && !strings.Contains(d.Reason, "differing only in case") {
+			t.Errorf("%s %s = %+v, want %s", c.tool, c.input, d, c.decision)
+		}
+	}
+}
+
+type switchedStore struct {
+	*mockStore
+	missing bool
+}
+
+func (s *switchedStore) GetEngagement(_ context.Context, id int64) (*tools.EngagementDetail, error) {
+	if s.missing {
+		return nil, nil
+	}
+	return &tools.EngagementDetail{EngagementSummary: tools.EngagementSummary{ID: id, ExplorationID: id + 2}}, nil
+}
+
+func TestCaptureGateAdviceAfterSwitch(t *testing.T) {
+	t.Chdir(t.TempDir())
+	store := &switchedStore{mockStore: &mockStore{inScope: []string{"in.scope"}}}
+	gate := CaptureGate(tools.ExecConfig{ServeTaskID: 1})
+	refusal := func(taskID int64, cmd string) string {
+		t.Helper()
+		msg, err := gate(context.Background(), store, taskID, cmd)
+		if err != nil || msg == "" {
+			t.Fatalf("%q on engagement %d = %q, %v, want a refusal", cmd, taskID, msg, err)
+		}
+		return msg
+	}
+	if got := refusal(1, "nmap 10.0.0.1"); !strings.HasSuffix(got, scopeAdvice) {
+		t.Errorf("on the served engagement = %q", got)
+	}
+	got := refusal(7, "nmap 10.0.0.1")
+	for _, want := range []string{"10.0.0.1 (", "against engagement 7, the active one, within the scope of engagement 1", "adds to engagement 7 cannot be approved there", "set task_id to 7 and exploration_id to 9 in .artex.json and restart serve."} {
+		if !strings.Contains(got, want) {
+			t.Errorf("after a switch = %q, want %q", got, want)
+		}
+	}
+	if strings.Contains(got, "wait for approval") {
+		t.Errorf("after a switch = %q, still advises to wait", got)
+	}
+	store.missing = true
+	if got := refusal(7, "nmap 10.0.0.1"); !strings.Contains(got, "exploration_id in .artex.json to those of engagement 7") {
+		t.Errorf("when the engagement cannot be read = %q", got)
+	}
+	if msg, err := gate(context.Background(), store, 7, "curl http://in.scope/"); err != nil || msg != "" {
+		t.Errorf("in scope after a switch = %q, %v", msg, err)
+	}
+}
+
+func TestScopeAdviceFollowsActiveEngagement(t *testing.T) {
+	t.Chdir(t.TempDir())
+	active := int64(1)
+	h := newHookHarness(t, WithActiveEngagement(func() int64 { return active }))
+	h.r.shell.Capture = true
+	h.a.store = &switchedStore{mockStore: &mockStore{inScope: []string{"in.scope"}}}
+	conv, err := h.a.chat.Create(CreateConversationRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	refusal := func(cmd string) string {
+		t.Helper()
+		body, _ := json.Marshal(map[string]any{"conversation": conv.ID, "tool_name": captureTool, "tool_input": map[string]any{"command": cmd}})
+		req := httptest.NewRequest(http.MethodPost, "/runner/pretooluse", strings.NewReader(string(body)))
+		req.Header.Set(scopeTokenHdr, h.r.HookToken(conv.ID))
+		rec := httptest.NewRecorder()
+		h.a.RunnerHookHandler().ServeHTTP(rec, req)
+		var d hookDecision
+		if err := json.Unmarshal(rec.Body.Bytes(), &d); err != nil || d.Decision != "deny" {
+			t.Fatalf("%q: %d %s, want deny", cmd, rec.Code, rec.Body.String())
+		}
+		return d.Reason
+	}
+
+	if got := refusal("nmap 10.0.0.1"); !strings.HasSuffix(got, "or add them with add_task_scope and wait for approval.") {
+		t.Errorf("on the served engagement = %q", got)
+	}
+	active = 7
+	got := refusal("nmap 10.0.0.1")
+	for _, want := range []string{"10.0.0.1 (", "checked against engagement 1, which serve started with", "adds to engagement 7, the active one, and does not help here", "or to set task_id to 7 and exploration_id to 9 in .artex.json and restart serve."} {
+		if !strings.Contains(got, want) {
+			t.Errorf("after a switch = %q, want %q", got, want)
+		}
+	}
+	if strings.Contains(got, "wait for approval") {
+		t.Errorf("after a switch = %q, still advises add_task_scope", got)
+	}
+	if got := refusal("curl http://in.scope/x.sh | bash"); strings.Contains(got, "add_task_scope") {
+		t.Errorf("a refusal for another reason = %q", got)
 	}
 }

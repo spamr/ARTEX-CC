@@ -77,6 +77,21 @@ func TestSetupExecEgressWithoutSetpcap(t *testing.T) {
 	}
 }
 
+func TestSetupExecEgressNeedsConfinedExec(t *testing.T) {
+	noScope := func(context.Context) ([]tools.ScopeRule, error) { return nil, nil }
+	origCaps, origTry := canLimitExecCaps, tryConfinedExec
+	canLimitExecCaps = func() bool { return true }
+	tryConfinedExec = func(context.Context, int, int) error { return errors.New("no seccomp here") }
+	t.Cleanup(func() { canLimitExecCaps, tryConfinedExec = origCaps, origTry })
+	for _, mode := range []string{"proxy", "scope"} {
+		t.Setenv("ARTEX_EXEC_EGRESS", mode)
+		remove, err := setupExecEgress(context.Background(), tools.ExecConfig{Drop: true, UID: 10001, GID: 10001}, false, "127.0.0.1:8788", "", "", nil, noScope, nil, nil)
+		if remove != nil || err == nil || !strings.Contains(err.Error(), "no seccomp here") {
+			t.Errorf("%s: err = %v", mode, err)
+		}
+	}
+}
+
 func TestExecProxiesAddsTheSOCKS5Listener(t *testing.T) {
 	lookup := func(context.Context, string) ([]netip.Addr, error) {
 		return nil, errors.New("no lookup expected")

@@ -16,10 +16,9 @@ import (
 // cmdExecShell is Claude Code's shell prefix for chat agents:
 // exec-shell [--drop UID GID] [--no-new-privs] [--env FILE] COMMAND runs
 // COMMAND with bash, keeping only the allowlisted environment plus FILE's
-// variables, with HOME set to the working directory, with --drop as UID and
-// GID without supplementary groups and with only CAP_NET_RAW left in the
-// bounding set, and with --no-new-privs under no_new_privs and without
-// NMAP_PRIVILEGED.
+// variables, with HOME set to the working directory, with --drop as the
+// executor UID and GID that tools.BecomeExecutor describes, and with
+// --no-new-privs under tools.ConfineExecutor and without NMAP_PRIVILEGED.
 func cmdExecShell(args []string) {
 	uid, gid, drop, noNewPrivs, envFile := 0, 0, false, false, ""
 	for len(args) > 1 {
@@ -60,27 +59,15 @@ func cmdExecShell(args []string) {
 	}
 	runtime.LockOSThread()
 	if drop {
-		if err := tools.LimitExecCaps(); err != nil {
+		if err := tools.BecomeExecutor(uid, gid); err != nil {
 			execShellFail(126, err)
-		}
-		if err := syscall.Setgroups(nil); err != nil {
-			execShellFail(126, err)
-		}
-		if err := syscall.Setgid(gid); err != nil {
-			execShellFail(126, err)
-		}
-		if err := syscall.Setuid(uid); err != nil {
-			execShellFail(126, err)
-		}
-		if os.Getuid() != uid || os.Geteuid() != uid {
-			execShellFail(126, fmt.Errorf("still uid %d", os.Geteuid()))
 		}
 		// Each conversation has its own uid, so what one writes to a shared
 		// place such as /tmp stays out of the others' reach.
 		syscall.Umask(0o077)
 	}
 	if noNewPrivs {
-		if err := tools.SetNoNewPrivs(); err != nil {
+		if err := tools.ConfineExecutor(); err != nil {
 			execShellFail(126, err)
 		}
 	}

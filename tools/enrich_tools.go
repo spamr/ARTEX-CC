@@ -6,10 +6,12 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/SREsAreHumanToo/ARTEX-CC/enrich"
+	"github.com/SREsAreHumanToo/ARTEX-CC/internal/hostname"
 )
 
 const defaultEnrichTimeout = 30
@@ -25,7 +27,8 @@ func makeEnrichDomain(store Store, taskID int64) Tool {
 		Name:     "enrich_domain",
 		Category: CategoryEnrichment,
 		Description: "Run DNS enrichment on a domain: resolves A/AAAA/CNAME/MX/NS/TXT records and performs reverse DNS on discovered IPs. " +
-			"Returns discovered facts and any new assets (IPs, subdomains from CNAMEs).",
+			"Returns discovered facts and any new assets (IPs, subdomains from CNAMEs). " +
+			"Of very many records it returns the first, and note says how many it left out.",
 		ReadOnly: true,
 		Schema: obj(map[string]any{
 			"domain":  str("domain or subdomain to enrich"),
@@ -66,7 +69,7 @@ func makeEnrichIP(store Store, taskID int64) Tool {
 	return Tool{
 		Name:        "enrich_ip",
 		Category:    CategoryEnrichment,
-		Description: "Run reverse DNS on an IP address. Returns PTR records and any discovered hostnames as new assets.",
+		Description: "Run reverse DNS on an IP address. Returns PTR records and any discovered hostnames as new assets. Of very many records it returns the first, and note says how many it left out.",
 		ReadOnly:    true,
 		Schema: obj(map[string]any{
 			"ip":      str("IPv4 or IPv6 address"),
@@ -113,10 +116,11 @@ func makeEnrichService(store Store, taskID int64) Tool {
 		Category: CategoryEnrichment,
 		Description: "Probe an HTTP(S) service for status code, redirect chain, server headers, page title, " +
 			"TLS certificate info (CN, SAN, issuer, expiry), and technology fingerprinting from headers and HTML meta tags. " +
-			"Scheme defaults to https for ports 443/8443, http otherwise.",
+			"Scheme defaults to https for ports 443/8443, http otherwise. " +
+			"A very long value ends in [truncated, N bytes total], and note says how many certificate names were left out.",
 		ReadOnly: true,
 		Schema: obj(map[string]any{
-			"host":    str("hostname or IP"),
+			"host":    str("host name, IPv4 or IPv6 address, without a scheme, port or path"),
 			"port":    intp("port number (1-65535)"),
 			"scheme":  str("http or https (auto-detected from port if omitted)"),
 			"timeout": intp("timeout in seconds (default 30)"),
@@ -146,10 +150,17 @@ func makeEnrichService(store Store, taskID int64) Tool {
 			if probe == "" {
 				probe = "http"
 			}
-			if _, err := url.ParseRequestURI(fmt.Sprintf("%s://%s:%d", probe, host, a.Port)); err != nil {
+			if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") && strings.Contains(host, ":") {
+				host = host[1 : len(host)-1]
+			}
+			if !hostname.Plain(host) {
+				return errResult("host must be a host name or IP address on its own, without a scheme, user info, port or path"), nil
+			}
+			u, err := url.ParseRequestURI(probe + "://" + net.JoinHostPort(host, strconv.Itoa(a.Port)))
+			if err != nil {
 				return errResult(fmt.Sprintf("malformed URL: %s", err)), nil
 			}
-			a.Host = host
+			a.Host = u.Hostname()
 			a.Scheme = scheme
 			if ok, reason, _, err := store.IsInScope(ctx, taskID, a.Host); err != nil {
 				return errResult("scope check failed: " + err.Error()), nil

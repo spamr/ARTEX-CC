@@ -1,4 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
+import { responseError } from '../lib/api'
 
 export interface SearchResult {
   type: 'finding' | 'asset' | 'node'
@@ -18,7 +19,7 @@ export function useSearch(query: string) {
     queryFn: async (): Promise<SearchResponse> => {
       if (!query || query.length < 2) return { results: [] }
       const res = await fetch(`/api/search?q=${encodeURIComponent(query)}`)
-      if (!res.ok) throw new Error('Search failed')
+      if (!res.ok) throw await responseError(res)
       return res.json() as Promise<SearchResponse>
     },
     enabled: query.length >= 2,

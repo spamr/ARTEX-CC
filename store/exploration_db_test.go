@@ -583,11 +583,11 @@ func TestMockListConstraints(t *testing.T) {
 	s, mock := newRegexpMockStore(t)
 	ctx := context.Background()
 
-	mock.ExpectQuery(`SELECT id, kind, text FROM task_constraints`).
+	mock.ExpectQuery(`SELECT id, kind, text, COALESCE\(origin, ''\) FROM task_constraints`).
 		WithArgs(int64(1)).
-		WillReturnRows(sqlmock.NewRows([]string{"id", "kind", "text"}).
-			AddRow(int64(1), "rule", "no brute force").
-			AddRow(int64(2), "rule", "stay in scope"))
+		WillReturnRows(sqlmock.NewRows([]string{"id", "kind", "text", "origin"}).
+			AddRow(int64(1), "rule", "no brute force", "web-ui").
+			AddRow(int64(2), "rule", "stay in scope", ""))
 
 	constraints, err := s.ListConstraints(ctx, 1)
 	if err != nil {
@@ -596,7 +596,7 @@ func TestMockListConstraints(t *testing.T) {
 	if len(constraints) != 2 {
 		t.Fatalf("got %d constraints, want 2", len(constraints))
 	}
-	if constraints[0].Text != "no brute force" {
+	if constraints[0].Text != "no brute force" || constraints[0].Origin != "web-ui" {
 		t.Errorf("constraints[0].Text = %q", constraints[0].Text)
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {

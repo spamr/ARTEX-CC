@@ -3,21 +3,25 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net"
 	"net/netip"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
-	"golang.org/x/net/idna"
 	"golang.org/x/net/publicsuffix"
 
 	"github.com/SREsAreHumanToo/ARTEX-CC/audit"
+	"github.com/SREsAreHumanToo/ARTEX-CC/internal/hostname"
 	"github.com/SREsAreHumanToo/ARTEX-CC/tools"
 )
 
@@ -41,37 +45,57 @@ const taskScopeRestrictedSQL = `
 		AND kind IN ('company','root_domain','subdomain','ip','cidr'))
 	OR EXISTS (SELECT 1 FROM tasks WHERE id = $1 AND company_id IS NOT NULL)`
 
-// companyScopeEnforcedSQL is true when company $1's host lines are part of
-// some task's enforced scope.
-const companyScopeEnforcedSQL = `
-	EXISTS (SELECT 1 FROM task_scope WHERE company_id = $1 AND kind = 'company' AND NOT pending)
+// companyNamedSQL is true when some task's scope names company $1, also in an
+// entry that waits for approval: the operator approves that entry for the
+// lines the company had when it was proposed.
+const companyNamedSQL = `
+	EXISTS (SELECT 1 FROM task_scope WHERE company_id = $1 AND kind = 'company')
 	OR EXISTS (SELECT 1 FROM tasks WHERE company_id = $1)`
 
-// companyScopeEnforcedElsewhereSQL is true when company $1's host lines are
-// part of the enforced scope of some task other than $2.
-const companyScopeEnforcedElsewhereSQL = `
-	EXISTS (SELECT 1 FROM task_scope WHERE company_id = $1 AND kind = 'company' AND NOT pending AND task_id <> $2)
+// companyNamedElsewhereSQL is companyNamedSQL for the tasks other than $2.
+const companyNamedElsewhereSQL = `
+	EXISTS (SELECT 1 FROM task_scope WHERE company_id = $1 AND kind = 'company' AND task_id <> $2)
 	OR EXISTS (SELECT 1 FROM tasks WHERE company_id = $1 AND id <> $2)`
 
 // shareCompanySQL locks company $1 against AddCompanyScope, which holds it
-// FOR NO KEY UPDATE while it decides from the tasks enforcing the company.
-// A transaction that makes a task enforce the company takes it first, so
-// that decision never misses an enforcement that has not committed yet.
+// FOR NO KEY UPDATE while it decides from the tasks naming the company. A
+// transaction that makes a task name or enforce the company takes it first,
+// so that decision never misses one that has not committed yet.
 const shareCompanySQL = `SELECT 1 FROM companies WHERE id = $1 FOR SHARE`
+
+// shareCompaniesSQL takes that lock on several companies in the order an
+// import locks them, by nkey, so that the two cannot wait for each other.
+const shareCompaniesSQL = `SELECT 1 FROM companies WHERE id = ANY($1) ORDER BY nkey COLLATE "C" FOR SHARE`
 
 // companyScopeApproval reports whether an agent's new host line for a company
 // waits for approval (hold) or is enforced at once as auto_approved (auto).
-// Companies are shared, so the line widens every task whose scope covers the
-// company: it is auto-approved only when the opted-in engagement is the only
-// such task.
+// Without SetFirstScopeCallWhole a line needs approval also when no task names
+// the company yet, since an agent's first entry can name it. Companies are
+// shared, so the line widens every task whose scope names the company: it is
+// auto-approved only when the opted-in engagement is the only such task.
 func (s *Store) companyScopeApproval(ctx context.Context, tx *sql.Tx, companyID int64) (hold, auto bool, err error) {
-	var enforced, elsewhere bool
-	if err := tx.QueryRowContext(ctx, `SELECT `+companyScopeEnforcedSQL+`, `+companyScopeEnforcedElsewhereSQL,
-		companyID, s.agentScopeAutoApproveTask).Scan(&enforced, &elsewhere); err != nil {
+	var named, elsewhere bool
+	if err := tx.QueryRowContext(ctx, `SELECT `+companyNamedSQL+`, `+companyNamedElsewhereSQL,
+		companyID, s.agentScopeAutoApproveTask).Scan(&named, &elsewhere); err != nil {
 		return false, false, err
 	}
-	auto = enforced && s.agentScopeAutoApproveTask > 0 && !elsewhere
-	return enforced && !auto, auto, nil
+	widens := named || !s.firstScopeCallWhole
+	auto = widens && s.agentScopeAutoApproveTask > 0 && !elsewhere
+	return widens && !auto, auto, nil
+}
+
+// companyEntryWaits reports whether a company entry from an agent or an import
+// needs approval even as the first host entry of its task: without
+// SetFirstScopeCallWhole, when the company has host lines that do not wait
+// themselves. The caller holds a lock on the company that keeps AddCompanyScope
+// out.
+func (s *Store) companyEntryWaits(ctx context.Context, tx *sql.Tx, companyID int64) (waits bool, err error) {
+	if s.firstScopeCallWhole {
+		return false, nil
+	}
+	err = tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM company_scope
+		WHERE company_id = $1 AND NOT pending AND kind IN ('domain','ip','cidr'))`, companyID).Scan(&waits)
+	return waits, err
 }
 
 // localIPv4 is the private, CGNAT and loopback space, where a /8 still names
@@ -89,12 +113,9 @@ var localIPv4 = []netip.Prefix{
 // "juiceshop", is fine, and so is home.arpa, which is reserved for home and lab
 // networks (RFC 8375). An IP address is not a suffix of anything.
 func checkDomainBreadth(domain string) error {
-	base := strings.TrimPrefix(strings.TrimSuffix(strings.ToLower(domain), "."), "*.")
+	base := strings.TrimPrefix(hostname.ASCII(domain), "*.")
 	if _, err := netip.ParseAddr(base); err == nil || base == "home.arpa" {
 		return nil
-	}
-	if a, err := idna.Lookup.ToASCII(base); err == nil {
-		base = a
 	}
 	suffix, icann := publicsuffix.PublicSuffix(base)
 	if suffix == base && (icann || strings.Contains(suffix, ".")) {
@@ -151,141 +172,227 @@ func checkPrefixBreadth(p netip.Prefix) error {
 	return nil
 }
 
-// AddTaskScope records a scope entry and reports whether it is pending. An
-// agent entry that would widen a task already restricted to a host scope is
+// scopeRuleValue is the rule a root_domain, subdomain, ip or cidr entry stores
+// for value: for all but cidr the host value names, alone, in a URL or as
+// host:port. A rule covers the whole host, whatever port or path value has.
+func scopeRuleValue(kind, value string) (string, error) {
+	value = strings.TrimSpace(value)
+	switch kind {
+	case "root_domain":
+		d := domainRuleHost(value)
+		if d == "" || strings.Contains(d, "*") {
+			return "", fmt.Errorf("invalid root domain: %s (give a domain such as example.com, or a URL on it)", value)
+		}
+		root, _ := RootDomain(d)
+		return root, checkDomainRule(root)
+	case "subdomain":
+		d := domainRuleHost(value)
+		if d == "" {
+			return "", fmt.Errorf("invalid subdomain: %s (give a host name such as app.example.com, a wildcard such as *.example.com, or a URL)", value)
+		}
+		return d, checkDomainRule(d)
+	case "ip":
+		cidr := ipRuleNet(value)
+		if cidr == "" {
+			return "", fmt.Errorf("invalid IP address: %s (give one address such as 203.0.113.7, or a URL on it; a block goes in a cidr entry)", value)
+		}
+		return cidr, nil
+	default:
+		p, err := netip.ParsePrefix(value)
+		if err != nil {
+			return "", fmt.Errorf("invalid CIDR: %s", value)
+		}
+		return value, checkPrefixBreadth(p)
+	}
+}
+
+// domainRuleHost is the host name, or *. wildcard, value names; "" for none.
+func domainRuleHost(value string) string {
+	host, user := targetHost(value)
+	if user || !hostname.Plain(strings.TrimPrefix(host, "*.")) {
+		return ""
+	}
+	return DomainKey(host)
+}
+
+// ipRuleNet is the one-address network of the IP address value names; "" for
+// none.
+func ipRuleNet(value string) string {
+	host, user := targetHost(value)
+	a, err := netip.ParseAddr(host)
+	if user || err != nil || a.Zone() != "" {
+		return ""
+	}
+	a = a.Unmap()
+	return netip.PrefixFrom(a, a.BitLen()).String()
+}
+
+// AddTaskScope records one scope entry, as AddTaskScopes does, and reports
+// whether it is pending.
+func (s *Store) AddTaskScope(ctx context.Context, taskID int64, kind, value, reason, source string) (bool, error) {
+	res, err := s.AddTaskScopes(ctx, taskID, []tools.ScopeInput{{Kind: kind, Value: value}}, reason, source)
+	if err != nil {
+		return false, err
+	}
+	return res[0].Pending, res[0].Err
+}
+
+// AddTaskScopes records the scope entries of one call. An agent's entries that
+// would widen a task already restricted to a host scope when the call began are
 // pending: listed for the operator to approve, but not enforced, unless the
 // task is the engagement that opted in to agent scope auto-approve, which
-// enforces it at once and marks it auto_approved. Entries from other sources
-// take effect at once and approve a matching pending one.
-func (s *Store) AddTaskScope(ctx context.Context, taskID int64, kind, value, reason, source string) (bool, error) {
+// enforces them at once and marks them auto_approved. On a task without a host
+// scope all of them take effect with SetFirstScopeCallWhole on, and only the
+// first host entry with it off, and not a company entry that brings hosts with
+// it. Entries from other sources take effect at once and approve a matching
+// pending one.
+// An entry that cannot be stored has its reason in Err and does not affect the
+// others.
+func (s *Store) AddTaskScopes(ctx context.Context, taskID int64, entries []tools.ScopeInput, reason, source string) ([]tools.ScopeResult, error) {
 	if source == "" {
 		source = "agent"
 	}
-	ts := TaskScope{TaskID: taskID, Kind: kind, Source: source, Reason: reason}
 	if taskID <= 0 {
-		return false, fmt.Errorf("task_id is required")
+		return nil, fmt.Errorf("task_id is required")
 	}
-	value = strings.TrimSpace(value)
-	if value == "" {
-		return false, fmt.Errorf("value must not be empty")
-	}
-
-	switch kind {
-	case "company":
-		var companyID int64
-		if id, err := strconv.ParseInt(value, 10, 64); err == nil {
-			err = s.QueryRowContext(ctx, `SELECT id FROM companies WHERE id = $1`, id).Scan(&companyID)
-			if err == sql.ErrNoRows {
-				return false, fmt.Errorf("company not found: %s", value)
-			} else if err != nil {
-				return false, err
-			}
-		} else {
-			nkey := companyNKey(value)
-			err := s.QueryRowContext(ctx, `SELECT id FROM companies WHERE nkey = $1`, nkey).Scan(&companyID)
-			if err == sql.ErrNoRows {
-				return false, fmt.Errorf("company not found: %s", value)
-			} else if err != nil {
-				return false, err
+	out := make([]tools.ScopeResult, len(entries))
+	rows := make([]TaskScope, len(entries))
+	valid, hosts := false, false
+	var companies []int64
+	for i, e := range entries {
+		rows[i], out[i].Rule, out[i].Err = s.taskScopeRow(ctx, e.Kind, e.Value)
+		if out[i].Err == nil {
+			valid = true
+			hosts = hosts || isHostScope(e.Kind)
+			if rows[i].CompanyID != nil {
+				companies = append(companies, *rows[i].CompanyID)
 			}
 		}
-		ts.CompanyID = &companyID
-	case "root_domain":
-		d := DomainKey(stripHostPort(value))
-		root, _ := RootDomain(d)
-		if root == "" {
-			root = d
-		}
-		if root == "" || strings.Contains(d, "*") {
-			return false, fmt.Errorf("invalid root domain: %s", value)
-		}
-		if err := checkDomainRule(root); err != nil {
-			return false, err
-		}
-		ts.Domain = root
-	case "subdomain":
-		d := DomainKey(stripHostPort(value))
-		if base := strings.TrimPrefix(d, "*."); base == "" || strings.Contains(base, "*") {
-			return false, fmt.Errorf("invalid subdomain: %s", value)
-		}
-		if err := checkDomainRule(d); err != nil {
-			return false, err
-		}
-		ts.Domain = d
-	case "ip":
-		cidr := ipToHostCIDR(stripHostPort(value))
-		if cidr == "" {
-			return false, fmt.Errorf("invalid IP address: %s", value)
-		}
-		ts.Net = cidr
-		ts.Kind = "ip"
-	case "cidr":
-		p, err := netip.ParsePrefix(strings.TrimSpace(value))
-		if err != nil {
-			return false, fmt.Errorf("invalid CIDR: %s", value)
-		}
-		if err := checkPrefixBreadth(p); err != nil {
-			return false, err
-		}
-		ts.Net = strings.TrimSpace(value)
-	case "icp", "keyword":
-		ts.Value = value
-	default:
-		return false, fmt.Errorf("unknown scope kind: %s", kind)
 	}
-
-	var domainVal, netVal, companyVal, valueVal any
-	if ts.Domain != "" {
-		domainVal = ts.Domain
-	}
-	if ts.Net != "" {
-		netVal = ts.Net
-	}
-	if ts.CompanyID != nil && *ts.CompanyID > 0 {
-		companyVal = *ts.CompanyID
-	}
-	if ts.Value != "" {
-		valueVal = ts.Value
+	if !valid {
+		return out, nil
 	}
 
 	tx, err := s.BeginTx(ctx, nil)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	defer tx.Rollback() //nolint:errcheck
 	if err := tx.QueryRowContext(ctx, `SELECT id FROM tasks WHERE id = $1 FOR NO KEY UPDATE`, taskID).Scan(&taskID); err == sql.ErrNoRows {
-		return false, fmt.Errorf("task %d not found", taskID)
+		return nil, fmt.Errorf("task %d not found", taskID)
 	} else if err != nil {
-		return false, err
+		return nil, err
 	}
+	if len(companies) > 0 {
+		if _, err := tx.ExecContext(ctx, shareCompaniesSQL, companies); err != nil {
+			return nil, err
+		}
+	}
+	restricted := false
+	if source == "agent" && hosts {
+		if err := tx.QueryRowContext(ctx, `SELECT `+taskScopeRestrictedSQL, taskID).Scan(&restricted); err != nil {
+			return nil, err
+		}
+	}
+	auto := s.autoApprovesTask(taskID)
+	// An entry that already waits for approval is not part of the first scope:
+	// it is enforced only while no entry of this call restricts the task.
+	restrictedNow := restricted
+	for i, ts := range rows {
+		if out[i].Err != nil {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, `SAVEPOINT scope_entry`); err != nil {
+			return nil, err
+		}
+		host := isHostScope(ts.Kind)
+		widensNow := host && restrictedNow
+		widens := widensNow && (restricted || !s.firstScopeCallWhole)
+		if source == "agent" && ts.Kind == "company" && !widensNow {
+			waits, err := s.companyEntryWaits(ctx, tx, *ts.CompanyID)
+			if err != nil {
+				return nil, err
+			}
+			widens, widensNow = waits, waits
+		}
+		pending, err := insertTaskScope(ctx, tx, taskID, ts, reason, source, widens, widensNow, auto)
+		if err != nil {
+			if _, rerr := tx.ExecContext(ctx, `ROLLBACK TO SAVEPOINT scope_entry`); rerr != nil {
+				return nil, err
+			}
+			out[i].Err = err
+			continue
+		}
+		out[i].Pending = pending
+		out[i].HeldByPolicy = pending && !restricted && !s.firstScopeCallWhole
+		restrictedNow = restrictedNow || source == "agent" && host && !pending
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// isHostScope reports whether entries of kind restrict which hosts are in
+// scope, as taskScopeRestrictedSQL counts them.
+func isHostScope(kind string) bool { return kind != "icp" && kind != "keyword" }
+
+// taskScopeRow validates an entry and returns the row that stores it and the
+// rule it stands for.
+func (s *Store) taskScopeRow(ctx context.Context, kind, value string) (ts TaskScope, rule string, err error) {
+	ts.Kind = kind
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return ts, "", fmt.Errorf("value must not be empty")
+	}
+	switch kind {
+	case "company":
+		var companyID int64
+		if id, perr := strconv.ParseInt(value, 10, 64); perr == nil {
+			err = s.QueryRowContext(ctx, `SELECT id FROM companies WHERE id = $1`, id).Scan(&companyID)
+		} else {
+			err = s.QueryRowContext(ctx, `SELECT id FROM companies WHERE nkey = $1`, companyNKey(value)).Scan(&companyID)
+		}
+		if err == sql.ErrNoRows {
+			err = fmt.Errorf("company not found: %s", value)
+		}
+		ts.CompanyID = &companyID
+		return ts, value, err
+	case "root_domain", "subdomain":
+		ts.Domain, err = scopeRuleValue(kind, value)
+		return ts, ts.Domain, err
+	case "ip", "cidr":
+		ts.Net, err = scopeRuleValue(kind, value)
+		return ts, ts.Net, err
+	case "icp", "keyword":
+		ts.Value = value
+		return ts, value, nil
+	}
+	return ts, "", fmt.Errorf("unknown scope kind: %s", kind)
+}
+
+// insertTaskScope stores ts, whose company the caller locked with
+// shareCompaniesSQL, and reports whether it is pending. widens is
+// whether it needs approval as a new entry, widensNow as one that is already
+// pending, and auto whether the task approves agents' entries itself.
+func insertTaskScope(ctx context.Context, tx *sql.Tx, taskID int64, ts TaskScope, reason, source string, widens, widensNow, auto bool) (pending bool, err error) {
+	var companyVal any
 	if ts.CompanyID != nil {
-		if _, err := tx.ExecContext(ctx, shareCompanySQL, *ts.CompanyID); err != nil {
-			return false, err
-		}
+		companyVal = *ts.CompanyID
 	}
-	pending, autoApproved := false, false
-	if source == "agent" && ts.Kind != "icp" && ts.Kind != "keyword" {
-		if err := tx.QueryRowContext(ctx, `SELECT `+taskScopeRestrictedSQL, taskID).Scan(&pending); err != nil {
-			return false, err
-		}
-		if pending && s.autoApprovesTask(taskID) {
-			pending, autoApproved = false, true
-		}
-	}
-	if err := tx.QueryRowContext(ctx, `
+	err = tx.QueryRowContext(ctx, `
 		INSERT INTO task_scope (task_id, kind, company_id, domain, net, value, source, reason, pending, auto_approved)
 		VALUES ($1, $2, $3, $4, $5::cidr, $6, $7, NULLIF($8, ''), $9, $10)
 		ON CONFLICT (task_id, kind, COALESCE(domain,''), COALESCE(net::text,''), COALESCE(company_id,0), COALESCE(value,''))
-		DO UPDATE SET pending = task_scope.pending AND EXCLUDED.pending,
+		DO UPDATE SET pending = task_scope.pending AND $11,
 			auto_approved = EXCLUDED.source = 'agent'
-				AND (task_scope.auto_approved OR (task_scope.pending AND EXCLUDED.auto_approved)),
-			updated_at = CASE WHEN task_scope.pending AND NOT EXCLUDED.pending THEN now() ELSE task_scope.updated_at END
+				AND (task_scope.auto_approved OR (task_scope.pending AND $12)),
+			updated_at = CASE WHEN task_scope.pending AND NOT $11 THEN now() ELSE task_scope.updated_at END
 		RETURNING pending`,
-		taskID, ts.Kind, companyVal, domainVal, netVal, valueVal, ts.Source, ts.Reason, pending, autoApproved,
-	).Scan(&pending); err != nil {
-		return false, err
-	}
-	return pending, tx.Commit()
+		taskID, ts.Kind, companyVal, nilIfEmpty(ts.Domain), nilIfEmpty(ts.Net), nilIfEmpty(ts.Value), source, reason,
+		widens && !auto, widens && auto, widensNow && !auto, widensNow && auto,
+	).Scan(&pending)
+	return pending, err
 }
 
 func (s *Store) ListTaskScope(ctx context.Context, taskID int64) ([]int64, error) {
@@ -314,7 +421,43 @@ const scopeCompanyIDsSQL = `
 // ListScopeRules returns the task's own scope entries followed by the scope of
 // every company the task covers, the same sources IsInScope consults. A stored
 // rule too broad to enforce comes back with kind "refused" and the reason.
+// Under a scope ceiling (SetScopeCeiling) the domain, IP and CIDR rules are
+// those that lie inside both scopes.
 func (s *Store) ListScopeRules(ctx context.Context, taskID int64) ([]tools.ScopeRule, error) {
+	rules, err := s.listTaskScopeRules(ctx, taskID)
+	if err != nil || !s.underCeiling(taskID) {
+		return rules, err
+	}
+	sc, err := s.LoadScope(ctx, taskID)
+	if err != nil || sc.ceiling.Open() {
+		return rules, err
+	}
+	top, err := s.listTaskScopeRules(ctx, s.scopeCeilingTask)
+	if err != nil {
+		return nil, err
+	}
+	out := []tools.ScopeRule{}
+	limited := map[string]bool{}
+	for i, r := range append(rules, top...) {
+		switch r.Kind {
+		case "root_domain", "subdomain", "domain", "ip", "cidr":
+			if !limited[r.Value] && sc.Check(r.Value).InScope {
+				limited[r.Value] = true
+				out = append(out, r)
+			}
+		default:
+			if i < len(rules) {
+				out = append(out, r)
+			}
+		}
+	}
+	if len(limited) == 0 {
+		out = append(out, tools.ScopeRule{Kind: "refused", Value: fmt.Sprintf("engagement %d", taskID), Reason: ceilingRefusal(s.scopeCeilingTask, "no rule lies in both scopes").Reason})
+	}
+	return out, nil
+}
+
+func (s *Store) listTaskScopeRules(ctx context.Context, taskID int64) ([]tools.ScopeRule, error) {
 	rows, err := s.QueryContext(ctx, `
 		SELECT kind, value, reason FROM (
 			SELECT 0 AS src, ts.id, ts.kind,
@@ -372,19 +515,22 @@ const taskCompaniesSQL = `
 
 // ListScopeEntries returns the task's scope entries and the scope lines of
 // the companies it names, pending ones included. Entries too broad to enforce
-// carry the reason in Ignored.
+// carry the reason in Ignored. A line whose company only an entry waiting for
+// approval names is pending with WithCompany set, unless it waits itself.
 func (s *Store) ListScopeEntries(ctx context.Context, taskID int64) ([]tools.ScopeEntry, error) {
 	rows, err := s.QueryContext(ctx, `
 		SELECT ts.id, 'task' AS tbl, ts.kind,
 			COALESCE(ts.domain, ts.net::text, ts.value, c.name, ''),
-			COALESCE(c.name, ''), ts.source, COALESCE(ts.reason, ''), ts.pending, ts.auto_approved, ts.created_at
+			COALESCE(c.name, ''), ts.source, COALESCE(ts.reason, ''), ts.pending, false, ts.auto_approved, ts.created_at
 		FROM task_scope ts LEFT JOIN companies c ON c.id = ts.company_id
 		WHERE ts.task_id = $1
 		UNION ALL
 		SELECT cs.id, 'company', cs.kind,
 			COALESCE(cs.domain, cs.net::text, cs.value, cs.raw),
-			c.name, 'agent', COALESCE(cs.reason, ''), cs.pending, cs.auto_approved, cs.created_at
+			c.name, 'agent', COALESCE(cs.reason, ''), cs.pending OR NOT covered.yes, NOT cs.pending AND NOT covered.yes,
+			cs.auto_approved, cs.created_at
 		FROM company_scope cs JOIN companies c ON c.id = cs.company_id
+		CROSS JOIN LATERAL (SELECT cs.company_id IN (`+scopeCompanyIDsSQL+`) AS yes) covered
 		WHERE cs.company_id IN (`+taskCompaniesSQL+`)
 		ORDER BY tbl DESC, id`, taskID)
 	if err != nil {
@@ -394,7 +540,7 @@ func (s *Store) ListScopeEntries(ctx context.Context, taskID int64) ([]tools.Sco
 	out := []tools.ScopeEntry{}
 	for rows.Next() {
 		var e tools.ScopeEntry
-		if err := rows.Scan(&e.ID, &e.Table, &e.Kind, &e.Value, &e.Company, &e.Source, &e.Reason, &e.Pending, &e.AutoApproved, &e.CreatedAt); err != nil {
+		if err := rows.Scan(&e.ID, &e.Table, &e.Kind, &e.Value, &e.Company, &e.Source, &e.Reason, &e.Pending, &e.WithCompany, &e.AutoApproved, &e.CreatedAt); err != nil {
 			return nil, err
 		}
 		if err := scopeRuleBreadth(e.Kind, e.Value); err != nil {
@@ -440,19 +586,89 @@ func (s *Store) ApproveScopeEntry(ctx context.Context, taskID int64, table strin
 	}
 }
 
+// kindScopeDeclined is the activity kind of a declined scope entry. Its
+// metadata, which log_activity cannot set, tells it from an agent's own entry.
+const kindScopeDeclined = "scope_declined"
+
+// maxScopeDeclines is how many declined entries are kept per engagement.
+const maxScopeDeclines = 200
+
+// declinedScope is an entry as it was when the operator declined it.
+type declinedScope struct {
+	Table   string `json:"table"`
+	Kind    string `json:"kind"`
+	Value   string `json:"value"`
+	Company string `json:"company,omitempty"`
+}
+
 // DeleteScopeEntry removes an entry of the task's scope or of a company the
-// task names; for a pending entry this is how the operator declines it.
+// task names. For a pending entry this is how the operator declines it, which
+// is logged for every engagement whose agents could see it wait: the task, or
+// for a company line each one whose scope names the company.
 func (s *Store) DeleteScopeEntry(ctx context.Context, taskID int64, table string, id int64) error {
-	var q string
+	var seenBy, del string
+	seenArg := taskID
 	switch table {
 	case "task":
-		q = `DELETE FROM task_scope WHERE task_id = $1 AND id = $2`
+		seenBy = `t.id = $1`
+		del = `DELETE FROM task_scope WHERE task_id = $1 AND id = $2
+			RETURNING pending, kind, COALESCE(domain, net::text, value, (SELECT name FROM companies WHERE id = company_id), ''), ''`
 	case "company":
-		q = `DELETE FROM company_scope WHERE id = $2 AND company_id IN (` + taskCompaniesSQL + `)`
+		seenArg = id
+		seenBy = `EXISTS (SELECT 1 FROM company_scope cs WHERE cs.id = $1 AND (cs.company_id = t.company_id
+			OR EXISTS (SELECT 1 FROM task_scope ts WHERE ts.task_id = t.id AND ts.kind = 'company' AND ts.company_id = cs.company_id)))`
+		del = `DELETE FROM company_scope WHERE id = $2 AND company_id IN (` + taskCompaniesSQL + `)
+			RETURNING pending, kind, COALESCE(domain, net::text, value, raw), (SELECT name FROM companies WHERE id = company_id)`
 	default:
 		return fmt.Errorf("unknown scope table: %s", table)
 	}
-	return scopeRowAffected(s.ExecContext(ctx, q, taskID, id))
+	tx, err := s.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck
+	// The lock DeleteEngagement takes first, so that it cannot hold the entry
+	// while it waits for this transaction. In id order for two declines whose
+	// companies share engagements.
+	seen, err := queryIDs(ctx, tx, `SELECT e.id FROM explorations e JOIN tasks t ON t.exploration_id = e.id
+		WHERE `+seenBy+` ORDER BY e.id FOR NO KEY UPDATE OF e`, seenArg)
+	if err != nil {
+		return err
+	}
+	var pending bool
+	d := declinedScope{Table: table}
+	err = tx.QueryRowContext(ctx, del, taskID, id).Scan(&pending, &d.Kind, &d.Value, &d.Company)
+	if err == sql.ErrNoRows {
+		return tools.ErrScopeEntryNotFound
+	} else if err != nil {
+		return err
+	}
+	if pending {
+		if err := logScopeDeclined(ctx, tx, slices.Collect(maps.Keys(seen)), d); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func logScopeDeclined(ctx context.Context, tx *sql.Tx, explorations []int64, d declinedScope) error {
+	meta, err := json.Marshal(map[string]any{kindScopeDeclined: d})
+	if err != nil {
+		return err
+	}
+	summary := fmt.Sprintf("Operator declined scope entry: %s %s", d.Kind, d.Value)
+	if d.Company != "" {
+		summary += " of " + d.Company
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO activity (exploration_id, worker, kind, summary, metadata)
+		SELECT unnest($1::bigint[]), 'operator', $2, $3, $4::jsonb`, explorations, kindScopeDeclined, summary, string(meta)); err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `DELETE FROM activity WHERE id IN (
+		SELECT id FROM (SELECT id, row_number() OVER (PARTITION BY exploration_id ORDER BY id DESC) AS n
+			FROM activity WHERE exploration_id = ANY($1) AND kind = $2 AND metadata ? $2) d
+		WHERE n > $3)`, explorations, kindScopeDeclined, maxScopeDeclines)
+	return err
 }
 
 func scopeRowAffected(res sql.Result, err error) error {
@@ -477,26 +693,6 @@ func (s *Store) DeleteTaskScope(id, taskID int64) error {
 	return nil
 }
 
-func stripHostPort(v string) string {
-	v = strings.TrimSpace(v)
-	if host, _, err := net.SplitHostPort(v); err == nil {
-		return host
-	}
-	return v
-}
-
-func ipToHostCIDR(ip string) string {
-	ip = strings.TrimSpace(ip)
-	p := net.ParseIP(ip)
-	if p == nil {
-		return ""
-	}
-	if p.To4() != nil {
-		return ip + "/32"
-	}
-	return ip + "/128"
-}
-
 func nilIfEmpty(s string) any {
 	if s == "" {
 		return nil
@@ -513,22 +709,62 @@ func (s *Store) IsInScope(ctx context.Context, taskID int64, target string) (boo
 }
 
 // CheckScope answers IsInScope for each target, loading the task's rules
-// once for all of them.
+// once for all of them. Under a scope ceiling (SetScopeCeiling) a target must
+// be in that scope too.
 func (s *Store) CheckScope(ctx context.Context, taskID int64, targets []string) ([]tools.ScopeCheck, error) {
+	out, err := s.checkTaskScope(ctx, taskID, targets)
+	if err != nil || !s.underCeiling(taskID) {
+		return out, err
+	}
+	top, err := s.checkTaskScope(ctx, s.scopeCeilingTask, targets)
+	if err != nil {
+		return nil, err
+	}
+	for i := range out {
+		out[i] = limitCheck(out[i], top[i], s.scopeCeilingTask)
+	}
+	return out, nil
+}
+
+// unreadTarget is the reason for a target that names no single host.
+const unreadTarget = "could not parse target"
+
+func (s *Store) underCeiling(taskID int64) bool {
+	return s.scopeCeilingTask > 0 && s.scopeCeilingTask != taskID
+}
+
+// limitCheck is the answer for a target that got c from its own engagement's
+// scope and top from the scope of engagement ceiling, which limits it.
+func limitCheck(c, top tools.ScopeCheck, ceiling int64) tools.ScopeCheck {
+	switch {
+	case !top.InScope && top.Reason != unreadTarget:
+		return ceilingRefusal(ceiling, top.Reason)
+	case !c.InScope || c.Rule != "" && top.InScope:
+		return c
+	}
+	return top
+}
+
+func ceilingRefusal(ceiling int64, reason string) tools.ScopeCheck {
+	return tools.ScopeCheck{Reason: fmt.Sprintf("outside the scope of engagement %d, which serve started with and which limits every engagement (%s); "+
+		"to allow it, the operator adds it to engagement %d on the web UI Scope page (serve --web), or points .artex.json at the engagement it belongs to and restarts serve", ceiling, reason, ceiling)}
+}
+
+func (s *Store) checkTaskScope(ctx context.Context, taskID int64, targets []string) ([]tools.ScopeCheck, error) {
 	hosts := make([]string, len(targets))
-	parsed := false
+	named := false
 	for i, t := range targets {
 		hosts[i] = extractScopeTarget(t)
-		parsed = parsed || hosts[i] != ""
+		named = named || strings.TrimSpace(t) != ""
 	}
 	var rules []scopeCheckRule
 	exists := true
-	if taskID > 0 && parsed {
+	if taskID > 0 && named {
 		if err := s.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM tasks WHERE id = $1)`, taskID).Scan(&exists); err != nil {
 			return nil, err
 		}
 	}
-	if taskID > 0 && parsed && exists {
+	if taskID > 0 && named && exists {
 		taskRules, err := s.loadTaskScopeRules(ctx, taskID)
 		if err != nil {
 			return nil, err
@@ -546,9 +782,10 @@ func (s *Store) CheckScope(ctx context.Context, taskID int64, targets []string) 
 	var unscoped []string
 	unscopedLoaded := false
 	out := make([]tools.ScopeCheck, len(targets))
-	for i, host := range hosts {
-		if host == "" {
-			out[i] = tools.ScopeCheck{Reason: "could not parse target"}
+	for i, target := range targets {
+		host := hosts[i]
+		if strings.TrimSpace(target) == "" {
+			out[i] = tools.ScopeCheck{Reason: unreadTarget}
 			continue
 		}
 		if !exists {
@@ -566,7 +803,7 @@ func (s *Store) CheckScope(ctx context.Context, taskID int64, targets []string) 
 			}
 			unscopedLoaded = true
 		}
-		out[i] = unmatchedScope(rules, unscoped)
+		out[i] = unmatchedScope(host, rules, unscoped)
 	}
 	return out, nil
 }
@@ -580,12 +817,30 @@ type Scope struct {
 	// missing is the task id when the task does not exist, as after
 	// delete_engagement; such a scope allows nothing.
 	missing int64
+	// ceiling is the scope of engagement ceilingTask, which limits this one
+	// (SetScopeCeiling), this scope itself when it is that engagement's, and
+	// nil without a ceiling.
+	ceiling     *Scope
+	ceilingTask int64
 }
 
 // LoadScope reads the task's scope: its own entries and those of the
 // companies it covers, pending entries left out. Without a task the scope is
 // empty, which allows everything; a task that does not exist allows nothing.
+// A scope ceiling (SetScopeCeiling) limits all of them.
 func (s *Store) LoadScope(ctx context.Context, taskID int64) (*Scope, error) {
+	sc, err := s.loadTaskScope(ctx, taskID)
+	if err != nil || s.scopeCeilingTask <= 0 {
+		return sc, err
+	}
+	sc.ceiling, sc.ceilingTask = sc, s.scopeCeilingTask
+	if s.underCeiling(taskID) {
+		sc.ceiling, err = s.loadTaskScope(ctx, s.scopeCeilingTask)
+	}
+	return sc, err
+}
+
+func (s *Store) loadTaskScope(ctx context.Context, taskID int64) (*Scope, error) {
 	sc := &Scope{}
 	if taskID <= 0 {
 		return sc, nil
@@ -616,8 +871,16 @@ func (s *Store) LoadScope(ctx context.Context, taskID int64) (*Scope, error) {
 
 // Check answers IsInScope for host, a host name or IP address without a port.
 func (sc *Scope) Check(host string) tools.ScopeCheck {
+	c := sc.check(host)
+	if sc.ceiling == nil || sc.ceiling == sc {
+		return c
+	}
+	return limitCheck(c, sc.ceiling.check(host), sc.ceilingTask)
+}
+
+func (sc *Scope) check(host string) tools.ScopeCheck {
 	if host == "" {
-		return tools.ScopeCheck{Reason: "could not parse target"}
+		return tools.ScopeCheck{Reason: unreadTarget}
 	}
 	if sc.missing > 0 {
 		return tools.ScopeCheck{Reason: fmt.Sprintf("engagement %d does not exist", sc.missing)}
@@ -625,13 +888,19 @@ func (sc *Scope) Check(host string) tools.ScopeCheck {
 	if c, ok := matchScopeRules(host, sc.rules, sc.spans); ok {
 		return c
 	}
-	return unmatchedScope(sc.rules, sc.unscoped)
+	return unmatchedScope(host, sc.rules, sc.unscoped)
 }
 
+// Ceiling is the scope that limits every engagement, nil without one.
+func (sc *Scope) Ceiling() *Scope { return sc.ceiling }
+
 // Near is the first rule that shares host's registered domain, "" when none
-// does.
+// does. For a host outside the ceiling it is a rule of the ceiling.
 func (sc *Scope) Near(host string) string {
-	d := audit.RegisteredDomain(asciiHost(host))
+	if sc.ceiling != nil && sc.ceiling != sc && !sc.ceiling.check(host).InScope {
+		return sc.ceiling.Near(host)
+	}
+	d := audit.RegisteredDomain(hostname.ASCII(host))
 	if d == "" {
 		return ""
 	}
@@ -643,29 +912,19 @@ func (sc *Scope) Near(host string) string {
 	return ""
 }
 
-// Open reports whether the scope has no host rules at all, which Check
-// treats as every host in scope.
+// Open reports whether the scope has no host rules of its own, which Check
+// treats as every host the ceiling allows in scope.
 func (sc *Scope) Open() bool {
 	return sc.missing == 0 && len(sc.rules) == 0 && len(sc.unscoped) == 0
 }
 
-// asciiHost is host as scope rules are matched: lowercase, with no trailing
-// dot, and a Unicode name in its ASCII (punycode) form, which is what clients
-// send, while rules are stored as written.
-func asciiHost(host string) string {
-	host = strings.TrimSuffix(strings.ToLower(host), ".")
-	wild := strings.HasPrefix(host, "*.")
-	if a, err := idna.Lookup.ToASCII(strings.TrimPrefix(host, "*.")); err == nil {
-		host = a
-		if wild {
-			host = "*." + host
-		}
-	}
-	return host
-}
-
 func matchScopeRules(host string, rules []scopeCheckRule, spans []addrSpan) (tools.ScopeCheck, bool) {
-	host = asciiHost(host)
+	host = hostname.ASCII(host)
+	// A zone can hold any text, a domain or a second address among it, and
+	// programs read it differently, so no rule covers a target with one.
+	if strings.Contains(host, "%") {
+		return tools.ScopeCheck{}, false
+	}
 	if lo, hi, ok := addrRange(host); ok {
 		if !rangeCovered(lo, hi, spans) {
 			return tools.ScopeCheck{}, false
@@ -673,6 +932,10 @@ func matchScopeRules(host string, rules []scopeCheckRule, spans []addrSpan) (too
 		return tools.ScopeCheck{InScope: true, Reason: "every address lies inside the CIDR rules"}, true
 	}
 	ip := net.ParseIP(host)
+	// Domain rules compare the end of host, so it must be one name.
+	if ip == nil && !hostname.Plain(strings.TrimPrefix(host, "*.")) {
+		return tools.ScopeCheck{}, false
+	}
 	for _, r := range rules {
 		if ip != nil && r.net != nil {
 			if r.net.Contains(ip) {
@@ -773,14 +1036,29 @@ func netipPrefix(n *net.IPNet) (netip.Prefix, bool) {
 	return netip.PrefixFrom(a, bits), true
 }
 
-// unmatchedScope is the answer for a target no rule matches, given the
-// task's companies without an enforceable rule.
-func unmatchedScope(rules []scopeCheckRule, unscoped []string) tools.ScopeCheck {
+// readableHost reports whether host, in the form matchScopeRules compares, is
+// something a scope rule could match.
+func readableHost(host string) bool {
+	host = hostname.ASCII(host)
+	if _, err := netip.ParseAddr(host); err == nil {
+		return true
+	}
+	_, _, block := addrRange(host)
+	return block || hostname.Plain(strings.TrimPrefix(host, "*."))
+}
+
+// unmatchedScope is the answer for a host no rule matches, "" for a target
+// that could not be read, given the task's companies without an enforceable
+// rule.
+func unmatchedScope(host string, rules []scopeCheckRule, unscoped []string) tools.ScopeCheck {
+	if len(rules) == 0 && len(unscoped) == 0 {
+		return tools.ScopeCheck{InScope: true, Reason: "no scope rules defined (permissive default)"}
+	}
+	if !readableHost(host) {
+		return tools.ScopeCheck{Reason: unreadTarget}
+	}
 	if len(unscoped) > 0 {
 		return tools.ScopeCheck{Reason: fmt.Sprintf("target does not match any scope rule; company %s has no domain/IP/CIDR scope, add it with add_company_scope", strings.Join(unscoped, ", "))}
-	}
-	if len(rules) == 0 {
-		return tools.ScopeCheck{InScope: true, Reason: "no scope rules defined (permissive default)"}
 	}
 	var skipped []string
 	for _, r := range rules {
@@ -883,7 +1161,7 @@ func parseScopeCheckRule(kind, domain, netStr string) *scopeCheckRule {
 			if err := checkDomainBreadth(domain); err != nil {
 				return skipBroadRule(domain, err)
 			}
-			d := asciiHost(domain)
+			d := hostname.ASCII(domain)
 			return &scopeCheckRule{domain: d, registered: audit.RegisteredDomain(d), raw: domain}
 		}
 	case "ip", "cidr":
@@ -924,19 +1202,56 @@ func matchesDomain(target, rule string) bool {
 	return strings.HasSuffix(target, "."+rule)
 }
 
+// extractScopeTarget is the host target names, as written, or a block of
+// addresses as addrRange reads it; "" when target could be read as another host.
 func extractScopeTarget(target string) string {
 	target = strings.TrimSpace(target)
-	if target == "" {
-		return ""
+	if _, _, ok := addrRange(target); ok {
+		return target
 	}
-	if strings.Contains(target, "://") {
-		if u, err := url.Parse(target); err == nil && u.Hostname() != "" {
-			return strings.ToLower(u.Hostname())
-		}
-	}
-	host, _, err := net.SplitHostPort(target)
-	if err == nil {
-		return strings.ToLower(host)
-	}
-	return strings.ToLower(target)
+	host, _ := targetHost(target)
+	return host
 }
+
+// targetHost is the host s names, alone, as host:port or in a URL with or
+// without its scheme, and whether the URL has user info. The host is "" when
+// s could be read as another one, and may hold any character a URL allows and,
+// after an address, any zone.
+func targetHost(s string) (host string, user bool) {
+	s = strings.TrimSpace(s)
+	if _, err := netip.ParseAddr(s); err == nil {
+		return s, false
+	}
+	var authority string
+	if scheme, rest, ok := strings.Cut(s, "://"); ok {
+		if !urlScheme.MatchString(scheme) {
+			return "", false
+		}
+		authority = rest
+		if i := strings.IndexAny(rest, "/?#"); i >= 0 {
+			authority = rest[:i]
+		}
+	} else {
+		name, path, _ := strings.Cut(strings.TrimPrefix(s, "//"), "/")
+		// nmap scans the whole block around name/24, which a zone can follow.
+		bits, _, _ := strings.Cut(path, "%")
+		if _, _, err := net.SplitHostPort(name); err != nil && bits != "" && strings.Trim(bits, "0123456789.:+") == "" {
+			return "", false
+		}
+		// Without a scheme, user@host and lists such as a/x,b are not URLs.
+		if strings.ContainsAny(name, "@?#") || strings.HasSuffix(name, ":") || strings.ContainsAny(path, `@,;\ `) {
+			return "", false
+		}
+		authority = name
+	}
+	if strings.ContainsFunc(s, unicode.IsControl) || strings.Count(authority, "@") > 1 {
+		return "", false
+	}
+	u, err := url.Parse("//" + authority)
+	if err != nil || strings.Contains(u.Hostname(), ":") && !strings.Contains(authority, "[") {
+		return "", false
+	}
+	return u.Hostname(), u.User != nil
+}
+
+var urlScheme = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+-]*$`)

@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 )
 
 // Result is the return value of an MCP tool invocation.
@@ -53,12 +54,29 @@ type Tool struct {
 
 // Registry is an ordered collection of registered MCP tools.
 type Registry struct {
-	tools []Tool
+	tools         []Tool
+	served        int64
+	explorationID int64
 }
 
 // NewRegistry creates an empty tool registry.
 func NewRegistry() *Registry {
 	return &Registry{}
+}
+
+// SetServed tells the tools registered after it which engagement serve started
+// with, when they work on another one, whose exploration is explorationID. The
+// web UI's Scope page stays on the served one.
+func (r *Registry) SetServed(served, explorationID int64) {
+	r.served, r.explorationID = served, explorationID
+}
+
+// RestartServeOn is what to ask the operator for so that the web UI, executor
+// egress and the check on chat commands move to engagement taskID. It names
+// both ids because serve also starts with task_id alone changed, and then
+// mixes that engagement's scope with the other one's graph.
+func RestartServeOn(taskID, explorationID int64) string {
+	return fmt.Sprintf("set task_id to %d and exploration_id to %d in .artex.json and restart serve", taskID, explorationID)
 }
 
 // Register adds a tool to the registry.

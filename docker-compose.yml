@@ -102,13 +102,14 @@ services:
       # In scope mode, keep in-scope names on their first resolved addresses
       # (on, default); off follows every new address, for churning CDNs.
       ARTEX_EXEC_EGRESS_PIN: ${ARTEX_EXEC_EGRESS_PIN:-}
-      # Where web UI Claude sign-ins run: the claude-login service, started
-      # with COMPOSE_PROFILES=login.
-      ARTEX_CLAUDE_LOGIN_URL: ${ARTEX_CLAUDE_LOGIN_URL:-http://claude-login:9411}
     # For the iptables chain ARTEX_EXEC_EGRESS installs in the container's
     # own network namespace.
     cap_add:
       - NET_ADMIN
+    # Processes and threads in the whole container, a backstop: each chat
+    # conversation's commands, and all captures together, may have 1,024. Not
+    # lower, since serve itself stops when it cannot start a thread.
+    pids_limit: 8192
     ports:
       - "127.0.0.1:${ARTEX_WEB_PORT:-9400}:9400"
       - "127.0.0.1:${ARTEX_PROXY_PORT:-8788}:8788"
@@ -122,20 +123,20 @@ services:
     restart: unless-stopped
 
   # Runs the Claude sign-ins of the web UI (Settings, Claude accounts) for the
-  # artex service, which reaches it on port 9411 of the compose network with
-  # the token in /app/data/claude-login-token. Turn it on with
-  # COMPOSE_PROFILES=login in .env. claude's login callback listens on
-  # 127.0.0.1 on a port the kernel picks, so this container narrows the
-  # kernel's port range to the published ports and relays the one claude
-  # picks from its own address to it, copying bytes without reading them.
-  # Its own outgoing connections share those ten ports, so it runs nothing
-  # else and one sign-in at a time.
+  # artex service, which reaches it through a socket in the data volume and
+  # never by name, since Docker passes the name of a service that is not
+  # running to the host's DNS servers. Turn it on with COMPOSE_PROFILES=login
+  # in .env. claude's login callback listens on 127.0.0.1 on a port the kernel
+  # picks, so this container narrows the kernel's port range to the published
+  # ports and relays the one claude picks from its own address to it, copying
+  # bytes without reading them. Its own outgoing connections share those ten
+  # ports, so it runs nothing else and one sign-in at a time.
   claude-login:
     image: artex-cc:local
     # Built by the artex service; never pulled.
     pull_policy: never
     profiles: ["login"]
-    entrypoint: ["/sbin/tini", "-s", "--", "artex-cc", "claude-login-server", "--data", "/app/data", "--listen", ":9411"]
+    entrypoint: ["/sbin/tini", "-s", "--", "artex-cc", "claude-login-server", "--data", "/app/data"]
     environment:
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1"
     sysctls:

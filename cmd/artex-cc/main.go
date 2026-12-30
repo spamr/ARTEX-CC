@@ -34,6 +34,7 @@ import (
 	"github.com/SREsAreHumanToo/ARTEX-CC/enrich"
 	"github.com/SREsAreHumanToo/ARTEX-CC/evidence"
 	"github.com/SREsAreHumanToo/ARTEX-CC/identity"
+	"github.com/SREsAreHumanToo/ARTEX-CC/internal/httpserver"
 	"github.com/SREsAreHumanToo/ARTEX-CC/mcpserver"
 	"github.com/SREsAreHumanToo/ARTEX-CC/plugin"
 	"github.com/SREsAreHumanToo/ARTEX-CC/store"
@@ -202,6 +203,16 @@ func agentScopeAutoApprove(engagement bool, env string) (bool, error) {
 		return false, fmt.Errorf("ARTEX_AGENT_SCOPE_AUTO_APPROVE=%q is not a boolean (use 1/true or 0/false)", env)
 	}
 	return b, nil
+}
+
+// applyEgressPolicyToScope lets an agent's first scope call take effect as a
+// whole unless ARTEX_EGRESS_POLICY blocks targets that are not in scope. It
+// applies without --proxy too: another serve on the same database may be the
+// one whose proxy blocks.
+func applyEgressPolicyToScope(s *store.Store, env string) error {
+	policy, err := traffic.ParseEgressPolicy(env)
+	s.SetFirstScopeCallWhole(err == nil && policy != traffic.EgressBlock)
+	return err
 }
 
 type autoApproveStore interface {
@@ -652,6 +663,13 @@ func cmdServe(args []string) {
 		os.Exit(1)
 	}
 
+	s.SetScopeCeiling(engCfg.TaskID)
+
+	if err := applyEgressPolicyToScope(s, os.Getenv("ARTEX_EGRESS_POLICY")); err != nil {
+		slog.Error("invalid egress settings", "err", err)
+		os.Exit(1)
+	}
+
 	credentialKeys, err := store.LoadCredentialKeys(os.Getenv)
 	if err != nil {
 		slog.Error("invalid credential key", "err", err)
@@ -823,6 +841,7 @@ func cmdServe(args []string) {
 		}
 		refusals.OwnPorts = append(refusals.OwnPorts, listenPorts(t.Addr())...)
 		t.SetRefusals(refusals)
+		enrich.DialControl = t.ProbeControl
 		policy, allow, err := configureEgress(t, os.Getenv)
 		if err != nil {
 			slog.Error("invalid egress settings", "err", err)
@@ -838,13 +857,11 @@ func cmdServe(args []string) {
 		}
 		slog.Info("recording proxy checks destinations against the scope", "policy", policy, "allowed_hosts", allow)
 		if *socksAddr != "" {
-			var addr string
-			refusals, addr, err = startSOCKS5(t, *socksAddr, refusals)
+			_, addr, err := startSOCKS5(t, *socksAddr, refusals)
 			if err != nil {
 				slog.Error("failed to start the SOCKS5 listener", "err", err)
 				os.Exit(1)
 			}
-			enrich.DialControl = refusals.Control
 			slog.Info("SOCKS5 listener started", "addr", addr)
 		}
 		execCfg.Proxies = []string{t.Addr()}
@@ -863,6 +880,7 @@ func cmdServe(args []string) {
 		go runProxy(t.Start, &proxyFailed, cancel)
 		slog.Info("recording proxy started", "addr", t.Addr(), "ca_cert", t.CACertPath())
 	}
+	execCfg.ServeTaskID = engCfg.TaskID
 	execCfg.Gate = api.CaptureGate(execCfg)
 	tools.RegisterEvidenceTools(reg, evStore, s, engCfg.TaskID, engCfg.ExplorationID, execCfg, riskScorer)
 	if t != nil {
@@ -1005,6 +1023,10 @@ func cmdServe(args []string) {
 		apiOpts = append(apiOpts, api.WithRunner(runner), api.WithCaptureExec(execCfg), api.WithClaudeAccounts(accounts), loginOpt)
 		apiOpts = append(apiOpts, api.WithAudit(auditLog))
 		apiOpts = append(apiOpts, api.WithWrapupChanged(func() { srv.InvalidateWrapup() }))
+		apiOpts = append(apiOpts, api.WithActiveEngagement(func() int64 {
+			taskID, _ := srv.ActiveEngagement()
+			return taskID
+		}))
 		if pscope != nil {
 			apiOpts = append(apiOpts, api.WithScopeChanged(pscope.changed))
 		}
@@ -1096,6 +1118,9 @@ func cmdServe(args []string) {
 	if restAPI != nil {
 		webExploration := func() int64 { return engCfg.ExplorationID }
 		go store.ListenChanges(ctx, dsn, changeOrigin, webExploration, func(c store.Change) {
+			if pscope != nil && scopeChange(c.Tool) {
+				pscope.changed()
+			}
 			handleRemoteChange(restAPI, c)
 		})
 		go runner.RunWrapup(ctx)
@@ -1115,10 +1140,7 @@ func cmdServe(args []string) {
 	} else if *webUI {
 		mcpHandler := webMCPHandler(srv, mcpToken, webIdentity)
 		handler := loopbackHostOnly(hosts)(webHandler(mcpHandler, restAPI.Handler(), restAPI.RunnerHookHandler()))
-		// Executors reach loopback, so a client that never finishes its
-		// headers must not hold a connection open; there is no write
-		// timeout, since responses stream.
-		httpServer := &http.Server{Addr: *listen, Handler: handler, ReadHeaderTimeout: 10 * time.Second}
+		httpServer := httpserver.New(*listen, handler)
 		proxyShown := ""
 		if t != nil {
 			proxyShown = publicProxy(t.Addr())
@@ -1679,9 +1701,9 @@ func dbHosts(endpoints []string) []string {
 }
 
 // internalRefusals is what the recording proxy and the enrichment probes
-// refuse: the database dsn names, this server's listen ports on its own
-// addresses, and link-local and cloud metadata addresses outside the
-// scope's IP and CIDR rules.
+// refuse: the database dsn names, this server's listen ports on loopback
+// and its own addresses, and link-local and cloud metadata addresses
+// outside the scope's IP and CIDR rules.
 func internalRefusals(dsn string, listen []string, scope func(context.Context) ([]tools.ScopeRule, error)) *traffic.Refusals {
 	r := &traffic.Refusals{InScope: func(ctx context.Context, a netip.Addr) bool {
 		rules, err := scope(ctx)
@@ -1799,8 +1821,9 @@ func confineExec(cfg tools.ExecConfig) tools.ExecConfig {
 
 // execEgressOn reports whether ARTEX_EXEC_EGRESS confines executors, or is
 // invalid, in which case setupExecEgress stops serve. Confined executors
-// run with no_new_privs: nmap's file capability would otherwise give them
-// CAP_NET_RAW and with it packet sockets, which netfilter never sees.
+// run under tools.ConfineExecutor: nmap's file capability would otherwise
+// give them CAP_NET_RAW and with it packet sockets, which netfilter never
+// sees, and the owner match misses sockets the kernel opens for others.
 func execEgressOn() bool {
 	mode, err := api.ResolveEgress(os.Getenv)
 	return err != nil || mode != api.EgressOff
@@ -1832,7 +1855,10 @@ const (
 	execEgressContested  = 5
 )
 
-var canLimitExecCaps = tools.CanLimitExecCaps
+var (
+	canLimitExecCaps = tools.CanLimitExecCaps
+	tryConfinedExec  = tools.TryConfinedExec
+)
 
 // execProxies is where executors reach the recording proxy and the SOCKS5
 // listener, socksListen empty when there is none, beyond loopback.
@@ -1861,7 +1887,8 @@ func execProxies(ctx context.Context, lookup func(context.Context, string) ([]ne
 // setuid or file-capability program hand one of them CAP_NET_ADMIN and
 // undo the restriction, so that fails too; with the mode off it is only
 // warned about, since executors ran with the full bounding set before it
-// was limited. Once installed, the firewall is checked every
+// was limited. It also fails when a command cannot start as confined ones
+// do, see tools.ConfineExecutor. Once installed, the firewall is checked every
 // execEgressCheck and put back where something else in the network
 // namespace changed it; when it cannot be put back or checked, failClosed
 // is called, which must stop the executors at once and then serve, as it
@@ -1905,6 +1932,9 @@ func setupExecEgress(ctx context.Context, ec tools.ExecConfig, chatShell bool, p
 	}
 	if !capsLimited {
 		return nil, fmt.Errorf("ARTEX_EXEC_EGRESS=%s cannot restrict executors: serve lacks CAP_SETPCAP, so it cannot limit their capability bounding set and a setuid or file-capability program could give them CAP_NET_ADMIN; grant CAP_SETPCAP or set ARTEX_EXEC_EGRESS=off", mode)
+	}
+	if err := tryConfinedExec(ctx, ec.UID, ec.GID); err != nil {
+		return nil, fmt.Errorf("ARTEX_EXEC_EGRESS=%s cannot restrict executors: a command could not start under no_new_privs and the socket filter: %w; set it to off to run them unrestricted", mode, err)
 	}
 	lookup := func(ctx context.Context, host string) ([]netip.Addr, error) {
 		return net.DefaultResolver.LookupNetIP(ctx, "ip", host)

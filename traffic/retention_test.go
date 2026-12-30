@@ -116,7 +116,7 @@ func TestPruneKeepsCitedAndRecent(t *testing.T) {
 	dropShared := recordBody(t, tr, "/drop-shared", shared)
 	drop := recordBody(t, tr, "/drop", own)
 	recent := recordBody(t, tr, "/recent", []byte("recent"))
-	tr.ftsq.wait()
+	tr.ftsq.wait(t.Context())
 	age(t, tr, cited, dropShared, drop)
 	oldTCP, err := tr.RecordRawTCPStream(RawTCPCapture{Host: "h", Port: 22, StartedAt: time.Now().Add(-49 * time.Hour), EndedAt: time.Now().Add(-48 * time.Hour), C2SData: own}, 16)
 	if err != nil {
@@ -169,7 +169,7 @@ func TestPruneKeepsCitedAndRecent(t *testing.T) {
 	if s, _ := tr.GetRawTCPStream(longTCP); s == nil {
 		t.Error("TCP stream that ended recently deleted")
 	}
-	if hits, _, err := tr.Page(PageQuery{Body: "own own"}, 0, 10); err != nil || len(hits) != 0 {
+	if hits, _, err := tr.Page(t.Context(), PageQuery{Body: "own own"}, 0, 10); err != nil || len(hits) != 0 {
 		t.Errorf("deleted text still found: %v, %v", hits, err)
 	}
 	if again, err := tr.Prune(t.Context(), before, cites(cited), false); err != nil || again.Exchanges+again.TCPStreams+again.BodyFiles != 0 {
@@ -304,7 +304,7 @@ func TestPruneDropsDeletedTextFromIndex(t *testing.T) {
 		sum := sha256.Sum256([]byte(strconv.Itoa(i)))
 		ids = append(ids, recordBody(t, tr, fmt.Sprintf("/%d", i), bytes.Repeat([]byte(hex.EncodeToString(sum[:])), 20)))
 	}
-	tr.ftsq.wait()
+	tr.ftsq.wait(t.Context())
 	age(t, tr, ids...)
 	size := func() (n int) {
 		if err := tr.db.QueryRow(`SELECT sum(length(block)) FROM ex_fts_data`).Scan(&n); err != nil {

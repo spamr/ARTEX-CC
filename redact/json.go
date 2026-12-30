@@ -22,13 +22,17 @@ type jnode struct {
 }
 
 type jsonParser struct {
-	dec *json.Decoder
-	b   []byte
-	off int64
+	dec  *json.Decoder
+	b    []byte
+	off  int64
+	done <-chan struct{}
 }
 
 // token returns the next token and its original text.
 func (p *jsonParser) token() (json.Token, string, error) {
+	if ended(p.done) {
+		return nil, "", errors.New("stopped")
+	}
 	tok, err := p.dec.Token()
 	if err != nil {
 		return nil, "", err
@@ -39,10 +43,10 @@ func (p *jsonParser) token() (json.Token, string, error) {
 	return tok, string(raw), nil
 }
 
-func parseJSON(b []byte) (*jnode, error) {
+func parseJSON(b []byte, done <-chan struct{}) (*jnode, error) {
 	dec := json.NewDecoder(bytes.NewReader(b))
 	dec.UseNumber()
-	p := &jsonParser{dec: dec, b: b}
+	p := &jsonParser{dec: dec, b: b, done: done}
 	n, err := p.value()
 	if err != nil {
 		return nil, err
@@ -132,7 +136,7 @@ func (e *Engine) JSON(body []byte) ([]byte, Report) {
 	if len(body) > e.maxBody {
 		return []byte(SkippedMarker), Report{Skipped: 1}
 	}
-	root, err := parseJSON(body)
+	root, err := parseJSON(body, e.done)
 	if err != nil {
 		return []byte(SkippedMarker), Report{Skipped: 1}
 	}
@@ -141,6 +145,9 @@ func (e *Engine) JSON(body []byte) ([]byte, Report) {
 		root = &jnode{kind: 'v', text: "null", raw: "null"}
 	} else {
 		root = out
+	}
+	if ended(e.done) {
+		return []byte(SkippedMarker), Report{Skipped: 1}
 	}
 	if rep.Redacted+rep.Skipped == 0 {
 		return body, rep
@@ -152,6 +159,9 @@ func (e *Engine) JSON(body []byte) ([]byte, Report) {
 
 // walk returns the redacted node, or drop when it is to be removed.
 func (e *Engine) walk(n *jnode, key string, path []pathSeg, rep *Report) (*jnode, bool) {
+	if ended(e.done) {
+		return nil, true
+	}
 	if n.kind == 's' || n.kind == 'v' {
 		out, drop, r := e.field(LocJSON, key, path, n.text)
 		rep.add(r)
@@ -200,7 +210,7 @@ func (e *Engine) walk(n *jnode, key string, path []pathSeg, rep *Report) (*jnode
 				name = out
 			}
 		}
-		out, drop := e.walk(kid, k, append(path[:len(path):len(path)], seg), rep)
+		out, drop := e.walk(kid, k, append(path, seg), rep)
 		if drop {
 			continue
 		}

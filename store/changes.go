@@ -38,6 +38,11 @@ func (s *Store) ListChanges(ctx context.Context, explorationID, taskID int64, af
 				SELECT company_id FROM task_scope WHERE task_id = $2 AND kind = 'company'
 				UNION SELECT company_id FROM tasks WHERE id = $2 AND company_id IS NOT NULL)
 			UNION ALL
+			SELECT ac.kind, ac.id, ac.created_at, ac.created_at
+			FROM activity ac
+			WHERE ac.exploration_id = $1 AND ac.kind = '`+kindScopeDeclined+`' AND ac.metadata ? '`+kindScopeDeclined+`'
+				AND ac.created_at >= $3::timestamptz
+			UNION ALL
 			SELECT 'wrapup', w.id, w.updated_at, w.created_at
 			FROM engagement_wrapup w
 			WHERE w.exploration_id = $1
@@ -58,7 +63,7 @@ func (s *Store) ListChanges(ctx context.Context, explorationID, taskID int64, af
 		created time.Time
 	}
 	var keys []key
-	var nodeIDs, findingIDs, assetIDs, scopeIDs, companyScopeIDs []int64
+	var nodeIDs, findingIDs, assetIDs, scopeIDs, companyScopeIDs, declinedIDs []int64
 	hasWrapup := false
 	for rows.Next() {
 		var k key
@@ -75,6 +80,8 @@ func (s *Store) ListChanges(ctx context.Context, explorationID, taskID int64, af
 			scopeIDs = append(scopeIDs, k.id)
 		case "company_scope":
 			companyScopeIDs = append(companyScopeIDs, k.id)
+		case kindScopeDeclined:
+			declinedIDs = append(declinedIDs, k.id)
 		case "wrapup":
 			hasWrapup = true
 		default:
@@ -104,6 +111,10 @@ func (s *Store) ListChanges(ctx context.Context, explorationID, taskID int64, af
 	if err != nil {
 		return nil, err
 	}
+	declined, err := s.changedDeclines(ctx, taskID, declinedIDs)
+	if err != nil {
+		return nil, err
+	}
 	wrapup := map[int64]map[string]any{}
 	if hasWrapup {
 		if wrapup, err = s.changedWrapup(ctx, explorationID); err != nil {
@@ -121,6 +132,8 @@ func (s *Store) ListChanges(ctx context.Context, explorationID, taskID int64, af
 			fields = assets[k.id]
 		case "scope", "company_scope":
 			fields = scope[scopeKey{k.kind, k.id}]
+		case kindScopeDeclined:
+			fields = declined[k.id]
 		case "wrapup":
 			fields = wrapup[k.id]
 		default:
@@ -132,6 +145,9 @@ func (s *Store) ListChanges(ctx context.Context, explorationID, taskID int64, af
 		change := "updated"
 		if k.created.After(after.At) {
 			change = "new"
+		}
+		if k.kind == kindScopeDeclined {
+			change = "declined"
 		}
 		fields["change"] = change
 		fields["changed_at"] = k.at.UTC().Format(time.RFC3339)
@@ -348,6 +364,53 @@ func (s *Store) changedScope(ctx context.Context, taskID int64, scopeIDs, compan
 		out[k] = m
 	}
 	return out, nil
+}
+
+// changedDeclines returns the declined entries list_changes shows, with
+// listed_again on one that is in the task's scope list again, because it was
+// proposed or added after the decline.
+func (s *Store) changedDeclines(ctx context.Context, taskID int64, ids []int64) (map[int64]map[string]any, error) {
+	out := map[int64]map[string]any{}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	entries, err := s.ListScopeEntries(ctx, taskID)
+	if err != nil {
+		return nil, err
+	}
+	listed := map[declinedScope]bool{}
+	for _, e := range entries {
+		d := declinedScope{Table: e.Table, Kind: e.Kind, Value: e.Value}
+		if e.Table == "company" {
+			d.Company = e.Company
+		}
+		listed[d] = true
+	}
+	rows, err := s.QueryContext(ctx, `SELECT id, metadata->$2 FROM activity WHERE id = ANY($1)`, ids, kindScopeDeclined)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		var raw []byte
+		if err := rows.Scan(&id, &raw); err != nil {
+			return nil, err
+		}
+		var d declinedScope
+		if err := json.Unmarshal(raw, &d); err != nil {
+			return nil, err
+		}
+		m := map[string]any{"kind": d.Kind, "value": d.Value}
+		if d.Company != "" {
+			m["company"] = d.Company
+		}
+		if listed[d] {
+			m["listed_again"] = true
+		}
+		out[id] = m
+	}
+	return out, rows.Err()
 }
 
 // ListClaims returns the running intents owner holds, including ones whose

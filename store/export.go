@@ -628,7 +628,10 @@ func (s *Store) ImportEngagementData(ctx context.Context, data *tools.Engagement
 	}
 
 	companyIDMap := map[int64]int64{}
-	for _, c := range data.Companies {
+	// Each upsert locks its company, in the order shareCompaniesSQL does.
+	for _, c := range slices.SortedStableFunc(slices.Values(data.Companies), func(a, b map[string]any) int {
+		return strings.Compare(companyNKey(exportMapString(a, "name")), companyNKey(exportMapString(b, "name")))
+	}) {
 		oldID := exportMapInt64(c, "id")
 		name := strings.TrimSpace(exportMapString(c, "name"))
 		if name == "" {
@@ -687,10 +690,22 @@ func (s *Store) ImportEngagementData(ctx context.Context, data *tools.Engagement
 		}
 	}
 
+	scope, companyID := data.Scope, companyIDMap[data.CompanyID]
+	if companyID > 0 {
+		waits, err := s.companyEntryWaits(ctx, tx, companyID)
+		if err != nil {
+			return 0, 0, fmt.Errorf("import company: %w", err)
+		}
+		if waits {
+			scope = append(slices.Clip(scope), map[string]any{"kind": "company", "value": "company", "company_id": data.CompanyID})
+			companyID = 0
+		}
+	}
+
 	var taskID int64
 	if err := tx.QueryRowContext(ctx,
 		`INSERT INTO tasks(name, description, goal, exploration_id, company_id) VALUES ($1, $2, $3, $4, $5) RETURNING id`,
-		data.Goal, data.Description, data.Goal, explorationID, nullID(companyIDMap[data.CompanyID]),
+		data.Goal, data.Description, data.Goal, explorationID, nullID(companyID),
 	).Scan(&taskID); err != nil {
 		return 0, 0, fmt.Errorf("create task: %w", err)
 	}
@@ -831,6 +846,9 @@ func (s *Store) ImportEngagementData(ctx context.Context, data *tools.Engagement
 		kind := exportMapString(c, "kind")
 		text := exportMapString(c, "text")
 		origin := exportMapString(c, "origin")
+		if !strings.HasPrefix(origin, tools.OriginAgent) {
+			origin = tools.OriginAgent
+		}
 		if _, err := tx.ExecContext(ctx,
 			`INSERT INTO task_constraints(exploration_id, kind, text, origin) VALUES ($1, $2, $3, $4)`,
 			explorationID, kind, text, origin,
@@ -982,10 +1000,9 @@ func (s *Store) ImportEngagementData(ctx context.Context, data *tools.Engagement
 		}
 	}
 
-	for _, sc := range data.Scope {
+	for _, sc := range scope {
 		kind := exportMapString(sc, "kind")
 		value := exportMapString(sc, "value")
-		source := exportMapString(sc, "source")
 		reason := exportMapString(sc, "reason")
 		pending, _ := sc["pending"].(bool)
 		autoApproved, _ := sc["auto_approved"].(bool)
@@ -1000,6 +1017,11 @@ func (s *Store) ImportEngagementData(ctx context.Context, data *tools.Engagement
 				return 0, 0, fmt.Errorf("import scope: company %q is not in the export's companies", value)
 			}
 			companyVal = companyID
+			if !pending {
+				if pending, err = s.companyEntryWaits(ctx, tx, companyID); err != nil {
+					return 0, 0, fmt.Errorf("import scope: %w", err)
+				}
+			}
 		case "root_domain", "subdomain":
 			domainVal = value
 		case "ip", "cidr":
@@ -1011,7 +1033,7 @@ func (s *Store) ImportEngagementData(ctx context.Context, data *tools.Engagement
 			`INSERT INTO task_scope(task_id, kind, company_id, domain, net, value, source, reason, pending, auto_approved)
 			 VALUES ($1, $2, $3, $4, $5::cidr, $6, $7, NULLIF($8, ''), $9, $10)
 			 ON CONFLICT DO NOTHING`,
-			taskID, kind, companyVal, domainVal, netVal, valueVal, source, reason, pending, autoApproved && !pending,
+			taskID, kind, companyVal, domainVal, netVal, valueVal, "agent", reason, pending, autoApproved && !pending,
 		); err != nil {
 			return 0, 0, fmt.Errorf("import scope: %w", err)
 		}

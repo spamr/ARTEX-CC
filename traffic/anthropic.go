@@ -4,9 +4,11 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -17,6 +19,7 @@ import (
 	"time"
 
 	"github.com/SREsAreHumanToo/ARTEX-CC/audit"
+	"github.com/SREsAreHumanToo/ARTEX-CC/internal/hostname"
 	mproxy "github.com/lqqyt2423/go-mitmproxy/proxy"
 )
 
@@ -54,14 +57,14 @@ type hostMatcher struct {
 func newHostMatcher(entries []string) hostMatcher {
 	m := hostMatcher{hosts: map[string]bool{}}
 	for _, e := range entries {
-		e = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(e)), ".")
+		e = hostname.ASCII(strings.TrimSpace(e))
 		switch {
 		case e == "":
 		case strings.HasPrefix(e, "*."):
 			m.suffixes = append(m.suffixes, e[1:])
 		default:
 			if h, p, err := net.SplitHostPort(e); err == nil {
-				m.hosts[net.JoinHostPort(strings.TrimSuffix(h, "."), p)] = true
+				m.hosts[net.JoinHostPort(hostname.ASCII(h), p)] = true
 				continue
 			}
 			m.hosts[strings.Trim(e, "[]")] = true
@@ -74,12 +77,17 @@ func (m hostMatcher) match(u *url.URL) bool {
 	if u == nil {
 		return false
 	}
-	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+	host := hostname.ASCII(u.Hostname())
 	if host == "" {
 		return false
 	}
 	if m.hosts[host] || m.hosts[net.JoinHostPort(host, strconv.Itoa(portOf(u)))] {
 		return true
+	}
+	// An address is no name under a domain, though its zone can end in one, and
+	// neither is text that is not one name.
+	if _, err := netip.ParseAddr(host); err == nil || !hostname.Plain(host) {
+		return false
 	}
 	for _, s := range m.suffixes {
 		if strings.HasSuffix(host, s) {
@@ -362,6 +370,7 @@ type anthropicExchange struct {
 	status     int
 	respHeader http.Header
 	respBody   []byte
+	respCut    bool // respBody is only the start of the response
 	respSize   int
 	transport  error
 	attr       Attribution
@@ -385,37 +394,39 @@ func (t *Traffic) recordAnthropic(f *mproxy.Flow) {
 	t.writeAnthropic(x)
 }
 
-// finishAnthropicSSE records a streamed exchange once its stream ends. The
-// events are the ones go-mitmproxy keeps on the flow; nothing here holds the
-// stream back.
-func (t *Traffic) finishAnthropicSSE(f *mproxy.Flow) {
-	if f.Response == nil {
-		return
-	}
+// tapAnthropicSSE passes a streamed exchange through and records it once its
+// stream ends. What the audit event needs is read from each event as it
+// arrives; only the text of the events is kept, and only when bodies are.
+func (t *Traffic) tapAnthropicSSE(f *mproxy.Flow, in io.Reader) io.Reader {
 	x := requestExchange(f)
 	x.attr = t.attributionOf(f)
 	x.status, x.respHeader = f.Response.StatusCode, f.Response.Header
-	var events []*mproxy.SSEEvent
-	if f.SSE != nil {
-		if unlock, ok := lockLib(f.SSE); ok {
-			events = append(events, f.SSE.Events...)
-			unlock()
+	parser := newSSEParser(maxStreamBytes, t.anthropicBodies())
+	add := func(events []sseEvent) {
+		for _, e := range events {
+			x.respSize += e.size
+			x.result.sseEvent(e.event, string(e.data), e.at)
 		}
 	}
-	var raw strings.Builder
-	for _, e := range events {
-		if e == nil {
-			continue
+	tap := newSSETap(&t.recorders)
+	tap.body = in
+	ok := t.goRecord(f, tap, nil, func() {
+		read := false
+		tap.record(f.Done(), t.recorders.ending, func(p []byte) {
+			read = true
+			add(parser.feed(p))
+		})
+		if !tap.ended.Load() || !read {
+			return
 		}
-		x.respSize += len(e.Raw)
-		x.result.sseEvent(e.Event, e.Data, e.Time)
-		if t.anthropicBodies() {
-			raw.WriteString(e.Raw)
-			raw.WriteString("\n\n")
-		}
+		add(parser.finish())
+		x.respBody, x.respCut = parser.raw, parser.rawCut
+		t.writeAnthropic(x)
+	}, func() {})
+	if !ok {
+		return in
 	}
-	x.respBody = []byte(raw.String())
-	t.writeAnthropic(x)
+	return tap
 }
 
 // failAnthropic records an exchange that never got a response.
@@ -568,6 +579,8 @@ type storedAnthropic struct {
 	ResponseHeaders http.Header    `json:"response_headers,omitempty"`
 	RequestBody     string         `json:"request_body,omitempty"`
 	ResponseBody    string         `json:"response_body,omitempty"`
+	// ResponseBodyTruncated marks a ResponseBody cut at maxStreamBytes.
+	ResponseBodyTruncated bool `json:"response_body_truncated,omitempty"`
 }
 
 // oauthTokenEndpoint reports whether u is an Anthropic OAuth token endpoint,
@@ -589,6 +602,7 @@ func (a *anthropicStream) store(id string, x anthropicExchange, ev audit.Event, 
 	}
 	if a.bodies && !oauthTokenEndpoint(x.url) {
 		rec.RequestBody, rec.ResponseBody = string(x.reqBody), string(x.respBody)
+		rec.ResponseBodyTruncated = x.respCut
 	}
 	line, err := json.Marshal(rec)
 	if err != nil {

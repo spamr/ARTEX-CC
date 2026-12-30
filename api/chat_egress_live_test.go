@@ -91,13 +91,13 @@ func TestExecFirewallLive(t *testing.T) {
 	if got := dial(base+1, "198.51.100.7:80"); got != "prohibited" {
 		t.Errorf("after the allow list emptied: %s, want prohibited", got)
 	}
-	for _, bin := range []string{"iptables", "ip6tables"} {
+	for bin, want := range map[string]int{"iptables": 3, "ip6tables": 4} {
 		out, err := exec.Command(bin, "-S", fw.Chain()).CombinedOutput() //nolint:gosec // fixed binaries
 		if err != nil {
 			t.Fatalf("%s: %v: %s", bin, err, out)
 		}
-		if n := strings.Count(string(out), "-A "+fw.Chain()); n != 3 {
-			t.Errorf("%s chain has %d rules after an update, want 3:\n%s", bin, n, out)
+		if n := strings.Count(string(out), "-A "+fw.Chain()); n != want {
+			t.Errorf("%s chain has %d rules after an update, want %d:\n%s", bin, n, want, out)
 		}
 	}
 	fw.Remove()

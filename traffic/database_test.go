@@ -66,3 +66,27 @@ func TestSetDatabaseUnconfirmedUntilTheRunEnds(t *testing.T) {
 		t.Error("a run started after the first ended is held")
 	}
 }
+
+func TestDeletingAHostKeepsTheDatabaseFile(t *testing.T) {
+	t.Parallel()
+	tr := openTestTraffic(t)
+	if _, err := tr.SetDatabase("A", "db A"); err != nil {
+		t.Fatal(err)
+	}
+	for _, host := range []string{databaseFile, "Database-ID"} {
+		for _, del := range []func() (int64, error){
+			func() (int64, error) { return tr.DeleteHost(host) },
+			func() (int64, error) { return tr.DeleteHostsExact([]string{host}) },
+		} {
+			if err := tr.RecordExternal(ExternalExchange{Method: "GET", URL: "http://" + host + "/"}); err != nil {
+				t.Fatal(err)
+			}
+			if n, err := del(); n != 1 || err != nil {
+				t.Errorf("%s: deleted %d, %v", host, n, err)
+			}
+			if id, _, err := tr.Database(); id != "A" || err != nil {
+				t.Fatalf("%s: database is %q, %v", host, id, err)
+			}
+		}
+	}
+}

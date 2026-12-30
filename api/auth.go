@@ -257,11 +257,15 @@ func (a *API) handleAuthInit(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "data directory not configured")
 		return
 	}
+	if !a.authRequired {
+		writeError(w, http.StatusConflict, "login is off on this server: start it with --auth to set a password")
+		return
+	}
 	var body struct {
 		Password   string `json:"password"`
 		SetupToken string `json:"setup_token"`
 	}
-	if err := decodeBody(r, &body); err != nil {
+	if err := decodeAuthBody(r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
@@ -275,7 +279,7 @@ func (a *API) handleAuthInit(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "already initialized")
 		return
 	}
-	if a.authRequired && (a.setupToken == "" || subtle.ConstantTimeCompare([]byte(body.SetupToken), []byte(a.setupToken)) != 1) {
+	if a.setupToken == "" || subtle.ConstantTimeCompare([]byte(body.SetupToken), []byte(a.setupToken)) != 1 {
 		writeError(w, http.StatusForbidden, "invalid setup token: the server prints it at startup while no password is set, and artex-cc web-info shows it again")
 		return
 	}
@@ -358,7 +362,7 @@ func (a *API) storeAuth(w http.ResponseWriter, r *http.Request, password string)
 
 func (a *API) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 	var body passwordBody
-	if err := decodeBody(r, &body); err != nil {
+	if err := decodeAuthBody(r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
@@ -396,7 +400,7 @@ func (a *API) handleAuthChangePassword(w http.ResponseWriter, r *http.Request) {
 		CurrentPassword string `json:"current_password"`
 		NewPassword     string `json:"new_password"`
 	}
-	if err := decodeBody(r, &body); err != nil {
+	if err := decodeAuthBody(r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}

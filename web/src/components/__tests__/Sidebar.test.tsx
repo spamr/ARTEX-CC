@@ -60,7 +60,7 @@ beforeEach(() => {
 
 describe('Sidebar scope badge', () => {
   it('counts pending task and company scope entries', async () => {
-    getScope.mockResolvedValue([entry(1, 'task', true), entry(2, 'company', true), entry(3, 'task', false)])
+    getScope.mockResolvedValue([entry(1, 'task', true), entry(2, 'company', true), entry(3, 'task', false), { ...entry(4, 'company', true), with_company: true }])
     renderSidebar()
     expect(await within(scopeLink()).findByText('2')).toBeInTheDocument()
   })

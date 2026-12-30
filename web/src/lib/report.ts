@@ -1,4 +1,5 @@
 import { formatLocation } from './format'
+import { escapeHtml, escapeInline, formatText, inlineCode, labeled } from './markdown'
 import type { Activity, Asset, EngagementData, EngagementGoal, Finding, GraphNode, Hint } from './types'
 
 export function hintLabel(h: GraphNode): string {
@@ -23,15 +24,7 @@ export function hintStatus(h: Hint): string {
   return h.state
 }
 
-// inlineCode matches inlineCode in report/findings.go: target-supplied text
-// cannot close the code span or break out of its line.
-export function inlineCode(s: string): string {
-  let text = s.trim().split(/\s+/).join(' ')
-  const longest = Math.max(0, ...(text.match(/`+/g) ?? []).map(r => r.length))
-  const fence = '`'.repeat(longest + 1)
-  if (text.startsWith('`') || text.endsWith('`')) text = ` ${text} `
-  return fence + text + fence
-}
+const escapeCell = (text?: string) => escapeInline(text, true)
 
 const SEVERITY_ORDER: readonly string[] = ['critical', 'high', 'medium', 'low', 'info']
 
@@ -52,6 +45,12 @@ export function sortBySeverity(findings: Finding[]): Finding[] {
   return [...findings].sort((a, b) => compareSeverity(a.severity, b.severity))
 }
 
+function findingTitle(f: Finding): string {
+  const severity = f.severity.toUpperCase()
+  // Some viewers read [text] around a code span as the start of a link.
+  return `${escapeInline(f.vulnclass)} ${SEVERITY_ORDER.includes(f.severity) ? `[${severity}]` : `(${escapeInline(severity)})`}`
+}
+
 export function generateReport(findings: Finding[], engagementData?: EngagementData): string {
   const now = new Date().toISOString().split('T')[0]
   const critical = findings.filter(f => f.severity === 'critical')
@@ -64,7 +63,7 @@ export function generateReport(findings: Finding[], engagementData?: EngagementD
   md += `**Generated:** ${now}\n\n`
 
   if (engagementData) {
-    if (engagementData.goal) md += `**Goal:** ${engagementData.goal}\n\n`
+    if (engagementData.goal) md += `${labeled('Goal', engagementData.goal)}\n\n`
   }
 
   md += `## Executive Summary\n\n`
@@ -81,10 +80,10 @@ export function generateReport(findings: Finding[], engagementData?: EngagementD
   const sorted = sortBySeverity(findings)
 
   for (const f of sorted) {
-    md += `### ${f.vulnclass} [${f.severity.toUpperCase()}]\n\n`
-    md += `${f.summary}\n\n`
+    md += `### ${findingTitle(f)}\n\n`
+    md += `${formatText(f.summary)}\n\n`
     if (f.location) md += `- **Endpoint:** ${inlineCode(formatLocation(f.location))}\n`
-    md += `- **Status:** ${f.status}\n`
+    md += `- **Status:** ${escapeInline(f.status)}\n`
     if (f.node_id) md += `- **Node:** ${f.node_id}\n`
     if (f.dismissed) md += `- **Dismissed**\n`
     if (f.superseded_by_reopen) md += `- **Superseded:** intent #${f.superseded_by_reopen} was reopened for a redo\n`
@@ -120,8 +119,8 @@ export function generateFullReport(
   let md = ''
 
   md += `# Engagement Report\n\n`
-  if (engagement.goal) md += `**Goal:** ${engagement.goal}\n\n`
-  if (engagement.description) md += `${engagement.description}\n\n`
+  if (engagement.goal) md += `${labeled('Goal', engagement.goal)}\n\n`
+  if (engagement.description) md += `${formatText(engagement.description)}\n\n`
   md += `**Generated:** ${now}\n\n`
 
   md += `## Table of Contents\n\n`
@@ -171,16 +170,15 @@ export function generateFullReport(
   md += `|---|----------|------------|---------|--------|\n`
   for (let i = 0; i < active.length; i++) {
     const f = active[i]
-    const summary = f.summary.replace(/\|/g, '\\|').replace(/\n/g, ' ')
-    md += `| ${i + 1} | ${f.severity.toUpperCase()} | ${f.vulnclass} | ${summary} | ${f.status} |\n`
+    md += `| ${i + 1} | ${escapeCell(f.severity.toUpperCase())} | ${escapeCell(f.vulnclass)} | ${escapeCell(f.summary)} | ${escapeCell(f.status)} |\n`
   }
   md += `\n`
 
   for (const f of active) {
-    md += `### ${f.vulnclass} [${f.severity.toUpperCase()}]\n\n`
-    md += `${f.summary}\n\n`
+    md += `### ${findingTitle(f)}\n\n`
+    md += `${formatText(f.summary)}\n\n`
     if (f.location) md += `- **Endpoint:** ${inlineCode(formatLocation(f.location))}\n`
-    md += `- **Status:** ${f.status}\n`
+    md += `- **Status:** ${escapeInline(f.status)}\n`
     if (f.node_id) md += `- **Node:** ${f.node_id}\n`
     if (f.superseded_by_reopen) md += `- **Superseded:** intent #${f.superseded_by_reopen} was reopened for a redo\n`
     md += `\n`
@@ -203,15 +201,15 @@ export function generateFullReport(
 
     md += `| Type | Count |\n|------|-------|\n`
     for (const [type, list] of assetsByType) {
-      md += `| ${type} | ${list.length} |\n`
+      md += `| ${escapeCell(type)} | ${list.length} |\n`
     }
     md += `\n`
 
     for (const [type, list] of assetsByType) {
-      md += `### ${type}\n\n`
+      md += `### ${escapeInline(type)}\n\n`
       md += `| ID | Label |\n|----|-------|\n`
       for (const a of list) {
-        md += `| ${a.id} | ${a.label.replace(/\|/g, '\\|')} |\n`
+        md += `| ${a.id} | ${escapeCell(a.label)} |\n`
       }
       md += `\n`
     }
@@ -226,8 +224,7 @@ export function generateFullReport(
     md += `### Goals\n\n`
     md += `| Goal | Status |\n|------|--------|\n`
     for (const g of engagement.goals) {
-      const label = goalLabel(g)
-      md += `| ${label.replace(/\|/g, '\\|')} | ${g.state} |\n`
+      md += `| ${escapeCell(goalLabel(g))} | ${escapeCell(g.state)} |\n`
     }
     md += `\n`
   }
@@ -235,7 +232,7 @@ export function generateFullReport(
   if (engagement.hints.length > 0) {
     md += `### Hints\n\n`
     for (const h of engagement.hints) {
-      md += `- ${hintLabel(h)} (${hintStatus(h)})\n`
+      md += `- ${escapeInline(hintLabel(h))} (${escapeInline(hintStatus(h))})\n`
     }
     md += `\n`
   }
@@ -245,7 +242,7 @@ export function generateFullReport(
     md += `### Coverage Data\n\n`
     md += `| Area | Status |\n|------|--------|\n`
     for (const [area, status] of Object.entries(coverage)) {
-      md += `| ${area} | ${String(status)} |\n`
+      md += `| ${escapeCell(area)} | ${escapeCell(String(status))} |\n`
     }
     md += `\n`
   }
@@ -266,113 +263,12 @@ export function generateFullReport(
     md += `|------|------|------|---------|\n`
     for (const a of significant.slice(0, 50)) {
       const ts = a.created_at ? a.created_at.split('T')[0] : ''
-      const summary = (a.summary ?? '').replace(/\|/g, '\\|').replace(/\n/g, ' ')
-      md += `| ${ts} | ${a.tool} | ${a.kind}${a.is_error ? ' (error)' : ''} | ${summary} |\n`
+      md += `| ${ts} | ${escapeCell(a.tool)} | ${escapeCell(a.kind)}${a.is_error ? ' (error)' : ''} | ${escapeCell(a.summary)} |\n`
     }
     md += `\n`
   }
 
   return md
-}
-
-function escapeHtml(str: string): string {
-  return str
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-}
-
-function markdownTableToHtml(block: string): string {
-  const lines = block.trim().split('\n')
-  if (lines.length < 2) return `<p>${escapeHtml(block)}</p>`
-
-  const parseRow = (line: string) =>
-    line.split('|').slice(1, -1).map(cell => cell.trim())
-
-  const headers = parseRow(lines[0])
-  const rows = lines.slice(2).map(parseRow)
-
-  let html = '<table><thead><tr>'
-  for (const h of headers) {
-    html += `<th>${inlineMarkdown(h)}</th>`
-  }
-  html += '</tr></thead><tbody>'
-  for (const row of rows) {
-    html += '<tr>'
-    for (const cell of row) {
-      html += `<td>${inlineMarkdown(cell)}</td>`
-    }
-    html += '</tr>'
-  }
-  html += '</tbody></table>'
-  return html
-}
-
-function inlineMarkdown(text: string): string {
-  let out = escapeHtml(text)
-  out = out.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
-  out = out.replace(/\*(.+?)\*/g, '<em>$1</em>')
-  out = out.replace(/`(.+?)`/g, '<code>$1</code>')
-  return out
-}
-
-export function markdownToHtml(md: string): string {
-  const lines = md.split('\n')
-  const htmlParts: string[] = []
-  let i = 0
-
-  while (i < lines.length) {
-    const line = lines[i]
-
-    if (line.startsWith('### ')) {
-      htmlParts.push(`<h3>${inlineMarkdown(line.slice(4))}</h3>`)
-      i++
-    } else if (line.startsWith('## ')) {
-      htmlParts.push(`<h2>${inlineMarkdown(line.slice(3))}</h2>`)
-      i++
-    } else if (line.startsWith('# ')) {
-      htmlParts.push(`<h1>${inlineMarkdown(line.slice(2))}</h1>`)
-      i++
-    } else if (line.startsWith('|') && lines[i + 1]?.match(/^\|[\s-|]+$/)) {
-      let tableBlock = line
-      let j = i + 1
-      while (j < lines.length && lines[j].startsWith('|')) {
-        tableBlock += '\n' + lines[j]
-        j++
-      }
-      htmlParts.push(markdownTableToHtml(tableBlock))
-      i = j
-    } else if (line.startsWith('- ')) {
-      const items: string[] = []
-      let j = i
-      while (j < lines.length && lines[j].startsWith('- ')) {
-        items.push(inlineMarkdown(lines[j].slice(2)))
-        j++
-      }
-      htmlParts.push('<ul>' + items.map(it => `<li>${it}</li>`).join('') + '</ul>')
-      i = j
-    } else if (line.match(/^\d+\. /)) {
-      const items: string[] = []
-      let j = i
-      while (j < lines.length && lines[j].match(/^\d+\. /)) {
-        items.push(inlineMarkdown(lines[j].replace(/^\d+\. /, '')))
-        j++
-      }
-      htmlParts.push('<ol>' + items.map(it => `<li>${it}</li>`).join('') + '</ol>')
-      i = j
-    } else if (line === '---') {
-      htmlParts.push('<hr>')
-      i++
-    } else if (line.trim() === '') {
-      i++
-    } else {
-      htmlParts.push(`<p>${inlineMarkdown(line)}</p>`)
-      i++
-    }
-  }
-
-  return htmlParts.join('\n')
 }
 
 const HTML_STYLES = `
@@ -395,6 +291,10 @@ ul, ol { margin: 0.5rem 0; padding-left: 1.5rem; }
 li { margin: 0.2rem 0; }
 hr { border: none; border-top: 1px solid #e2e8f0; margin: 1.5rem 0; }
 p { margin: 0.5rem 0; }
+p, li { white-space: pre-line; }
+blockquote { margin: 0.5rem 0; padding-left: 1rem; border-left: 3px solid #cbd5e1; color: #475569; }
+pre { background: #f1f5f9; padding: 0.75rem; border-radius: 3px; white-space: pre-wrap; overflow-wrap: anywhere; }
+pre code { padding: 0; }
 code { background: #f1f5f9; padding: 0.1rem 0.3rem; border-radius: 3px; font-size: 0.85em; }
 strong { font-weight: 600; }
 @media print {

@@ -93,7 +93,7 @@ func (t *Traffic) insertExchange(id string, ts int64, host, method, urlTemplate,
 	}
 	res, err := tx.Exec(`INSERT OR REPLACE INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path)
 VALUES(?,?,?,?,?,?,?,?,?,?,'')`,
-		id, ts, host, method, urlTemplate, rawURL, status, contentType, reqLen, respLen)
+		id, ts, host, method, urlTemplate, rawURL, status, storedField(contentType), reqLen, respLen)
 	if err != nil {
 		return &recordError{"writing index", err}
 	}

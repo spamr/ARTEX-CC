@@ -316,6 +316,42 @@ func TestMatcher_HostGlob(t *testing.T) {
 	if res.Changed {
 		t.Fatal("*.example.com should not match example.com itself")
 	}
+	res = s.Apply(PhaseRequest, Input{
+		Request: Request{Method: "GET", URL: mustURL("http://[::ffff:203.0.113.9%25.example.com]/"), Header: http.Header{}},
+	})
+	if res.Changed {
+		t.Fatal("*.example.com should not match an address whose zone ends in .example.com")
+	}
+}
+
+func TestMatcher_HostNames(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		rule, host string
+		want       bool
+	}{
+		{"*.example.com", "sub.example.com", true},
+		{"*.example.com", "SUB.Example.com.", true},
+		{"*.example.com", "a/b.example.com", false},
+		{"*.example.com", "a,b.example.com", false},
+		{"*.example.com", "203.0.113.9%.example.com", false},
+		{"*.istanbul.example", "www.istanbul.example", true},
+		{"*.istanbul.example", "www.İstanbul.example", false},
+		{"istanbul.example", "İstanbul.example", false},
+		{"İstanbul.example", "istanbul.example", false},
+		{"bücher.example", "xn--bcher-kva.example", true},
+		{"*.bücher.example", "www.Bücher.example", true},
+	} {
+		s := compileSet(t, Rule{
+			ID: 1, Name: "host", Enabled: true, Phase: PhaseRequest,
+			Matchers: Matchers{Host: tc.rule},
+			Actions:  []Action{{Type: ActionSetHeader, Name: "X-Match", Value: "yes"}},
+		})
+		res := s.Apply(PhaseRequest, Input{Request: Request{Method: "GET", URL: &url.URL{Scheme: "http", Host: tc.host, Path: "/"}, Header: http.Header{}}})
+		if res.Changed != tc.want {
+			t.Errorf("rule %q, host %q: matched %v, want %v", tc.rule, tc.host, res.Changed, tc.want)
+		}
+	}
 }
 
 func TestMatcher_URLRegex(t *testing.T) {

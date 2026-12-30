@@ -132,10 +132,34 @@ describe('ClaudeLoginCard', () => {
     expect(screen.queryByRole('button', { name: 'Sign in' })).not.toBeInTheDocument()
   })
 
-  it('says the same for a container without the service', async () => {
-    stubLogin({ mode: 'unavailable', reason: 'container', login: {} })
+  it('says when the platform cannot sign in from the web UI', async () => {
+    stubLogin({ mode: 'unavailable', reason: 'unsupported', login: {} })
     renderCard()
-    expect(await screen.findByText(/runs in a container without the claude-login service/)).toBeInTheDocument()
-    expect(screen.getByText('COMPOSE_PROFILES=login')).toBeInTheDocument()
+    expect(await screen.findByText(/not available on this platform/)).toBeInTheDocument()
+    expect(screen.queryByText('COMPOSE_PROFILES=login')).not.toBeInTheDocument()
+  })
+
+  it.each([
+    'javascript:alert(1)//?redirect_uri=http://localhost:1/',
+    'JAVASCRIPT:alert(1)',
+    'data:text/html,x',
+    'http://claude.ai/oauth/authorize',
+    'https://claude.ai.evil.test/',
+    'https://CLAUDE.AI.EVIL.TEST/',
+    'https://claude.ai@evil.test/',
+    'https://evil.test\\\\@claude.ai/',
+    'https://claude.ai:8443/',
+    '/settings',
+  ])('neither opens nor links %s', async url => {
+    const { state } = stubLogin({ mode: 'sidecar', login: {} })
+    const tab = { opener: {} as unknown, location: { href: 'about:blank' }, close: vi.fn() }
+    vi.spyOn(window, 'open').mockReturnValue(tab as unknown as Window)
+    renderCard()
+    await userEvent.type(await screen.findByLabelText('Label'), 'Work')
+    await userEvent.click(screen.getByRole('button', { name: 'Sign in' }))
+    state.info = { ...state.info, login: { ...state.info.login, state: 'waiting', url } }
+    expect(await screen.findByText(/not one of Anthropic's/, undefined, { timeout: 3000 })).toBeInTheDocument()
+    expect(tab.location.href).toBe('about:blank')
+    expect(screen.queryByRole('link')).not.toBeInTheDocument()
   })
 })

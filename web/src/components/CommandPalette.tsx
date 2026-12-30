@@ -35,7 +35,7 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
   const [debouncedQuery, setDebouncedQuery] = useState('')
 
   const searching = debouncedQuery.length >= 2
-  const { data } = useSearch(debouncedQuery)
+  const { data, error } = useSearch(debouncedQuery)
   const groups = groupResults(data?.results ?? [])
 
   useEffect(() => {
@@ -85,7 +85,7 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
           <CommandList>
             {searching ? (
               <>
-                {groups.length === 0 && !signIn && <CommandEmpty>No results found</CommandEmpty>}
+                {groups.length === 0 && !signIn && <CommandEmpty>{error ? error.message : 'No results found'}</CommandEmpty>}
                 {groups.map(group => {
                   const Icon = TYPE_ICONS[group.type]
                   return (

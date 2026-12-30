@@ -40,7 +40,7 @@ jobs:
         run: |
           go test -c -o "$RUNNER_TEMP/api.test" ./api
           cd api && sudo ARTEX_TEST_LIVE_FIREWALL=1 ARTEX_TEST_IPTABLES=1 "$RUNNER_TEMP/api.test" -test.v \
-            -test.run '^(TestExecFirewallLive|TestExecFirewallIPTables|TestReadGateFileAsExecutor|TestGateExistsAsExecutor)$'
+            -test.run '^(TestExecFirewallLive|TestExecFirewallIPTables|TestReadGateFileAsExecutor|TestGateExistsAsExecutor|TestGateLooksAroundAsExecutor|TestApprovalFilesAsExecutor)$'
       - name: Upload coverage
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:

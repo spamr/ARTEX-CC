@@ -119,6 +119,13 @@ func TestEgressAllowList(t *testing.T) {
 	if err != nil || !slices.Equal(got, []string{"xn--bcher-kva.example", "[2001:db8::1]:443", "2001:db8::2"}) {
 		t.Errorf("normalized = %q, %v", got, err)
 	}
+	got, err = EgressAllowList("İstanbul.example")
+	if err != nil || slices.Contains(got, "istanbul.example") {
+		t.Errorf("a name lowercased to another one = %q, %v", got, err)
+	}
+	if _, err := EgressAllowList("_a.İstanbul.example"); err == nil {
+		t.Error("a name with no ASCII form was accepted")
+	}
 	got, err = EgressAllowList("My_Host.Example, Svc_A.Example:8443")
 	if err != nil || !slices.Equal(got, []string{"my_host.example", "svc_a.example:8443"}) {
 		t.Errorf("names IDNA rejects = %q, %v, want them lowercased", got, err)
@@ -431,6 +438,31 @@ func TestEgressChecksRequestsInsideTunnels(t *testing.T) {
 		}
 		for _, ev := range fa.wait(t, audit.EventHTTP, 2) {
 			wantScopeAttrs(t, "alert record", ev.Attrs, false, destOther, actionFlag, "")
+		}
+	}
+}
+
+func TestHostMatcherNames(t *testing.T) {
+	m := newHostMatcher([]string{"*.infra.example", "Bücher.example", "*.istanbul.example", "host.example:8443", "[2001:db8::1]:443", "203.0.113.7"})
+	for host, want := range map[string]bool{
+		"ci.infra.example":           true,
+		"CI.Infra.example.":          true,
+		"infra.example":              false,
+		"a/b.infra.example":          false,
+		"a,b.infra.example":          false,
+		"a b.infra.example":          false,
+		"203.0.113.9%.infra.example": false,
+		"xn--bcher-kva.example":      true,
+		"BÜCHER.example":             true,
+		"www.istanbul.example":       true,
+		"www.İstanbul.example":       false,
+		"host.example:8443":          true,
+		"host.example:443":           false,
+		"[2001:DB8::1]:443":          true,
+		"203.0.113.7":                true,
+	} {
+		if got := m.match(&url.URL{Scheme: "https", Host: host}); got != want {
+			t.Errorf("match(%q) = %v, want %v", host, got, want)
 		}
 	}
 }

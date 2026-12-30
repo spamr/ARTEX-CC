@@ -15,6 +15,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -309,4 +310,50 @@ func TestAnthropicConnectWithOtherHost(t *testing.T) {
 		t.Errorf("stored request headers = %v", h)
 	}
 	assertNotOnDisk(t, []string{testAPIKey, testOAuthToken, "COMPLETION-MARKER"}, tr.dir, data)
+}
+
+// A request in a tunnel to an Anthropic host stays in the stream, masked,
+// whatever host it names: that host can be another name of the gateway.
+func TestAnthropicTunnelKeepsCredentialsMasked(t *testing.T) {
+	api, _ := countingTarget(t, true)
+	var auth atomic.Value
+	gateway := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { auth.Store(r.Header.Get("Authorization")) }))
+	t.Cleanup(gateway.Close)
+	apiHost := strings.TrimPrefix(api.URL, "https://")
+	gatewayHost := strings.TrimPrefix(gateway.URL, "http://")
+	alias := strings.Replace(gatewayHost, "127.0.0.1", "localhost", 1)
+	req := func(target string) string {
+		return "POST " + target + " HTTP/1.1\r\nHost: " + alias + "\r\nAuthorization: Bearer " + testOAuthToken + "\r\nContent-Length: " +
+			strconv.Itoa(len(testPrompt)) + "\r\nConnection: close\r\n\r\n" + testPrompt
+	}
+	for name, send := range map[string]func(*Traffic) int{
+		"another Host in a tunnel to a plain-HTTP gateway": func(tr *Traffic) int {
+			return rawTunnel(t, tr, gatewayHost, "", req("/v1/messages"), nil)
+		},
+		"an http:// URL in a TLS tunnel": func(tr *Traffic) int {
+			code, _ := inTLSTunnel(t, tr, apiHost, req("http://"+alias+"/v1/messages"))
+			return code
+		},
+	} {
+		tr, data, log := anthropicSetup(t, apiHost, false)
+		if err := tr.SetAnthropic(AnthropicConfig{Hosts: []string{apiHost, gatewayHost}, Dir: filepath.Join(data, "traffic-anthropic"), Key: []byte("audit-key"), Roots: httptestRoots(t)}); err != nil {
+			t.Fatal(err)
+		}
+		auth.Store("")
+		if code := send(tr); code != http.StatusOK || auth.Load() != "Bearer "+testOAuthToken {
+			t.Fatalf("%s: status %d, the gateway got Authorization %q", name, code, auth.Load())
+		}
+		closeAudit(t, tr, log)
+		if n, err := tr.Count(); n != 0 || err != nil {
+			t.Errorf("%s: target store has %d exchanges (%v)", name, n, err)
+		}
+		lines := storeLines(t, data)
+		if len(lines) != 1 {
+			t.Fatalf("%s: anthropic store has %d lines", name, len(lines))
+		}
+		if h, _ := lines[0]["request_headers"].(map[string]any); fmt.Sprint(h["Authorization"]) != "[Bearer "+maskedValue+"]" {
+			t.Errorf("%s: stored request headers = %v", name, h)
+		}
+		assertNotOnDisk(t, []string{testOAuthToken, testPrompt}, tr.dir, data)
+	}
 }

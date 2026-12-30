@@ -41,6 +41,12 @@ type Store struct {
 	// scope auto-approve: an agent's widening of its scope is enforced at
 	// once, marked auto_approved, instead of held pending. 0 is none.
 	agentScopeAutoApproveTask int64
+	// firstScopeCallWhole is set where an engagement without a host scope
+	// allows every target.
+	firstScopeCallWhole bool
+	// scopeCeilingTask is the engagement whose scope limits every other one.
+	// 0 is none.
+	scopeCeilingTask int64
 }
 
 func extractHost(dsn string) string {
@@ -103,6 +109,18 @@ func (s *Store) SetCredentialKeys(keys CredentialKeys) { s.credentialKeys = keys
 // auto-approve. Every other engagement keeps requiring approval, whichever
 // one is active when an agent writes scope.
 func (s *Store) SetAgentScopeAutoApprove(taskID int64) { s.agentScopeAutoApproveTask = taskID }
+
+// SetFirstScopeCallWhole makes all entries of an agent's first scope call
+// take effect, not only the first host entry. It must stay off where a target
+// is blocked until it is in scope, since the call then opens the way to each
+// target it names.
+func (s *Store) SetFirstScopeCallWhole(whole bool) { s.firstScopeCallWhole = whole }
+
+// SetScopeCeiling makes the scope of engagement taskID limit every other
+// engagement: once it has a host scope, a target must be in it too, whichever
+// engagement is active. The scope is read at each check. An engagement that
+// no longer exists allows nothing.
+func (s *Store) SetScopeCeiling(taskID int64) { s.scopeCeilingTask = taskID }
 
 func (s *Store) autoApprovesTask(taskID int64) bool {
 	return taskID > 0 && taskID == s.agentScopeAutoApproveTask

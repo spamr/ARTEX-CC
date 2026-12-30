@@ -11,6 +11,7 @@ import { Textarea } from '../ui/textarea'
 import { reopenNode } from '../../lib/api'
 import { formatLocation } from '../../lib/format'
 import type { FindingLocation, GraphNode, GraphEdge } from '../../lib/types'
+import { jsonText } from '../../lib/json-text'
 import { KINDS, badgeOf, nodeText, toneOf } from './kinds'
 import { ancestorsOf } from './lineage'
 
@@ -34,7 +35,7 @@ interface Props {
 
 function PayloadField({ label, value }: { label: string; value: unknown }) {
   if (value == null || value === '') return null
-  const display = typeof value === 'object' ? JSON.stringify(value, null, 2) : String(value)
+  const display = typeof value === 'object' ? jsonText(value) : String(value)
   return (
     <div className="mb-2">
       <dt className="text-xs font-medium first-letter:uppercase text-muted-foreground mb-0.5">{label.replaceAll('_', ' ')}</dt>

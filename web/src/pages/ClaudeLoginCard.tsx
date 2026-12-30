@@ -9,6 +9,7 @@ import {
   claudeLoginKey,
   getClaudeLogin,
   loginActive,
+  signInURL,
   startClaudeLogin,
 } from '../lib/api/accounts'
 import type { ClaudeAccount, ClaudeAccounts, ClaudeLoginInfo, ClaudeLoginMethod, ClaudeLoginStatus } from '../lib/api/accounts'
@@ -62,16 +63,14 @@ function WhereNote({ info }: { info: ClaudeLoginInfo }) {
 }
 
 function Unavailable({ info }: { info: ClaudeLoginInfo }) {
-  if (info.mode === 'unavailable' && info.reason === 'unsupported') {
+  if (info.mode === 'unavailable') {
     return <p className="text-sm text-muted-foreground">Signing in from the web UI is not available on this platform. Use a terminal below.</p>
   }
   return (
     <div className="space-y-2 text-sm">
       <p className="text-muted-foreground">
-        {info.mode === 'sidecar'
-          ? 'The claude-login service is not reachable, so the web UI cannot sign in yet.'
-          : 'ARTEX runs in a container without the claude-login service, so the web UI cannot sign in.'}{' '}
-        An API key account, at the bottom of this page, works without it.
+        The claude-login service is not available, so the web UI cannot sign in yet. An API key account, at the bottom of this
+        page, works without it.
       </p>
       <p className="text-muted-foreground">
         The service runs the sign-in in its own container and publishes the callback ports {CALLBACK_PORTS} on the Docker host's{' '}
@@ -97,16 +96,22 @@ function LoginProgress({
   onCancel: () => void
   canceling: boolean
 }) {
+  const url = signInURL(login.url)
   return (
     <div className="space-y-3 rounded-md border border-border p-3">
       <p className="text-sm">
         {login.state === 'starting' ? 'Starting claude for ' : 'Waiting for you to finish signing in to '}
         <span className="font-medium">{login.label}</span>. <Countdown expiresAt={login.expires_at} /> left.
       </p>
-      {login.url && (
+      {login.url && !url && (
+        <p className="text-xs text-destructive">
+          The sign-in address is not one of Anthropic's, so it was not opened. Cancel, and check the server's log.
+        </p>
+      )}
+      {url && (
         <p className="text-xs text-muted-foreground">
           {popupBlocked ? 'The browser blocked the new tab. ' : 'The sign-in page opened in a new tab. '}
-          <a href={login.url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-primary underline">
+          <a href={url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-primary underline">
             Open the sign-in page
             <ExternalLink className="size-3" />
           </a>
@@ -162,8 +167,9 @@ export default function ClaudeLoginCard({
   const login = info?.login
 
   useEffect(() => {
-    if (login?.state === 'waiting' && login.url && tab.current && !tabSent.current) {
-      tab.current.location.href = login.url
+    const url = signInURL(login?.url)
+    if (login?.state === 'waiting' && url && tab.current && !tabSent.current) {
+      tab.current.location.href = url
       tabSent.current = true
     }
     if (loginActive(login)) watched.current = login?.id

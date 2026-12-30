@@ -100,6 +100,9 @@ func makeImportEngagement(store Store) Tool {
 			if err != nil {
 				return errResult(err.Error()), nil
 			}
+			if err := recordTaskText(ctx, store, explorationID, "import_engagement set the engagement's goal and description", "goal", "description"); err != nil {
+				return errResult(fmt.Sprintf("engagement %d imported, but not marked as an agent's: %s", taskID, err)), nil
+			}
 
 			out := map[string]any{
 				"task_id":        taskID,

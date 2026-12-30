@@ -5,6 +5,16 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+
+	"github.com/SREsAreHumanToo/ARTEX-CC/tools"
+)
+
+// PostgreSQL checks every condition of a filter against each partial index of
+// assets, so planning takes time and memory that grow with the square of the
+// number of terms.
+const (
+	maxDSLBytes = 8 << 10
+	maxDSLTerms = 200
 )
 
 const (
@@ -103,9 +113,9 @@ func tokenize(input string) []token {
 		var sb strings.Builder
 		for i < len(runes) && !unicode.IsSpace(runes[i]) &&
 			runes[i] != '(' && runes[i] != ')' &&
-			runes[i] != '=' && runes[i] != '!' &&
-			runes[i] != '>' && runes[i] != '<' &&
+			runes[i] != '=' && runes[i] != '>' && runes[i] != '<' &&
 			runes[i] != '\'' && runes[i] != '"' &&
+			(runes[i] != '!' || i+1 >= len(runes) || runes[i+1] != '=') &&
 			(runes[i] != '|' || i+1 >= len(runes) || runes[i+1] != '|') {
 			sb.WriteRune(runes[i])
 			i++
@@ -377,12 +387,29 @@ func (p *dslParser) bareFieldSearch(field, op, value string) string {
 	return p.bareTextSearch(combined)
 }
 
+// countTerms counts comparisons and bare words.
+func countTerms(tokens []token) int {
+	n := 0
+	for i, t := range tokens {
+		if (t.kind == tokenWord || t.kind == tokenQuoted) && (i == 0 || tokens[i-1].kind != tokenOp) {
+			n++
+		}
+	}
+	return n
+}
+
 func buildDSLWhere(filter string) (string, []any, error) {
 	filter = strings.TrimSpace(filter)
 	if filter == "" {
 		return "TRUE", nil, nil
 	}
+	if len(filter) > maxDSLBytes {
+		return "", nil, fmt.Errorf("%w: it has %d bytes, and at most %d are allowed", tools.ErrFilterTooLarge, len(filter), maxDSLBytes)
+	}
 	tokens := tokenize(filter)
+	if n := countTerms(tokens); n > maxDSLTerms {
+		return "", nil, fmt.Errorf("%w: it has %d terms, and at most %d are allowed", tools.ErrFilterTooLarge, n, maxDSLTerms)
+	}
 	parser := &dslParser{tokens: tokens, nextParam: 0}
 	clause, err := parser.parseExpr()
 	if err != nil {

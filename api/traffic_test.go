@@ -177,3 +177,21 @@ func TestHandleTCPStreams(t *testing.T) {
 		t.Errorf("bindings = %s", raw)
 	}
 }
+
+func TestHandleTraffic_LongSearch(t *testing.T) {
+	tr, err := traffic.Open(t.TempDir(), "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { tr.Close() })
+	h := New(&mockStore{}, tr, 1, 10).Handler()
+	for _, name := range []string{"q", "body", "path", "host", "identity"} {
+		for size, want := range map[int]int{10000: http.StatusOK, 10001: http.StatusBadRequest} {
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/traffic?"+name+"="+strings.Repeat("a", size), nil))
+			if rec.Code != want || (want != http.StatusOK && !strings.Contains(rec.Body.String(), "at most 10000")) {
+				t.Errorf("%s of %d characters = %d %s, want %d", name, size, rec.Code, rec.Body, want)
+			}
+		}
+	}
+}

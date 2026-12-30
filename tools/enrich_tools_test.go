@@ -122,6 +122,48 @@ func TestEnrichServiceBadSchemes(t *testing.T) {
 	}
 }
 
+type askedScopeStore struct {
+	mockStore
+	asked []string
+}
+
+func (m *askedScopeStore) IsInScope(_ context.Context, _ int64, target string) (bool, string, string, error) {
+	m.asked = append(m.asked, target)
+	return false, "", "", nil
+}
+
+func TestEnrichServiceTakesOneHost(t *testing.T) {
+	t.Parallel()
+	ms := &askedScopeStore{}
+	reg := NewRegistry()
+	RegisterEnrichTools(reg, ms, 1)
+	tool, _ := reg.Lookup("enrich_service")
+	run := func(host string) Result {
+		r, err := tool.Run(context.Background(), json.RawMessage(fmt.Sprintf(`{"host":%q,"port":80}`, host)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	for _, host := range []string{"example.com/login", "https://example.com", "example.com:80", "two words", "10.0.0.0/24"} {
+		if r := run(host); !r.IsError || !strings.Contains(r.Content, "on its own") {
+			t.Errorf("host %q: %s, want it refused", host, r.Content)
+		}
+	}
+	if len(ms.asked) != 0 {
+		t.Errorf("scope asked for %q", ms.asked)
+	}
+	if r := run(" example.com "); !strings.Contains(r.Content, "out of scope") || len(ms.asked) != 1 || ms.asked[0] != "example.com" {
+		t.Errorf("%s, scope asked for %q, want example.com", r.Content, ms.asked)
+	}
+	for _, host := range []string{"2001:db8::1", "[2001:db8::1]"} {
+		ms.asked = nil
+		if r := run(host); !strings.Contains(r.Content, "out of scope") || len(ms.asked) != 1 || ms.asked[0] != "2001:db8::1" {
+			t.Errorf("%s: %s, scope asked for %q", host, r.Content, ms.asked)
+		}
+	}
+}
+
 type hostScopeStore struct {
 	mockStore
 	allowed string

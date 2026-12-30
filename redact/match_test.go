@@ -61,7 +61,7 @@ func TestValueSpansMatchSearchingOneByOne(t *testing.T) {
 		for range r.Intn(6) {
 			value += values[r.Intn(len(values))] + text(r.Intn(3))
 		}
-		got, want := c.valueSpans(value), valueSpansOneByOne(c, value)
+		got, want := c.valueSpans(value, nil), valueSpansOneByOne(c, value)
 		if !slices.Equal(got, want) {
 			t.Fatalf("values %q in %q: got %v, want %v", c.values, value, got, want)
 		}

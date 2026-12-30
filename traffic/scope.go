@@ -15,9 +15,8 @@ import (
 	"strings"
 	"unicode"
 
-	"golang.org/x/net/idna"
-
 	"github.com/SREsAreHumanToo/ARTEX-CC/audit"
+	"github.com/SREsAreHumanToo/ARTEX-CC/internal/hostname"
 	mproxy "github.com/lqqyt2423/go-mitmproxy/proxy"
 )
 
@@ -108,12 +107,9 @@ func allowEntry(e string) (string, bool) {
 		return net.JoinHostPort(host, port), true
 	}
 	wild := strings.HasPrefix(host, "*.")
-	name := strings.ToLower(strings.TrimSuffix(strings.TrimPrefix(host, "*."), "."))
-	if name == "" || strings.ContainsAny(name, "*/:[]") {
+	name := hostname.ASCII(strings.TrimPrefix(host, "*."))
+	if name == "" || strings.ContainsAny(name, "*/:[]") || strings.ContainsFunc(name, func(r rune) bool { return r > unicode.MaxASCII }) {
 		return "", false
-	}
-	if a, err := idna.Lookup.ToASCII(name); err == nil {
-		name = a
 	}
 	if wild {
 		return "*." + name, true
@@ -342,9 +338,9 @@ func (t *Traffic) gateRequest(f *mproxy.Flow) bool {
 // intercepted tunnel that is the CONNECT target, whatever the Host header
 // or :authority names, except for three requests go-mitmproxy sends
 // elsewhere: a WebSocket upgrade, dialed afresh to its Host header's host
-// (port 443 unless it names one); an absolute http:// URL inside a TLS
-// tunnel, sent over a connection of its own; and a plain-HTTP request naming
-// another host, which otherUpstream sends over a separate client.
+// (port 443 unless it names one); and an absolute http:// URL inside a TLS
+// tunnel and a plain-HTTP request naming another host, which otherUpstream
+// sends over a separate client.
 func (t *Traffic) destination(f *mproxy.Flow) (host string, port int, connect string) {
 	u := f.Request.URL
 	connect = t.tunnelConnect(f)
@@ -358,7 +354,7 @@ func (t *Traffic) destination(f *mproxy.Flow) (host string, port int, connect st
 		}
 		return ws.Hostname(), portOf(ws), connect
 	}
-	if (f.ConnContext.ClientConn.Tls && strings.EqualFold(u.Scheme, "http")) || otherUpstream(f) {
+	if otherUpstream(f) {
 		return u.Hostname(), portOf(u), connect
 	}
 	h, p, err := net.SplitHostPort(connect)
@@ -411,7 +407,7 @@ func sameAuthority(hostport, host string, port int) bool {
 // dedup key of its own when the host is a near miss, so that neither a near
 // miss nor an unrelated host counts as a repeat of the other.
 func (t *Traffic) alertScope(host string, port int, v egressVerdict, attr Attribution) {
-	reason := host + " is outside the scope"
+	reason := audit.CutHost(host) + " is outside the scope"
 	if host == "" {
 		reason = "a destination with no host is outside the scope"
 	}
@@ -443,6 +439,7 @@ func (t *Traffic) alertDestination(a audit.Alert, host string, port int, v egres
 	}
 	v.addAttrs(a.Attrs)
 	serverAttrs(a.Attrs, host, port)
+	a.Attrs["server.address"] = audit.CutHost(host)
 	attributionAttrs(a.Attrs, attr)
 	a.Domain, a.Variant, a.Host = audit.RegisteredDomain(host), cmp.Or(a.Variant, v.action), canonicalHost(host)
 	if a.Domain == "" && host != "" {

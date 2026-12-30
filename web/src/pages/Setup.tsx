@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import { Check } from 'lucide-react'
 import { AuthChecking, AuthError, AuthShell } from '../components/AuthShell'
 import { PasswordInput } from '../components/PasswordInput'
@@ -27,6 +27,7 @@ export default function Setup() {
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
   const [checking, setChecking] = useState(true)
+  const [loginOff, setLoginOff] = useState(false)
   const [confirmLeft, setConfirmLeft] = useState(false)
   const longEnough = password.length >= MIN_LENGTH
   const mismatch = confirmLeft && confirm !== '' && confirm !== password
@@ -37,8 +38,9 @@ export default function Setup() {
 
   useEffect(() => {
     checkAuthStatus()
-      .then(({ initialized }) => {
-        if (initialized) navigate('/login', { replace: true })
+      .then(({ initialized, auth_required }) => {
+        if (!auth_required) setLoginOff(true)
+        else if (initialized) navigate('/login', { replace: true })
       })
       .catch(() => setError(SERVER_UNREACHABLE))
       .finally(() => setChecking(false))
@@ -62,6 +64,16 @@ export default function Setup() {
   }
 
   if (checking) return <AuthChecking label="Checking setup status" />
+
+  if (loginOff) {
+    return (
+      <AuthShell title="Login is off" description="This server does not ask for a password. To require one, restart it with --auth; it then prints how to log in.">
+        <Button className="h-10 w-full" asChild>
+          <Link to="/">Go to the Dashboard</Link>
+        </Button>
+      </AuthShell>
+    )
+  }
 
   return (
     <AuthShell title="Set a password" description="Choose a password to protect this ARTEX-CC instance.">

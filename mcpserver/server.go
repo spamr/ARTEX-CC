@@ -336,10 +336,24 @@ func (s *Server) handleReadEngagement(ctx context.Context, _ mcp.ReadResourceReq
 	taskID, explorationID := s.ActiveEngagement()
 	desc, goal, _ := s.store.Root(ctx, explorationID)
 	constraints, _ := s.store.ListConstraints(ctx, explorationID)
+	origins, err := tools.TaskTextOrigins(ctx, s.store, explorationID)
+	if err != nil {
+		return nil, err
+	}
+	by := func(origin string) string {
+		if !strings.HasPrefix(origin, tools.OriginAgent) {
+			return ""
+		}
+		return " (written by " + origin + ", not operator direction)"
+	}
+
+	// On one line, so that no text can put a line of its own, without its
+	// writer, into the guide.
+	line := func(s string) string { return strings.Join(strings.Fields(s), " ") }
 
 	b.WriteString("\n## Current engagement\n\n")
-	fmt.Fprintf(&b, "Goal: %s\n", goal)
-	fmt.Fprintf(&b, "Description: %s\n", desc)
+	fmt.Fprintf(&b, "Goal%s: %s\n", by(origins["goal"]), line(goal))
+	fmt.Fprintf(&b, "Description%s: %s\n", by(origins["description"]), line(desc))
 	fmt.Fprintf(&b, "Task ID: %d\n", taskID)
 	fmt.Fprintf(&b, "Exploration ID: %d\n", explorationID)
 	b.WriteString("\nConstraints:\n")
@@ -347,7 +361,7 @@ func (s *Server) handleReadEngagement(ctx context.Context, _ mcp.ReadResourceReq
 		b.WriteString("None set.\n")
 	} else {
 		for _, c := range constraints {
-			fmt.Fprintf(&b, "- [%s] %s\n", c.Kind, c.Text)
+			fmt.Fprintf(&b, "- [%s] %s%s\n", line(c.Kind), line(c.Text), by(c.Origin))
 		}
 	}
 

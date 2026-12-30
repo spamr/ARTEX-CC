@@ -20,7 +20,9 @@ import { freshRow, useFreshIds } from '../hooks/useFreshIds'
 import { useParamSync } from '../hooks/useParamSync'
 import { type TrafficFilters, useTraffic, useTrafficDetail } from '../hooks/useTraffic'
 import { toast } from 'sonner'
+import { buildCurl } from '../lib/curl'
 import { exportTrafficCSV } from '../lib/export'
+import { indentedJson } from '../lib/json-text'
 import { selectedRow } from '../lib/status'
 import type { TrafficExchange, TrafficPage } from '../lib/types'
 import { cn, formatBytes } from '../lib/utils'
@@ -384,7 +386,7 @@ function Exchanges(detailHeight: DetailHeight) {
         >
           {detail.data ? (
             <div className="flex min-h-0 flex-1 divide-border md:divide-x">
-              <HttpPanel label="Request" content={detail.data.request} showCurl className={cn('md:pl-3', pane !== 'request' && 'max-md:hidden')} />
+              <HttpPanel label="Request" content={detail.data.request} url={detail.data.url} className={cn('md:pl-3', pane !== 'request' && 'max-md:hidden')} />
               <HttpPanel label="Response" content={detail.data.response} className={cn('md:pr-3', pane !== 'response' && 'max-md:hidden')} />
             </div>
           ) : detail.error ? (
@@ -422,10 +424,10 @@ function shortContentType(ct: string): string {
   return base.replace('application/', '').replace('text/', '')
 }
 
-function HttpPanel({ label, content, showCurl, className }: { label: string; content: string; showCurl?: boolean; className?: string }) {
+function HttpPanel({ label, content, url, className }: { label: string; content: string; url?: string; className?: string }) {
   const [copied, setCopied] = useState(false)
   const [copiedCurl, setCopiedCurl] = useState(false)
-  const formatted = useMemo(() => formatHttp(content), [content])
+  const { shown, note } = useMemo(() => formatHttp(content), [content])
 
   const copy = useCallback(() => {
     navigator.clipboard.writeText(content).then(() => {
@@ -436,22 +438,31 @@ function HttpPanel({ label, content, showCurl, className }: { label: string; con
   }, [content])
 
   const copyCurl = useCallback(() => {
-    const cmd = buildCurl(content)
-    if (!cmd) return
-    navigator.clipboard.writeText(cmd).then(() => {
+    const curl = buildCurl({ url: url ?? '', request: content })
+    if ('error' in curl) {
+      toast.error(`No curl command for this request: ${curl.error}`)
+      return
+    }
+    navigator.clipboard.writeText(curl.command).then(() => {
       setCopiedCurl(true)
       setTimeout(() => setCopiedCurl(false), 1500)
-      toast.success('Copied curl command')
+      toast.success('Copied curl command for bash, zsh or sh')
     })
-  }, [content])
+  }, [content, url])
 
   return (
     <div className={cn('flex min-w-0 flex-1 flex-col', className)}>
       <div className="flex items-center justify-between px-3 py-1">
         <span className="text-xs font-medium text-muted-foreground">{label}</span>
         <div className="flex items-center gap-1">
-          {showCurl && (
-            <Button variant="ghost" size="xs" onClick={copyCurl} aria-label="Copy as curl">
+          {url !== undefined && (
+            <Button
+              variant="ghost"
+              size="xs"
+              onClick={copyCurl}
+              aria-label="Copy as curl"
+              title="Copy as a curl command for bash, zsh or sh. Do not paste it into PowerShell, cmd or fish, which read the quotes differently."
+            >
               <Terminal />
               {copiedCurl ? 'Copied' : 'curl'}
             </Button>
@@ -463,39 +474,50 @@ function HttpPanel({ label, content, showCurl, className }: { label: string; con
         </div>
       </div>
       <div className="min-h-0 flex-1 overflow-auto px-3 pb-3">
+        {note && <p className="pb-1 text-xs text-muted-foreground">{note}</p>}
         <pre className="font-mono text-xs leading-relaxed whitespace-pre-wrap break-all">
-          {formatted}
+          {shown}
         </pre>
       </div>
     </div>
   )
 }
 
-function formatHttp(raw: string): React.ReactNode {
-  if (!raw) return <span className="text-muted-foreground">Empty</span>
+// Drawing more than this at once freezes the page.
+const MAX_SHOWN = 300_000
+// Ordering text that changes direction takes many times the memory.
+const MAX_BIDI_SHOWN = 30_000
+const BIDI = /[\u0590-\u08FF\u200E\u200F\u202A-\u202E\u2066-\u2069\uFB1D-\uFDFF\uFE70-\uFEFC\u{10800}-\u{10FFF}\u{1E800}-\u{1EFFF}]/u
+const MAX_HEADER_LINES = 1000
 
-  const headerEnd = raw.indexOf('\r\n\r\n')
-  const splitPos = headerEnd >= 0 ? headerEnd : raw.indexOf('\n\n')
+function formatHttp(raw: string): { shown: React.ReactNode; note?: string } {
+  if (!raw) return { shown: <span className="text-muted-foreground">Empty</span> }
+  const max = BIDI.test(raw) ? MAX_BIDI_SHOWN : MAX_SHOWN
+  if (raw.length > max) {
+    return { shown: raw.slice(0, max), note: `Showing the first ${max.toLocaleString()} characters. Copy takes all of it.` }
+  }
 
-  if (splitPos < 0) return highlightHeaders(raw)
+  const end = /\r?\n\r?\n/.exec(raw)
+  if (!end) return { shown: highlightHeaders(raw) }
 
-  const headers = raw.slice(0, splitPos)
-  const body = raw.slice(splitPos).replace(/^[\r\n]+/, '')
-
-  return (
-    <>
-      {highlightHeaders(headers)}
-      {'\n'}
-      {body ? formatBody(body) : null}
-    </>
-  )
+  const { body, note } = formatBody(raw.slice(end.index + end[0].length).replace(/^[\r\n]+/, ''))
+  return {
+    shown: (
+      <>
+        {highlightHeaders(raw.slice(0, end.index))}
+        {'\n'}
+        {body}
+      </>
+    ),
+    note,
+  }
 }
 
 function highlightHeaders(text: string): React.ReactNode {
   const lines = text.split(/\r?\n/)
   return (
     <>
-      {lines.map((line, i) => {
+      {lines.slice(0, MAX_HEADER_LINES).map((line, i) => {
         if (i === 0) {
           const reqMatch = line.match(/^(GET|POST|PUT|DELETE|PATCH|OPTIONS|HEAD)\s+(\S+)\s*(HTTP\/\S+)?$/)
           if (reqMatch) {
@@ -537,25 +559,27 @@ function highlightHeaders(text: string): React.ReactNode {
         }
         return <span key={i}>{line}{'\n'}</span>
       })}
+      {lines.length > MAX_HEADER_LINES && `${lines.slice(MAX_HEADER_LINES).join('\n')}\n`}
     </>
   )
 }
 
-function formatBody(body: string): React.ReactNode {
+function formatBody(body: string): { body: React.ReactNode; note?: string } {
   const trimmed = body.trim()
-  if (!trimmed) return null
+  if (!trimmed) return { body: null }
 
-  if ((trimmed.startsWith('{') || trimmed.startsWith('[')) && (trimmed.endsWith('}') || trimmed.endsWith(']'))) {
+  let note
+  if (/^[{[]/.test(trimmed) && /[}\]]$/.test(trimmed)) {
     try {
-      const parsed = JSON.parse(trimmed)
-      const pretty = JSON.stringify(parsed, null, 2)
-      return highlightJson(pretty)
+      const pretty = indentedJson(JSON.parse(trimmed))
+      if (pretty !== undefined) return { body: highlightJson(pretty) }
+      note = 'The JSON body is too large or nested too deeply to format, so it is shown as recorded.'
     } catch {
       // not valid JSON
     }
   }
 
-  return <span className="text-foreground">{body}</span>
+  return { body: <span className="text-foreground">{body}</span>, note }
 }
 
 function highlightJson(json: string): React.ReactNode {
@@ -586,30 +610,6 @@ function highlightJsonValue(value: string): React.ReactNode {
   if (trimmed === 'null') return <><span className="text-rose-700 dark:text-rose-400">{trimmed}</span><span className="text-muted-foreground">{trailing}</span></>
   if (/^-?\d/.test(trimmed)) return <><span className="text-blue-700 dark:text-blue-400">{trimmed}</span><span className="text-muted-foreground">{trailing}</span></>
   return <span className="text-muted-foreground">{value}</span>
-}
-
-function buildCurl(request: string): string {
-  const lines = request.split(/\r?\n/)
-  if (lines.length === 0) return ''
-  const [method, path] = lines[0].split(' ')
-  if (!method || !path) return ''
-  const hostLine = lines.find(l => l.toLowerCase().startsWith('host:'))
-  const host = hostLine?.split(':').slice(1).join(':').trim() ?? ''
-  const scheme = /(?:^|:)443$/.test(host) ? 'https' : 'http'
-  const url = `${scheme}://${host}${path}`
-
-  const esc = (s: string) => s.replace(/'/g, "'\\''")
-
-  const headers = lines.slice(1).filter(l => l.includes(':') && !l.toLowerCase().startsWith('host:'))
-  const headerFlags = headers.map(h => `-H '${esc(h)}'`).join(' ')
-
-  const bodyStart = request.indexOf('\r\n\r\n')
-  const body = bodyStart >= 0 ? request.slice(bodyStart + 4).trim() : ''
-
-  let cmd = `curl -X ${method} '${esc(url)}'`
-  if (headerFlags) cmd += ` ${headerFlags}`
-  if (body) cmd += ` -d '${esc(body)}'`
-  return cmd
 }
 
 function escapeRegex(s: string): string {

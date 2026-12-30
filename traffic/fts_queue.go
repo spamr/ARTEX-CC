@@ -1,6 +1,8 @@
 package traffic
 
 import (
+	"context"
+	"errors"
 	"log/slog"
 	"sync"
 	"time"
@@ -27,7 +29,7 @@ type ftsJob struct {
 // ftsQueue writes the full-text index on one background goroutine. Trigram
 // indexing is almost all of the cost of recording a large text body, and the
 // proxy records before it replies, so inline indexing held the client for it.
-// The text waits in ex_fts_pending, so jobs are only (rowid, id). bodyFilter
+// The text waits in ex_fts_pending, so jobs are only (rowid, id). awaitIndex
 // calls wait, so a body search still sees every exchange recorded before it.
 type ftsQueue struct {
 	t      *Traffic
@@ -87,26 +89,25 @@ func (q *ftsQueue) add(j ftsJob) {
 }
 
 // wait returns once every job queued before the call has been indexed, the
-// queue is closed, or ftsWaitLimit has passed.
-func (q *ftsQueue) wait() {
+// queue is closed, ctx is done or ftsWaitLimit has passed.
+func (q *ftsQueue) wait(ctx context.Context) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	target := q.queued
 	if q.done >= target {
 		return
 	}
-	expired := false
-	timer := time.AfterFunc(ftsWaitLimit, func() {
+	ctx, cancel := context.WithTimeout(ctx, ftsWaitLimit)
+	defer cancel()
+	defer context.AfterFunc(ctx, func() {
 		q.mu.Lock()
-		expired = true
 		q.cond.Broadcast()
 		q.mu.Unlock()
-	})
-	defer timer.Stop()
-	for q.done < target && !q.closed && !expired {
+	})()
+	for q.done < target && !q.closed && ctx.Err() == nil {
 		q.cond.Wait()
 	}
-	if expired {
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		slog.Warn("search ran before the full-text index caught up", "pending", target-q.done)
 	}
 }

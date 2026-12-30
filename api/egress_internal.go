@@ -11,6 +11,7 @@ import (
 
 	"github.com/SREsAreHumanToo/ARTEX-CC/audit"
 	"github.com/SREsAreHumanToo/ARTEX-CC/tools"
+	"github.com/SREsAreHumanToo/ARTEX-CC/traffic"
 )
 
 var errNoLookup = errors.New("no lookup")
@@ -42,10 +43,6 @@ var internalText = map[string]string{
 }
 
 var interfaceAddrs = net.InterfaceAddrs
-
-// awsMetadataV6 is the IPv6 address of the AWS instance metadata service,
-// which is not link-local.
-var awsMetadataV6 = netip.MustParseAddr("fd00:ec2::254")
 
 // InternalDrop is an address a domain rule's name resolved to that is not
 // allowed directly, because it is internal to ARTEX's host and no IP or CIDR
@@ -99,7 +96,7 @@ func (f *internalFilter) internalReason(ctx context.Context, lookup func(context
 		switch {
 		case a.IsLoopback():
 			return InternalLoopback
-		case a.IsLinkLocalUnicast(), a == awsMetadataV6:
+		case traffic.LinkLocalOrMetadata(a):
 			return InternalLinkLocal
 		case a.IsUnspecified(), a.IsMulticast():
 			return InternalMulticast

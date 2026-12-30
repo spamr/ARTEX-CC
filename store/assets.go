@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/SREsAreHumanToo/ARTEX-CC/internal/hostname"
 	"github.com/SREsAreHumanToo/ARTEX-CC/tools"
 	"golang.org/x/net/publicsuffix"
 )
@@ -76,7 +77,7 @@ type AssetInput struct {
 }
 
 func DomainKey(fqdn string) string {
-	return strings.TrimSuffix(strings.ToLower(strings.TrimSpace(fqdn)), ".")
+	return strings.TrimSuffix(hostname.Lower(strings.TrimSpace(fqdn)), ".")
 }
 
 // NormalizeAssetURL is the canonical form asset URLs are stored and looked up
@@ -89,7 +90,7 @@ func NormalizeAssetURL(raw string) string {
 		return raw
 	}
 	scheme := strings.ToLower(u.Scheme)
-	host := strings.ToLower(u.Hostname())
+	host := hostname.Lower(u.Hostname())
 	port := u.Port()
 	if (scheme == "http" && port == "80") || (scheme == "https" && port == "443") {
 		port = ""
@@ -573,6 +574,8 @@ func (s *Store) ListAssets(ctx context.Context, filter tools.AssetFilter) ([]too
 	nextParam++
 	where := " WHERE " + strings.Join(conditions, " AND ")
 
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
 	var total int
 	if err := s.QueryRowContext(ctx, "SELECT COUNT(*) FROM assets"+where, args...).Scan(&total); err != nil {
 		return nil, 0, err
@@ -805,12 +808,11 @@ func (s *Store) ListUntestedAssets(ctx context.Context, taskID int64, assetType 
 func (sc *Scope) coversAny(targets ...string) bool {
 	named := false
 	for _, t := range targets {
-		host := extractScopeTarget(t)
-		if host == "" {
+		if strings.TrimSpace(t) == "" {
 			continue
 		}
 		named = true
-		if sc.Check(host).InScope {
+		if sc.Open() || sc.Check(extractScopeTarget(t)).InScope {
 			return true
 		}
 	}

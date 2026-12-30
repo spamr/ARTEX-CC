@@ -72,6 +72,11 @@ func (s *Store) OOBTokenTask(ctx context.Context, uniqueID string) (int64, error
 	return taskID, err
 }
 
+// oobHostChars are the characters of a plain host name. Anything else, such as
+// an address with a zone or a path, can lead a client to another host than the
+// one it ends in.
+const oobHostChars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_."
+
 // OOBHostMinted reports whether host is a full out-of-band name this engagement
 // minted with oob_url: the exact subdomain.domain, or any name under it. The
 // scope gate allows such a host even when it is not in the approved scope, so an
@@ -81,10 +86,12 @@ func (s *Store) OOBTokenTask(ctx context.Context, uniqueID string) (int64, error
 // minted under, so a minted label in front of any other domain (MINTED.evil.com)
 // is not allowed, and the interactsh domain on its own is not either.
 func (s *Store) OOBHostMinted(ctx context.Context, taskID int64, host string) (bool, error) {
-	host = strings.ToLower(strings.Trim(strings.TrimSpace(utf8Clean(host)), "."))
-	if host == "" || taskID <= 0 {
+	host = strings.Trim(strings.TrimSpace(host), ".")
+	// Before lowercasing, which turns some other letters into ASCII ones.
+	if host == "" || taskID <= 0 || strings.Trim(host, oobHostChars) != "" {
 		return false, nil
 	}
+	host = strings.ToLower(host)
 	labels := strings.Split(host, ".")
 	rows, err := s.QueryContext(ctx,
 		`SELECT subdomain, domain FROM oob_tokens WHERE task_id = $1 AND domain <> '' AND subdomain = ANY($2)`,

@@ -171,6 +171,9 @@ func (m *mockStore) ListScopeEntries(context.Context, int64) ([]tools.ScopeEntry
 }
 func (m *mockStore) ApproveScopeEntry(context.Context, int64, string, int64) error { return nil }
 func (m *mockStore) DeleteScopeEntry(context.Context, int64, string, int64) error  { return nil }
+func (m *mockStore) AddTaskScopes(_ context.Context, _ int64, entries []tools.ScopeInput, _, _ string) ([]tools.ScopeResult, error) {
+	return make([]tools.ScopeResult, len(entries)), nil
+}
 func (m *mockStore) AddTaskScope(context.Context, int64, string, string, string, string) (bool, error) {
 	return false, nil
 }

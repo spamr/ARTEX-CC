@@ -190,6 +190,10 @@ func (a *API) handleWorkspaceWrite(w http.ResponseWriter, r *http.Request) {
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
+	if errors.Is(err, os.ErrDeadlineExceeded) {
+		writeError(w, http.StatusRequestTimeout, "the upload stalled")
+		return
+	}
 	if err != nil {
 		workspaceError(w, err)
 		return

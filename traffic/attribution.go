@@ -296,15 +296,37 @@ func scanAttribution(identity, client sql.NullString, tagValid sql.NullBool) Att
 	return a
 }
 
-const metaColumns = `id,ts,host,method,url_template,url,status,content_type,resp_len,path,` + rewrittenExistsSQL + `,identity,tag_valid,client_addr`
+// metaColumns are the columns of a list, and detailColumns those of one
+// exchange, whose URL is whole.
+var (
+	metaColumns   = metaColumnsWith(listColumn("url"))
+	detailColumns = metaColumnsWith("url")
+)
 
-func scanMeta(r interface{ Scan(...any) error }) (ExchangeMeta, error) {
+func metaColumnsWith(url string) string {
+	return `id,ts,` + listColumn("host") + `,` + listColumn("method") + `,` + listColumn("url_template") + `,` + url + `,status,` + listColumn("content_type") +
+		`,resp_len,path,` + rewrittenExistsSQL + `,identity,tag_valid,client_addr`
+}
+
+func scanMeta(r interface{ Scan(...any) error }, list bool) (ExchangeMeta, error) {
 	var m ExchangeMeta
 	var identity, client sql.NullString
 	var tagValid sql.NullBool
 	err := r.Scan(&m.ID, &m.TS, &m.Host, &m.Method, &m.URLTemplate, &m.URL, &m.Status, &m.ContentType, &m.RespLen, &m.Path, &m.Rewritten,
 		&identity, &tagValid, &client)
 	m.Attribution = scanAttribution(identity, client, tagValid)
+	for _, f := range []struct {
+		name  string
+		value *string
+	}{{"host", &m.Host}, {"method", &m.Method}, {"url_template", &m.URLTemplate}, {"url", &m.URL}, {"content_type", &m.ContentType}} {
+		if f.name == "url" && !list {
+			continue
+		}
+		var cut bool
+		if *f.value, cut = cutField(*f.value); cut {
+			m.Cut = append(m.Cut, f.name)
+		}
+	}
 	return m, err
 }
 

@@ -7,7 +7,12 @@ import (
 	"strconv"
 )
 
-const maxBodyBytes = 1 << 20
+const (
+	maxBodyBytes = 1 << 20
+	// maxAuthBodyBytes caps bodies that hold only passwords and a setup token,
+	// which are read before any login.
+	maxAuthBodyBytes = 4 << 10
+)
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
@@ -23,6 +28,10 @@ func writeError(w http.ResponseWriter, status int, msg string) {
 
 func decodeBody(r *http.Request, v any) error {
 	return json.NewDecoder(http.MaxBytesReader(nil, r.Body, maxBodyBytes)).Decode(v)
+}
+
+func decodeAuthBody(r *http.Request, v any) error {
+	return json.NewDecoder(http.MaxBytesReader(nil, r.Body, maxAuthBodyBytes)).Decode(v)
 }
 
 func pathID(r *http.Request, name string) (int64, error) {

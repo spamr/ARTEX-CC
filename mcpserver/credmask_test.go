@@ -47,6 +47,10 @@ func (c *credStore) Root(context.Context, int64) (string, string, error) {
 	return "staging app, admin login Tr0ub4dor&3", "Pentest app.example", nil
 }
 
+func (*credStore) ListNodes(context.Context, int64, string, int) ([]tools.Node, error) {
+	return nil, nil
+}
+
 func (c *credStore) ListConstraints(context.Context, int64) ([]tools.Constraint, error) {
 	return []tools.Constraint{{ID: 1, Kind: "rule", Text: "do not change the password Tr0ub4dor&3"}}, nil
 }
@@ -215,6 +219,71 @@ func TestToolResultsWithheldWhenPasswordsUnlisted(t *testing.T) {
 	}
 }
 
+func TestPasswordsCutShortAreMasked(t *testing.T) {
+	t.Parallel()
+	const password = "Pä55-Horse/Battery<9"
+	srv := credServer(&credStore{creds: []tools.Credential{{Password: password}}}, WithMaskCredentials(true))
+	mask := func(text string) string {
+		res := srv.maskCredentials(t.Context(), mcp.CallToolRequest{}, []int64{1}, "echo", mcp.NewToolResultText(text))
+		return res.Content[0].(mcp.TextContent).Text
+	}
+	for _, mark := range []string{"... [truncated, 4102 bytes total]", "\n... [truncated, 40000 bytes total] ...\nnext", "\n…[truncated] @blob sha256:00", "…"} {
+		for n := 1; n < len(password); n++ {
+			want := "login [REDACTED:credential]"
+			if n == 2 {
+				want += password[1:2] // half of the ä
+			}
+			if got := mask("login " + password[:n] + mark); got != want+mark {
+				t.Errorf("%d bytes before %q: %q", n, mark, got)
+			}
+			doc, _ := json.Marshal(map[string]string{"text": "login " + password[:n] + mark})
+			var out map[string]string
+			if err := json.Unmarshal([]byte(mask(string(doc))), &out); err != nil || !strings.HasPrefix(out["text"], "login [REDACTED:credential]") || strings.Contains(out["text"], "P") {
+				t.Errorf("%d bytes before %q in JSON: %q, %v", n, mark, out["text"], err)
+			}
+		}
+	}
+	for _, text := range []string{"login Pä55-Ho, and more", "x... [truncated, 9 bytes total]", "Horse… and more", "aP… and P… x"} {
+		if got := mask(text); got != text {
+			t.Errorf("%q became %q", text, got)
+		}
+	}
+}
+
+func TestMaskingStopsWithTheRequest(t *testing.T) {
+	t.Parallel()
+	srv := credServer(&credStore{creds: testCreds}, WithMaskCredentials(true))
+	ctx, cancel := context.WithCancel(t.Context())
+	e, err := srv.credentialMasker(ctx, []int64{1}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := maskText(e, "x Tr0ub4dor&3"); got != "x [REDACTED:credential]" {
+		t.Fatalf("got %q", got)
+	}
+	cancel()
+	if got := maskText(e, "x Tr0ub4dor&3"); got != "[redaction-skipped]" {
+		t.Errorf("after the request ended: %q", got)
+	}
+}
+
+func TestResultsWithheldOnceTheRequestEnded(t *testing.T) {
+	t.Parallel()
+	srv := credServer(&credStore{creds: []tools.Credential{{Password: "Tr0ub4dor&3"}}}, WithMaskCredentials(true))
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	for _, text := range []string{"login Tr0ub4dor&3", `{"password": "Tr0ub4dor&3"}`} {
+		res := srv.maskCredentials(ctx, mcp.CallToolRequest{}, []int64{1}, "echo", mcp.NewToolResultText(text))
+		got := res.Content[0].(mcp.TextContent).Text
+		if !res.IsError || !strings.HasPrefix(got, "[redaction-skipped] ") || strings.Contains(got, "Tr0ub4dor") {
+			t.Errorf("%s: %q", text, got)
+		}
+	}
+	if got, err := srv.maskResourceText(ctx, 1, "login Tr0ub4dor&3"); err == nil || got != "" {
+		t.Errorf("resource: %q, %v", got, err)
+	}
+}
+
 func TestToolResultsMaskedForTheEngagementTheCallStartedIn(t *testing.T) {
 	t.Parallel()
 	st := &credStore{byTask: map[int64][]tools.Credential{
@@ -264,6 +333,7 @@ func TestSwitchEngagementMaskedWithBothEngagementsPasswords(t *testing.T) {
 	}}
 	srv := New(tools.NewRegistry(), WithEngagement(st, 1, 1), WithMaskCredentials(true))
 	got, isErr := callTextArgs(t, srv, "switch_engagement", `{"task_id":2}`)
+	got, _, _ = strings.Cut(got, "\n\n")
 	want := "switched to engagement 2 (exploration 2): log in as admin with [REDACTED:credential], not [REDACTED:credential]"
 	if got != want || isErr {
 		t.Errorf("got %q (error %v), want %q", got, isErr, want)

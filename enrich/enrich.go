@@ -3,17 +3,21 @@ package enrich
 import (
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
 	"github.com/SREsAreHumanToo/ARTEX-CC/egress"
+	"github.com/SREsAreHumanToo/ARTEX-CC/internal/hostname"
 )
 
 // Fact is one piece of reconnaissance intelligence tied to a parent asset.
@@ -33,8 +37,82 @@ type Asset struct {
 type Result struct {
 	Facts  []Fact  `json:"facts,omitempty"`
 	Assets []Asset `json:"assets,omitempty"`
-	// Note says that DNS has no records, or which lookups failed.
+	// Note says that DNS has no records, which lookups failed, or what was left
+	// out of an answer with too many records.
 	Note string `json:"note,omitempty"`
+}
+
+// How much a result keeps of what a target sends. A tool returns the result as
+// JSON inside JSON, where one byte can become seven.
+const (
+	maxHeaderBytes    = 96 << 10 // of one HTTP response
+	maxValueLen       = 4096     // characters of one value
+	maxListBytes      = 64 << 10 // of one list, as returned
+	maxRecords        = 100      // DNS records of one type
+	maxReverseLookups = 32       // for one domain
+	maxReverseNames   = 10       // of one address of a domain
+	maxCertNames      = 500
+)
+
+func cut(s string) string {
+	n := 0
+	for i := range s {
+		if n == maxValueLen {
+			return s[:i] + fmt.Sprintf("... [truncated, %d bytes total]", len(s))
+		}
+		n++
+	}
+	return s
+}
+
+// keep returns the first records, up to limit and maxListBytes, each cut to
+// maxValueLen, and notes how many it left out.
+func (r *Result) keep(what string, records []string, limit int) []string {
+	var kept []string
+	size := 0
+	for _, s := range records {
+		s = r.cut(s)
+		size += returnedSize(s)
+		if len(kept) == limit || size > maxListBytes {
+			r.leftOut(what, len(records)-len(kept), len(records))
+			break
+		}
+		kept = append(kept, s)
+	}
+	return kept
+}
+
+const incomplete = "incomplete, since there is more than a result holds; read the rest with a request of your own, " +
+	"such as curl through the recording proxy and then traffic_get, or dig and openssl for DNS and certificates"
+
+func (r *Result) cut(s string) string {
+	short := cut(s)
+	if short != s && r.Note == "" {
+		r.Note = incomplete
+	}
+	return short
+}
+
+func (r *Result) leftOut(what string, n, total int) {
+	if r.Note == "" || r.Note == incomplete {
+		r.Note = incomplete + ". Left out: "
+	} else {
+		r.Note += "; "
+	}
+	r.Note += fmt.Sprintf("%d of %d %s", n, total, what)
+}
+
+func (r *Result) addNote(s string) {
+	if r.Note != "" {
+		r.Note += ". "
+	}
+	r.Note += s
+}
+
+func returnedSize(s string) int {
+	b, _ := json.Marshal(s)
+	b, _ = json.Marshal(string(b))
+	return len(b)
 }
 
 // EnrichDomain collects DNS records and reverse lookups for a domain. It
@@ -49,7 +127,7 @@ func enrichDomain(ctx context.Context, resolver *net.Resolver, domain string) (*
 	if domain == "" {
 		return nil, fmt.Errorf("domain is required")
 	}
-	domain = strings.TrimSuffix(strings.ToLower(domain), ".")
+	domain = hostname.ASCII(domain)
 
 	r := &Result{}
 	failed := lookupRecords(ctx, resolver, domain, r)
@@ -57,7 +135,7 @@ func enrichDomain(ctx context.Context, resolver *net.Resolver, domain string) (*
 		if len(r.Facts) == 0 {
 			return nil, fmt.Errorf("DNS lookups of %s failed, which does not mean that it has no records: %s", domain, strings.Join(failed, "; "))
 		}
-		r.Note = "incomplete, since these lookups failed; what they would have found is unknown, not absent: " + strings.Join(failed, "; ")
+		r.addNote("incomplete, since these lookups failed; what they would have found is unknown, not absent: " + strings.Join(failed, "; "))
 	} else if len(r.Facts) == 0 {
 		r.Note = "no records: DNS has no A, AAAA, CNAME, MX, NS or TXT record for " + domain
 	}
@@ -93,10 +171,14 @@ func lookupRecords(ctx context.Context, resolver *net.Resolver, domain string, r
 	for _, family := range []struct{ network, record string }{{"ip4", "A"}, {"ip6", "AAAA"}} {
 		ips, err := resolver.LookupIP(ctx, family.network, domain)
 		check(family.record, err)
-		for _, ip := range ips {
-			addrs = append(addrs, ip.String())
-			r.Facts = append(r.Facts, Fact{Parent: domain, Text: family.record + " " + ip.String(), Source: "dns"})
-			r.Assets = append(r.Assets, Asset{Type: "ip", Value: ip.String()})
+		records := make([]string, len(ips))
+		for i, ip := range ips {
+			records[i] = ip.String()
+		}
+		addrs = append(addrs, records...)
+		for _, addr := range r.keep(family.record+" records", records, maxRecords) {
+			r.Facts = append(r.Facts, Fact{Parent: domain, Text: family.record + " " + addr, Source: "dns"})
+			r.Assets = append(r.Assets, Asset{Type: "ip", Value: addr})
 		}
 	}
 
@@ -109,28 +191,38 @@ func lookupRecords(ctx context.Context, resolver *net.Resolver, domain string, r
 
 	mxs, err := resolver.LookupMX(ctx, domain)
 	check("MX", err)
-	for _, mx := range mxs {
-		host := strings.TrimSuffix(mx.Host, ".")
-		r.Facts = append(r.Facts, Fact{Parent: domain, Text: fmt.Sprintf("MX %s (pref %d)", host, mx.Pref), Source: "dns"})
+	records := make([]string, len(mxs))
+	for i, mx := range mxs {
+		records[i] = fmt.Sprintf("MX %s (pref %d)", strings.TrimSuffix(mx.Host, "."), mx.Pref)
+	}
+	for _, text := range r.keep("MX records", records, maxRecords) {
+		r.Facts = append(r.Facts, Fact{Parent: domain, Text: text, Source: "dns"})
 	}
 
 	nss, err := resolver.LookupNS(ctx, domain)
 	check("NS", err)
-	for _, ns := range nss {
-		host := strings.TrimSuffix(ns.Host, ".")
-		r.Facts = append(r.Facts, Fact{Parent: domain, Text: fmt.Sprintf("NS %s", host), Source: "dns"})
+	records = make([]string, len(nss))
+	for i, ns := range nss {
+		records[i] = "NS " + strings.TrimSuffix(ns.Host, ".")
+	}
+	for _, text := range r.keep("NS records", records, maxRecords) {
+		r.Facts = append(r.Facts, Fact{Parent: domain, Text: text, Source: "dns"})
 	}
 
 	txts, err := resolver.LookupTXT(ctx, domain)
 	check("TXT", err)
-	for _, txt := range txts {
+	for _, txt := range r.keep("TXT records", txts, maxRecords) {
 		r.Facts = append(r.Facts, Fact{Parent: domain, Text: fmt.Sprintf("TXT %s", txt), Source: "dns"})
 	}
 
+	if n := len(addrs); n > maxReverseLookups {
+		r.leftOut("reverse lookups", n-maxReverseLookups, n)
+		addrs = addrs[:maxReverseLookups]
+	}
 	for _, addr := range addrs {
 		names, err := resolver.LookupAddr(ctx, addr)
 		check("reverse DNS of "+addr, err)
-		for _, name := range names {
+		for _, name := range r.keep("reverse names of "+addr, names, maxReverseNames) {
 			name = strings.TrimSuffix(name, ".")
 			r.Facts = append(r.Facts, Fact{Parent: domain, Text: fmt.Sprintf("reverse-dns %s -> %s", addr, name), Source: "reverse-dns"})
 		}
@@ -152,7 +244,7 @@ func enrichIP(ctx context.Context, resolver *net.Resolver, ip string) (*Result, 
 
 	r := &Result{}
 	names, err := resolver.LookupAddr(ctx, ip)
-	for _, name := range names {
+	for _, name := range r.keep("PTR records", names, maxRecords) {
 		name = strings.TrimSuffix(name, ".")
 		r.Facts = append(r.Facts, Fact{Parent: ip, Text: fmt.Sprintf("PTR %s", name), Source: "reverse-dns"})
 		r.Assets = append(r.Assets, Asset{Type: "subdomain", Value: name})
@@ -161,16 +253,16 @@ func enrichIP(ctx context.Context, resolver *net.Resolver, ip string) (*Result, 
 	case lookupFailed(err) && len(names) == 0:
 		return nil, fmt.Errorf("reverse DNS lookup of %s failed, which does not mean that it has no PTR record: %w", ip, err)
 	case lookupFailed(err):
-		r.Note = "incomplete: " + err.Error()
+		r.addNote("incomplete: " + err.Error())
 	case len(names) == 0:
 		r.Note = "no records: DNS has no PTR record for " + ip
 	}
 	return r, nil
 }
 
-// EnrichService probes an HTTP(S) service for technology fingerprints and TLS
-// details. A redirect is followed only to a host inScope accepts; nil accepts
-// every host.
+// EnrichService probes the HTTP(S) service on host, a name or an IP address
+// without brackets, for technology fingerprints and TLS details. A redirect is
+// followed only to a host inScope accepts; nil accepts every host.
 func EnrichService(ctx context.Context, host string, port int, scheme string, inScope func(host string) (bool, string)) (*Result, error) {
 	host = strings.TrimSpace(host)
 	if host == "" {
@@ -189,7 +281,7 @@ func EnrichService(ctx context.Context, host string, port int, scheme string, in
 	}
 
 	r := &Result{}
-	parent := fmt.Sprintf("%s:%d", host, port)
+	parent := net.JoinHostPort(host, strconv.Itoa(port))
 
 	probeHTTP(ctx, host, port, scheme, parent, inScope, r)
 
@@ -208,10 +300,9 @@ var DialControl func(ctx context.Context, network, address string, c syscall.Raw
 var titleRE = regexp.MustCompile(`(?i)<title[^>]*>([^<]+)</title>`)
 
 func probeHTTP(ctx context.Context, host string, port int, scheme, parent string, inScope func(string) (bool, string), r *Result) {
-	addr := fmt.Sprintf("%s:%d", host, port)
-	url := fmt.Sprintf("%s://%s", scheme, addr)
+	url := scheme + "://" + net.JoinHostPort(host, strconv.Itoa(port))
 	if (scheme == "http" && port == 80) || (scheme == "https" && port == 443) {
-		url = fmt.Sprintf("%s://%s", scheme, host)
+		url = strings.TrimSuffix(url, ":"+strconv.Itoa(port))
 	}
 
 	transport := &http.Transport{
@@ -220,19 +311,23 @@ func probeHTTP(ctx context.Context, host string, port int, scheme, parent string
 			Timeout:        5 * time.Second,
 			ControlContext: DialControl,
 		}).DialContext,
-		TLSHandshakeTimeout: 5 * time.Second,
+		TLSHandshakeTimeout:    5 * time.Second,
+		MaxResponseHeaderBytes: maxHeaderBytes,
 	}
+	defer transport.CloseIdleConnections()
 	var blocked string
 	client := &http.Client{
 		Transport: egress.Dynamic("enrich", transport),
 		Timeout:   10 * time.Second,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			// Each request holds the answer that led to it, with all its headers.
+			req.Response = nil
 			if len(via) >= 5 {
 				return http.ErrUseLastResponse
 			}
 			if inScope != nil {
 				if ok, reason := inScope(req.URL.Hostname()); !ok {
-					blocked = fmt.Sprintf("redirect to %s not followed: out of scope (%s)", req.URL, reason)
+					blocked = fmt.Sprintf("redirect to %s not followed: out of scope (%s)", r.cut(req.URL.String()), r.cut(reason))
 					return http.ErrUseLastResponse
 				}
 			}
@@ -248,7 +343,7 @@ func probeHTTP(ctx context.Context, host string, port int, scheme, parent string
 
 	resp, err := client.Do(req)
 	if err != nil {
-		r.Facts = append(r.Facts, Fact{Parent: parent, Text: fmt.Sprintf("HTTP probe failed: %s", err), Source: "http"})
+		r.Facts = append(r.Facts, Fact{Parent: parent, Text: "HTTP probe failed: " + r.probeError(err), Source: "http"})
 		return
 	}
 	defer resp.Body.Close()
@@ -256,7 +351,7 @@ func probeHTTP(ctx context.Context, host string, port int, scheme, parent string
 	r.Facts = append(r.Facts, Fact{Parent: parent, Text: fmt.Sprintf("status %d", resp.StatusCode), Source: "http"})
 
 	if resp.Request.URL.String() != url {
-		r.Facts = append(r.Facts, Fact{Parent: parent, Text: fmt.Sprintf("redirect -> %s", resp.Request.URL), Source: "http"})
+		r.Facts = append(r.Facts, Fact{Parent: parent, Text: "redirect -> " + r.cut(resp.Request.URL.String()), Source: "http"})
 	}
 	if blocked != "" {
 		r.Facts = append(r.Facts, Fact{Parent: parent, Text: blocked, Source: "http"})
@@ -268,11 +363,24 @@ func probeHTTP(ctx context.Context, host string, port int, scheme, parent string
 	if m := titleRE.FindSubmatch(body); len(m) > 1 {
 		title := strings.TrimSpace(string(m[1]))
 		if title != "" {
-			r.Facts = append(r.Facts, Fact{Parent: parent, Text: fmt.Sprintf("title: %s", title), Source: "http"})
+			r.Facts = append(r.Facts, Fact{Parent: parent, Text: "title: " + r.cut(title), Source: "http"})
 		}
 	}
 
 	extractTechFromHTML(string(body), parent, r)
+}
+
+// probeError cuts the URL and the reason apart, so that a long URL does not
+// hide the reason.
+func (r *Result) probeError(err error) string {
+	if strings.Contains(err.Error(), "response headers exceeded") {
+		r.Note = incomplete
+	}
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		return fmt.Sprintf("%s %q: %s", ue.Op, r.cut(ue.URL), r.cut(ue.Err.Error()))
+	}
+	return r.cut(err.Error())
 }
 
 var techHeaders = []string{
@@ -289,7 +397,7 @@ var techHeaders = []string{
 func fingerprint(h http.Header, parent string, r *Result) {
 	for _, name := range techHeaders {
 		if v := h.Get(name); v != "" {
-			r.Facts = append(r.Facts, Fact{Parent: parent, Text: fmt.Sprintf("header %s: %s", name, v), Source: "http"})
+			r.Facts = append(r.Facts, Fact{Parent: parent, Text: fmt.Sprintf("header %s: %s", name, r.cut(v)), Source: "http"})
 		}
 	}
 }
@@ -298,7 +406,7 @@ var metaGeneratorRE = regexp.MustCompile(`(?i)<meta\s[^>]*name=["']generator["']
 
 func extractTechFromHTML(body, parent string, r *Result) {
 	if m := metaGeneratorRE.FindStringSubmatch(body); len(m) > 1 {
-		r.Facts = append(r.Facts, Fact{Parent: parent, Text: fmt.Sprintf("generator: %s", strings.TrimSpace(m[1])), Source: "http"})
+		r.Facts = append(r.Facts, Fact{Parent: parent, Text: "generator: " + r.cut(strings.TrimSpace(m[1])), Source: "http"})
 	}
 }
 
@@ -311,7 +419,7 @@ func probeTLS(ctx context.Context, host string, port int, parent string, r *Resu
 		NetDialer: &net.Dialer{Timeout: 5 * time.Second, ControlContext: DialControl},
 	}
 
-	conn, err := dialer.DialContext(ctx, "tcp", fmt.Sprintf("%s:%d", host, port))
+	conn, err := dialer.DialContext(ctx, "tcp", net.JoinHostPort(host, strconv.Itoa(port)))
 	if err != nil {
 		return
 	}
@@ -328,13 +436,13 @@ func probeTLS(ctx context.Context, host string, port int, parent string, r *Resu
 	}
 
 	cert := state.PeerCertificates[0]
-	r.Facts = append(r.Facts, Fact{Parent: parent, Text: fmt.Sprintf("TLS CN=%s", cert.Subject.CommonName), Source: "tls"})
-	r.Facts = append(r.Facts, Fact{Parent: parent, Text: fmt.Sprintf("TLS issuer=%s", cert.Issuer.CommonName), Source: "tls"})
+	r.Facts = append(r.Facts, Fact{Parent: parent, Text: "TLS CN=" + r.cut(cert.Subject.CommonName), Source: "tls"})
+	r.Facts = append(r.Facts, Fact{Parent: parent, Text: "TLS issuer=" + r.cut(cert.Issuer.CommonName), Source: "tls"})
 	r.Facts = append(r.Facts, Fact{Parent: parent, Text: fmt.Sprintf("TLS expires=%s", cert.NotAfter.Format(time.DateOnly)), Source: "tls"})
 
-	for _, san := range cert.DNSNames {
+	for _, san := range r.keep("certificate names", cert.DNSNames, maxCertNames) {
 		r.Facts = append(r.Facts, Fact{Parent: parent, Text: fmt.Sprintf("TLS SAN=%s", san), Source: "tls"})
-		if !strings.Contains(san, "*") {
+		if !strings.Contains(san, "*") && len(san) <= 253 {
 			r.Assets = append(r.Assets, Asset{Type: "subdomain", Value: san})
 		}
 	}

@@ -60,6 +60,9 @@ type Store interface {
 
 	// Task scope
 	AddTaskScope(ctx context.Context, taskID int64, kind, value, reason, source string) (pending bool, err error)
+	// AddTaskScopes records the entries of one call, which take effect or wait
+	// for approval together; the results are in the order of entries.
+	AddTaskScopes(ctx context.Context, taskID int64, entries []ScopeInput, reason, source string) ([]ScopeResult, error)
 	ListTaskScope(ctx context.Context, taskID int64) ([]int64, error)
 	ListScopeRules(ctx context.Context, taskID int64) ([]ScopeRule, error)
 	IsInScope(ctx context.Context, taskID int64, target string) (bool, string, string, error)
@@ -325,6 +328,23 @@ type ScopeCheck struct {
 	Rule    string
 }
 
+// ScopeInput is an entry to add to a task's scope.
+type ScopeInput struct {
+	Kind  string `json:"kind"`
+	Value string `json:"value"`
+}
+
+// ScopeResult is what became of a ScopeInput: the rule stored and whether it
+// waits for approval, or why it was not stored. HeldByPolicy is set when it
+// waits although the call was the first to give the task a host scope, because
+// the server blocks targets that are not in scope.
+type ScopeResult struct {
+	Rule         string
+	Pending      bool
+	HeldByPolicy bool
+	Err          error
+}
+
 // ScopeEntry is one row of a task's scope or of the scope of a company the
 // task covers, as the operator reviews it. Table is "task" or "company".
 type ScopeEntry struct {
@@ -336,6 +356,9 @@ type ScopeEntry struct {
 	Source  string `json:"source,omitempty"`
 	Reason  string `json:"reason,omitempty"`
 	Pending bool   `json:"pending"`
+	// WithCompany marks a pending company line that approving the company's
+	// own entry enforces.
+	WithCompany bool `json:"with_company,omitempty"`
 	// AutoApproved marks an agent entry the auto-approve opt-in enforced
 	// without the operator's approval.
 	AutoApproved bool `json:"auto_approved,omitempty"`
@@ -632,9 +655,10 @@ func IntentKey(summary string, assetIDs []int64) string {
 }
 
 type Constraint struct {
-	ID   int64  `json:"id"`
-	Kind string `json:"kind"`
-	Text string `json:"text"`
+	ID     int64  `json:"id"`
+	Kind   string `json:"kind"`
+	Text   string `json:"text"`
+	Origin string `json:"origin,omitempty"`
 }
 
 // CredentialInput holds the parameters for saving a discovered credential.

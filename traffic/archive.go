@@ -69,7 +69,7 @@ func (t *Traffic) ExportHosts(hosts []string, dir string) (int64, error) {
 		placeholders[i] = "?"
 		args[i] = host
 	}
-	rows, err := t.db.Query(`SELECT id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path
+	rows, err := t.db.Query(`SELECT id,ts,host,method,url_template,url,status,`+listColumn("content_type")+`,req_len,resp_len,path
 FROM exchanges WHERE host IN (`+strings.Join(placeholders, ",")+`) ORDER BY ts,id`, args...)
 	if err != nil {
 		return 0, err
@@ -210,7 +210,7 @@ func (t *Traffic) ImportArchive(dir string) (int64, error) {
 	for _, item := range snapshot.Exchanges {
 		res, err := tx.Exec(`INSERT OR IGNORE INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path)
 VALUES(?,?,?,?,?,?,?,?,?,?,'')`, item.ID, item.TS, item.Host, item.Method, retemplate(item.URLTemplate, item.URL),
-			item.URL, item.Status, item.ContentType, item.ReqLen, item.RespLen)
+			item.URL, item.Status, storedField(item.ContentType), item.ReqLen, item.RespLen)
 		if err != nil {
 			return imported, err
 		}

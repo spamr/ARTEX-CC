@@ -1,6 +1,8 @@
 import { Link } from 'react-router-dom'
 import { Crosshair } from 'lucide-react'
-import { InputBlock, ToolCard, keyArg, type ToolCardProps } from './GenericCard'
+import { cn } from '../../../lib/utils'
+import { inOrder, visibleText } from '../../../lib/call-text'
+import { InputBlock, Summary, ToolCard, type ToolCardProps } from './GenericCard'
 
 const PREFIX = 'mcp__artex__'
 
@@ -35,15 +37,15 @@ export function ArtexToolCard(props: ToolCardProps) {
         <>
           <Crosshair className="size-3.5 shrink-0 text-muted-foreground" />
           <span className="shrink-0 font-medium text-sky-700 dark:text-sky-400">{prettifyToolName(props.event.tool_name ?? '')}</span>
-          <span className="min-w-0 truncate font-mono text-muted-foreground">{keyArg(input)}</span>
+          <Summary event={props.event} />
         </>
       }
     >
       {links.length > 0 && (
         <div className="flex flex-wrap gap-2 text-xs">
           {links.map(l => (
-            <Link key={l.key} to={l.to} className="font-mono text-primary underline underline-offset-2">
-              {l.key.replace('_id', '')} {l.value}
+            <Link key={l.key} to={l.to} className={cn('font-mono text-primary underline underline-offset-2', inOrder)}>
+              {l.key.replace('_id', '')} {visibleText(l.value)}
             </Link>
           ))}
         </div>

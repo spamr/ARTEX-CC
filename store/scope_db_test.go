@@ -73,16 +73,16 @@ func TestListScopeEntriesMarksBroadRulesIgnored(t *testing.T) {
 	t.Parallel()
 	s, mock := newRegexpMockStore(t)
 
-	cols := []string{"id", "tbl", "kind", "value", "company", "source", "reason", "pending", "auto_approved", "created_at"}
+	cols := []string{"id", "tbl", "kind", "value", "company", "source", "reason", "pending", "with_company", "auto_approved", "created_at"}
 	now := time.Now()
 	mock.ExpectQuery(`FROM task_scope ts(.|\n)*UNION ALL(.|\n)*FROM company_scope cs`).
 		WithArgs(int64(7)).
 		WillReturnRows(sqlmock.NewRows(cols).
-			AddRow(int64(1), "task", "cidr", "0.0.0.0/0", "", "import", "", false, false, now).
-			AddRow(int64(2), "task", "root_domain", "example.com", "", "manual", "", false, false, now).
-			AddRow(int64(3), "task", "company", "Acme", "Acme", "manual", "", false, false, now).
-			AddRow(int64(4), "company", "domain", "*.com", "Acme", "agent", "", false, false, now).
-			AddRow(int64(5), "company", "cidr", "10.0.0.0/8", "Acme", "agent", "", false, false, now))
+			AddRow(int64(1), "task", "cidr", "0.0.0.0/0", "", "import", "", false, false, false, now).
+			AddRow(int64(2), "task", "root_domain", "example.com", "", "manual", "", false, false, false, now).
+			AddRow(int64(3), "task", "company", "Acme", "Acme", "manual", "", false, false, false, now).
+			AddRow(int64(4), "company", "domain", "*.com", "Acme", "agent", "", false, false, false, now).
+			AddRow(int64(5), "company", "cidr", "10.0.0.0/8", "Acme", "agent", "", false, false, false, now))
 
 	got, err := s.ListScopeEntries(context.Background(), 7)
 	if err != nil {
@@ -421,14 +421,15 @@ func expectTaskScopeInsertFor(mock sqlmock.Sqlmock, companyID int64, restrictChe
 	mock.ExpectQuery("SELECT id FROM tasks WHERE id = \\$1 FOR NO KEY UPDATE").
 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(1)))
 	if companyID > 0 {
-		mock.ExpectExec("SELECT 1 FROM companies WHERE id = \\$1 FOR SHARE").
-			WithArgs(companyID).
+		mock.ExpectExec(`SELECT 1 FROM companies WHERE id = ANY\(\$1\) ORDER BY nkey`).
+			WithArgs([]int64{companyID}).
 			WillReturnResult(sqlmock.NewResult(0, 1))
 	}
 	if restrictCheck {
 		mock.ExpectQuery("SELECT\\s+EXISTS").
 			WillReturnRows(sqlmock.NewRows([]string{"restricted"}).AddRow(false))
 	}
+	mock.ExpectExec("SAVEPOINT scope_entry").WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectQuery("INSERT INTO task_scope").
 		WillReturnRows(sqlmock.NewRows([]string{"pending"}).AddRow(false))
 	mock.ExpectCommit()
@@ -497,6 +498,7 @@ func TestAddTaskScopeKeyword(t *testing.T) {
 func TestAddTaskScopeCompanyByID(t *testing.T) {
 	t.Parallel()
 	s, mock := newRegexpMockStore(t)
+	s.SetFirstScopeCallWhole(true)
 	ctx := context.Background()
 
 	mock.ExpectQuery("SELECT id FROM companies WHERE id").
@@ -513,6 +515,7 @@ func TestAddTaskScopeCompanyByID(t *testing.T) {
 func TestAddTaskScopeCompanyByName(t *testing.T) {
 	t.Parallel()
 	s, mock := newRegexpMockStore(t)
+	s.SetFirstScopeCallWhole(true)
 	ctx := context.Background()
 
 	mock.ExpectQuery("SELECT id FROM companies WHERE nkey").

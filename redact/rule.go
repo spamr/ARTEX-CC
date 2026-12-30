@@ -5,6 +5,7 @@ package redact
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -152,6 +153,10 @@ type Options struct {
 	HashKey []byte
 	// MaxBodySize overrides the run-time size limit when positive.
 	MaxBodySize int
+	// Cuts returns the places in a value where a tool cut it short, before
+	// the mark it left there. The start of a literal value right before such
+	// a place is masked too.
+	Cuts func(value string) []int
 }
 
 type pathSeg struct {
@@ -193,6 +198,25 @@ type Engine struct {
 	keyMask  []*compiled
 	key      []byte
 	maxBody  int
+	done     <-chan struct{}
+	cuts     func(string) []int
+}
+
+// WithContext returns an engine with the rules of e that stops when ctx ends.
+// What it had not finished by then is replaced by SkippedMarker.
+func (e *Engine) WithContext(ctx context.Context) *Engine {
+	c := *e
+	c.done = ctx.Done()
+	return &c
+}
+
+func ended(done <-chan struct{}) bool {
+	select {
+	case <-done:
+		return true
+	default:
+		return false
+	}
 }
 
 // Compile builds an engine from the builtin rules followed by user. A user
@@ -235,7 +259,7 @@ func compile(rules, user []Rule, opts Options) (*Engine, error) {
 		rules = append(rules, r)
 	}
 
-	e := &Engine{key: opts.HashKey, maxBody: MaxBodySize}
+	e := &Engine{key: opts.HashKey, maxBody: MaxBodySize, cuts: opts.Cuts}
 	if opts.MaxBodySize > 0 {
 		e.maxBody = opts.MaxBodySize
 	}

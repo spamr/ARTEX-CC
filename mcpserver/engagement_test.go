@@ -31,6 +31,10 @@ func (m *mockStore) Root(_ context.Context, _ int64) (string, string, error) {
 	return m.rootDesc, m.rootGoal, nil
 }
 
+func (*mockStore) ListNodes(context.Context, int64, string, int) ([]tools.Node, error) {
+	return nil, nil
+}
+
 func (m *mockStore) ListConstraints(_ context.Context, _ int64) ([]tools.Constraint, error) {
 	return m.constraints, nil
 }

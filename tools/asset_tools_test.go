@@ -3,8 +3,10 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -577,13 +579,19 @@ func TestAddTaskScopeHappyPath(t *testing.T) {
 type pendingScopeStore struct {
 	assetMockStore
 	pendingKinds map[string]bool
+	heldByPolicy bool
 }
 
-func (m *pendingScopeStore) AddTaskScope(_ context.Context, _ int64, kind, _, _, source string) (bool, error) {
+func (m *pendingScopeStore) AddTaskScopes(_ context.Context, _ int64, entries []ScopeInput, _, source string) ([]ScopeResult, error) {
 	if source != "agent" {
-		return false, fmt.Errorf("source = %q, want agent", source)
+		return nil, fmt.Errorf("source = %q, want agent", source)
 	}
-	return m.pendingKinds[kind], nil
+	out := make([]ScopeResult, len(entries))
+	for i, e := range entries {
+		p := m.pendingKinds[e.Kind]
+		out[i] = ScopeResult{Rule: e.Value, Pending: p, HeldByPolicy: p && m.heldByPolicy}
+	}
+	return out, nil
 }
 
 func TestAddTaskScopeReportsPending(t *testing.T) {
@@ -611,10 +619,62 @@ func TestAddTaskScopeReportsPending(t *testing.T) {
 		t.Errorf("result = %s, want the root_domain pending with a note", r.Content)
 	}
 
+	if strings.Contains(out.Note, "ARTEX_EGRESS_POLICY") {
+		t.Errorf("note = %q, want no policy named", out.Note)
+	}
+
+	ms.heldByPolicy = true
+	r, _ = tool.Run(context.Background(), json.RawMessage(`{"kind": "root_domain", "value": "other.example"}`))
+	if !strings.Contains(r.Content, "ARTEX_EGRESS_POLICY=block") || !strings.Contains(r.Content, "web UI Scope page") {
+		t.Errorf("held entry = %s, want the policy and the next step named", r.Content)
+	}
+
 	ms.pendingKinds = nil
 	r, _ = tool.Run(context.Background(), json.RawMessage(`{"kind": "root_domain", "value": "acme.example"}`))
 	if strings.Contains(r.Content, "pending") || strings.Contains(r.Content, "note") {
 		t.Errorf("enforced entry reported as pending: %s", r.Content)
+	}
+}
+
+type storedRuleStore struct {
+	assetMockStore
+	calls int
+}
+
+func (m *storedRuleStore) AddTaskScopes(_ context.Context, _ int64, entries []ScopeInput, _, _ string) ([]ScopeResult, error) {
+	m.calls++
+	out := make([]ScopeResult, len(entries))
+	for i, e := range entries {
+		out[i].Rule = "stored.example"
+		if e.Value == "bad" {
+			out[i] = ScopeResult{Err: errors.New("invalid root domain: bad")}
+		}
+	}
+	return out, nil
+}
+
+func TestAddTaskScopeReportsStoredRule(t *testing.T) {
+	t.Parallel()
+	reg := NewRegistry()
+	ms := &storedRuleStore{}
+	RegisterAssetTools(reg, ms, 1)
+	tool, _ := reg.Lookup("add_task_scope")
+	r, err := tool.Run(context.Background(), json.RawMessage(`{"entries":[{"kind":"root_domain","value":"https://stored.example/app"},{"kind":"root_domain","value":"bad"}]}`))
+	if err != nil || r.IsError {
+		t.Fatalf("add_task_scope: %v %s", err, r.Content)
+	}
+	var out struct {
+		Added  []map[string]any  `json:"added"`
+		Errors map[string]string `json:"errors"`
+	}
+	if err := json.Unmarshal([]byte(r.Content), &out); err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Added) != 1 || out.Added[0]["value"] != "stored.example" || out.Errors["1"] == "" {
+		t.Errorf("result = %s, want the stored rule and an error for the second entry", r.Content)
+	}
+	if ms.calls != 1 {
+		t.Errorf("the entries were stored in %d calls, want 1", ms.calls)
 	}
 }
 
@@ -814,6 +874,64 @@ func TestListUntestedAssetsDefaultPagination(t *testing.T) {
 	}
 	if !strings.Contains(r.Content, `"page_size":10`) {
 		t.Errorf("expected default page_size 10, got: %s", r.Content)
+	}
+}
+
+// hostListStore has the listed targets in scope and no others.
+type hostListStore struct {
+	assetMockStore
+	hosts    []string
+	inserted []AssetInput
+}
+
+func (m *hostListStore) IsInScope(_ context.Context, _ int64, target string) (bool, string, string, error) {
+	return slices.Contains(m.hosts, target), "no rule", "", nil
+}
+
+func (m *hostListStore) InsertAsset(_ context.Context, _ int64, item AssetInput) (int64, error) {
+	m.inserted = append(m.inserted, item)
+	return int64(len(m.inserted)), nil
+}
+
+func TestInsertAssetsChecksEveryHost(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, item string
+		stored     bool
+		outside    string
+	}{
+		{"all in scope", `{"type":"service","url":"https://app.example.com/","ip":"203.0.113.7","domain":"app.example.com"}`, true, ""},
+		{"address no rule names", `{"type":"service","url":"https://app.example.com/","ip":"198.51.100.7"}`, true, "198.51.100.7"},
+		{"subdomain with its address", `{"type":"subdomain","domain":"app.example.com","ip":"198.51.100.7"}`, true, "198.51.100.7"},
+		{"address with a name no rule names", `{"type":"service","service_name":"ssh","port":22,"ip":"203.0.113.7","domain":"other.test"}`, true, "other.test"},
+		{"enrichment address", `{"type":"service","service_name":"ssh","port":22,"domain":"app.example.com","service_ip":"198.51.100.7"}`, true, "198.51.100.7"},
+		{"app", `{"type":"app","app_name":"x","domain":"other.test"}`, true, "other.test"},
+		{"url out of scope", `{"type":"endpoint","method":"GET","url":"https://other.test/","ip":"203.0.113.7","domain":"app.example.com"}`, false, ""},
+		{"address out of scope", `{"type":"service","service_name":"ssh","port":22,"ip":"198.51.100.7","domain":"app.example.com"}`, false, ""},
+		{"only an enrichment address", `{"type":"service","service_name":"ssh","port":22,"service_ip":"198.51.100.7"}`, false, ""},
+		{"user info", `{"type":"service","url":"https://u:p@app.example.com/"}`, false, ""},
+	} {
+		ms := &hostListStore{hosts: []string{"https://app.example.com/", "app.example.com", "203.0.113.7"}}
+		reg := NewRegistry()
+		RegisterAssetTools(reg, ms, 1)
+		tool, _ := reg.Lookup("insert_assets")
+		r, err := tool.Run(context.Background(), json.RawMessage(`{"assets":[`+tc.item+`]}`))
+		if err != nil || r.IsError {
+			t.Fatalf("%s: %v %s", tc.name, err, r.Content)
+		}
+		var out struct {
+			Errors []struct{ Error string }
+			Note   string
+		}
+		if err := json.Unmarshal([]byte(r.Content), &out); err != nil {
+			t.Fatal(err)
+		}
+		if stored := len(ms.inserted) == 1; stored != tc.stored || stored != (len(out.Errors) == 0) {
+			t.Errorf("%s: %s, want stored %v", tc.name, r.Content, tc.stored)
+		}
+		if (tc.outside == "") != (out.Note == "") || !strings.HasSuffix(out.Note, tc.outside) {
+			t.Errorf("%s: note %q, want it to name %q", tc.name, out.Note, tc.outside)
+		}
 	}
 }
 

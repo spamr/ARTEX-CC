@@ -3,9 +3,11 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -212,5 +214,131 @@ func TestScopeRouteReportsMissingEngagement(t *testing.T) {
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/scope", strings.NewReader(`{"kind":"root_domain","value":"api-scope-missing.example"}`)))
 	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "not found") {
 		t.Errorf("add to deleted engagement: %d %s, want 400 not found", rec.Code, rec.Body.String())
+	}
+}
+
+// The scope gate on Bash and capture_command_output commands refuses an
+// address with a zone, which wget and git also read as a percent-encoded
+// character: ::ffff:192.0.2.5%30 is 192.0.2.50 to them.
+func TestCommandGateZonedAddress(t *testing.T) {
+	dsn := os.Getenv("ARTEX_TEST_PG")
+	if dsn == "" {
+		t.Skip("ARTEX_TEST_PG not set")
+	}
+	ctx := context.Background()
+	s, err := store.Open(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	taskID, _, err := s.CreateEngagement(ctx, "gate-zone goal", "gate-zone description")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for kind, value := range map[string]string{"root_domain": "client.example", "cidr": "2001:db8:1::/48", "ip": "192.0.2.5"} {
+		if _, err := s.AddTaskScope(ctx, taskID, kind, value, "", "manual"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	list := filepath.Join(t.TempDir(), "urls.txt")
+	if err := os.WriteFile(list, []byte("http://[::ffff:192.0.2.5%30]/\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gate := CaptureGate(tools.ExecConfig{})
+	check := func(task int64, cmd string, blocked bool) {
+		t.Helper()
+		msg, err := gate(ctx, s, task, cmd)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if (msg != "") != blocked {
+			t.Errorf("%s: blocked %v (%s), want %v", cmd, msg != "", msg, blocked)
+		}
+	}
+	for _, cmd := range []string{
+		"nmap -6 ::ffff:192.0.2.5",
+		"curl http://www.client.example/",
+		`H='::ffff:192.0.2.5'; wget -qO- "http://[$H]/"`,
+	} {
+		check(taskID, cmd, false)
+	}
+	for _, cmd := range []string{
+		"nmap -6 2001:db8:1::9%eth0",
+		"nmap -6 2001:db8:1::9%br-1a2b3c4d5e6f",
+		"nmap -6 2001:db8:1::9%1/120",
+		"nmap -6 2001:db8:1::9%1/32",
+		"nmap -6 2001:db8:1::9/32",
+		"nmap -6 ::ffff:192.0.2.5%1",
+		"nmap -6 ::ffff:192.0.2.5%1/120",
+		"nmap -6 ::ffff:192.0.2.5%eth0/104",
+		"nmap -6 ::ffff:192.0.2.5%1,203.0.113.9",
+		"nmap -6 ::ffff:192.0.2.5%1-203.0.113.9",
+		"nmap -6 2001:db8:1::9%1-2001:db8:ffff::1",
+		"nmap -6 '2001:db8:1::9%1 2001:db8:ffff::1'",
+		"curl -g 'http://[2001:db8:1::9%251,2001:db8:ffff::1]/'",
+		"T=::ffff:192.0.2.5%1/120; nmap -6 $T",
+		"echo ::ffff:192.0.2.5%1/120 | nmap -6 -iL -",
+		"curl 'http://[2001:db8:1::9%25eth0]/'",
+		"curl -g 'http://[::ffff:203.0.113.9%25.client.example]/'",
+		"curl -g 'http://[::ffff:203.0.113.9%.client.example]/'",
+		"curl 'http://[2001:db8::9%25.client.example]:8080/x'",
+		"curl '[2001:db8::9%25x.client.example]'",
+		"wget 'http://[2001:db8::9%.client.example]/'",
+		"ncat 2001:db8::9%.client.example 80",
+		"nmap -6 2001:db8::9%.client.example",
+		"ping6 2001:db8::9%x.client.example",
+		"ssh 'root@2001:db8::9%.client.example'",
+		"socat - 'TCP6:[2001:db8::9%.client.example]:80'",
+		"T='2001:db8::9%.client.example'; ncat $T 80",
+		"python3 -c 'import socket; socket.create_connection((\"2001:db8::9%.client.example\", 80))'",
+		`H='::ffff:192.0.2.5%30'; wget -qO- "http://[$H]/"`,
+		`H='::ffff:192.0.2.5%30'; git ls-remote "git://[$H]/x"`,
+		`for H in '::ffff:192.0.2.5%30' '2001:db8:1::5%30'; do wget "http://[$H]/"; done`,
+		`for i in 0 1; do wget "http://[::ffff:192.0.2.5%3$i]/"; done`,
+		"wget -qO- -i " + list,
+		"wget 'http://[::ffff:192.0.2.5%30]/'",
+	} {
+		check(taskID, cmd, true)
+	}
+	open, _, err := s.CreateEngagement(ctx, "gate-zone open goal", "gate-zone open description")
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(open, "nmap -6 fe80::1%eth0", false)
+}
+
+func TestScopeRouteNamesActiveEngagement(t *testing.T) {
+	dsn := os.Getenv("ARTEX_TEST_PG")
+	if dsn == "" {
+		t.Skip("ARTEX_TEST_PG not set")
+	}
+	ctx := context.Background()
+	s, err := store.Open(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	served, expID, err := s.CreateEngagement(ctx, "api-scope-served goal", "d")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, otherExp, err := s.CreateEngagement(ctx, "api-scope-active goal", "d")
+	if err != nil {
+		t.Fatal(err)
+	}
+	active := served
+	h := New(s, nil, served, expID, WithActiveEngagement(func() int64 { return active })).Handler()
+	get := func() string {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/scope", nil))
+		return rec.Body.String()
+	}
+	if body := get(); strings.Contains(body, `"active"`) {
+		t.Errorf("on the served engagement: %s", body)
+	}
+	active = other
+	want := fmt.Sprintf(`"active":{"exploration_id":%d,"goal":"api-scope-active goal","id":%d,"served":%d}`, otherExp, other, served)
+	if body := get(); !strings.Contains(body, want) {
+		t.Errorf("after a switch: %s, want %s", body, want)
 	}
 }

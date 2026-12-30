@@ -11,11 +11,13 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -37,6 +39,10 @@ const (
 	// ClaudeLoginTokenFile holds the bearer token the server sends to the
 	// claude-login sidecar, owner-only in the data directory both share.
 	ClaudeLoginTokenFile = "claude-login-token"
+	// ClaudeLoginSocketFile is the Unix socket in that directory the sidecar
+	// serves. A host name would also be answered while the sidecar is off, by
+	// whoever answers the network's DNS queries.
+	ClaudeLoginSocketFile = "claude-login.sock"
 
 	maxClaudeLoginEmail = 254
 )
@@ -192,6 +198,25 @@ func (r *ClaudeLoginRunner) Start(_ context.Context, req ClaudeLoginRequest) (Cl
 	return r.cur, nil
 }
 
+// claudeSignInHosts are where claude auth login sends the browser: the hosts of
+// its current and earlier versions, and the government one a custom sign-in
+// server may name. Keep in step with web/src/lib/api/accounts.ts.
+var claudeSignInHosts = []string{
+	"claude.com",
+	"claude.ai",
+	"platform.claude.com",
+	"console.anthropic.com",
+	"claude.fedstart.com",
+}
+
+func checkSignInURL(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.User != nil || !slices.Contains(claudeSignInHosts, strings.ToLower(u.Host)) {
+		return errors.New("the sign-in address is not one of Anthropic's")
+	}
+	return nil
+}
+
 func randomLoginID() string {
 	b := make([]byte, 8)
 	rand.Read(b) //nolint:errcheck // crypto/rand.Read never fails
@@ -227,6 +252,9 @@ wait:
 		select {
 		case u := <-opened:
 			port, err := CallbackPort(u)
+			if err == nil {
+				err = checkSignInURL(u)
+			}
 			if err == nil && r.relay {
 				err = browser.Relay(port)
 			}
@@ -409,15 +437,21 @@ func writeClaudeLogin(w http.ResponseWriter, ok int, st ClaudeLoginStatus, err e
 	writeError(w, status, err.Error())
 }
 
-// ClaudeLoginClient forwards logins to the claude-login sidecar.
+// ClaudeLoginClient forwards logins to the claude-login sidecar over its
+// socket.
 type ClaudeLoginClient struct {
-	base  string
 	token string
 	http  *http.Client
 }
 
-func NewClaudeLoginClient(baseURL, token string) *ClaudeLoginClient {
-	return &ClaudeLoginClient{base: strings.TrimRight(baseURL, "/"), token: token, http: &http.Client{Timeout: 20 * time.Second}}
+func NewClaudeLoginClient(socket, token string) *ClaudeLoginClient {
+	return &ClaudeLoginClient{token: token, http: &http.Client{
+		Timeout: 20 * time.Second,
+		Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return new(net.Dialer).DialContext(ctx, "unix", socket)
+		}},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}}
 }
 
 func (c *ClaudeLoginClient) do(ctx context.Context, method, path string, body any) (ClaudeLoginStatus, error) {
@@ -430,7 +464,7 @@ func (c *ClaudeLoginClient) do(ctx context.Context, method, path string, body an
 		}
 		rd = bytes.NewReader(data)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, c.base+path, rd) //nolint:gosec // base is the operator's ARTEX_CLAUDE_LOGIN_URL
+	req, err := http.NewRequestWithContext(ctx, method, "http://claude-login"+path, rd)
 	if err != nil {
 		return st, err
 	}
@@ -438,7 +472,7 @@ func (c *ClaudeLoginClient) do(ctx context.Context, method, path string, body an
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	resp, err := c.http.Do(req) //nolint:gosec // base is the operator's ARTEX_CLAUDE_LOGIN_URL
+	resp, err := c.http.Do(req)
 	if err != nil {
 		return st, fmt.Errorf("the claude-login service is not reachable: %w", err)
 	}
@@ -457,7 +491,15 @@ func (c *ClaudeLoginClient) do(ctx context.Context, method, path string, body an
 		}
 		return st, &claudeLoginRemoteError{status: resp.StatusCode, msg: "claude-login service: " + e.Error}
 	}
-	return st, json.Unmarshal(data, &st)
+	if err := json.Unmarshal(data, &st); err != nil {
+		return ClaudeLoginStatus{}, err
+	}
+	if st.URL != "" {
+		if err := checkSignInURL(st.URL); err != nil {
+			return ClaudeLoginStatus{}, fmt.Errorf("claude-login service: %w", err)
+		}
+	}
+	return st, nil
 }
 
 func (c *ClaudeLoginClient) Start(ctx context.Context, req ClaudeLoginRequest) (ClaudeLoginStatus, error) {

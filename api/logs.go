@@ -18,6 +18,9 @@ import (
 const (
 	logBufferSize = 1000
 	logsTopic     = "logs"
+	// maxLogText is how much of a message or a string attribute the buffer
+	// keeps. Some hold text a target or client sent, such as a host or an error.
+	maxLogText = 4 << 10
 )
 
 type LogEntry struct {
@@ -122,7 +125,7 @@ func (t *logTee) Handle(ctx context.Context, r slog.Record) error {
 	t.buf.add(LogEntry{
 		Level:   levelName(r.Level),
 		Time:    ts.Format(time.RFC3339Nano),
-		Message: r.Message,
+		Message: clipLogText(r.Message),
 		Attrs:   attrs,
 	})
 	return t.next.Handle(ctx, r)
@@ -153,6 +156,13 @@ func nested(groups []string, a slog.Attr) slog.Attr {
 	return a
 }
 
+func clipLogText(s string) string {
+	if len(s) <= maxLogText {
+		return s
+	}
+	return strings.ToValidUTF8(s[:maxLogText], "") + fmt.Sprintf("… [cut, %d bytes]", len(s))
+}
+
 func addAttr(dst map[string]any, a slog.Attr) {
 	v := a.Value.Resolve()
 	if v.Kind() == slog.KindGroup {
@@ -174,16 +184,18 @@ func addAttr(dst map[string]any, a slog.Attr) {
 	}
 	switch x := v.Any().(type) {
 	case error:
-		dst[a.Key] = x.Error()
+		dst[a.Key] = clipLogText(x.Error())
 	case fmt.Stringer:
-		dst[a.Key] = x.String()
-	case nil, bool, string, int, int64, uint64, float64:
+		dst[a.Key] = clipLogText(x.String())
+	case string:
+		dst[a.Key] = clipLogText(x)
+	case nil, bool, int, int64, uint64, float64:
 		dst[a.Key] = x
 	default:
-		if _, err := json.Marshal(x); err == nil {
+		if b, err := json.Marshal(x); err == nil && len(b) <= maxLogText {
 			dst[a.Key] = x
 		} else {
-			dst[a.Key] = fmt.Sprint(x)
+			dst[a.Key] = clipLogText(fmt.Sprint(x))
 		}
 	}
 }

@@ -55,7 +55,11 @@ func (a *API) handleTraffic(w http.ResponseWriter, r *http.Request) {
 	}
 	page := parseIntParam(r, "page", 0)
 	size := parseIntParam(r, "size", 50)
-	exchanges, total, err := a.traffic.Page(q, page, size)
+	exchanges, total, err := a.traffic.Page(r.Context(), q, page, size)
+	if errors.Is(err, traffic.ErrSearchTooLong) {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return

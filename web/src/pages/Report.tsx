@@ -14,11 +14,11 @@ import {
   goalLabel,
   hintLabel,
   hintStatus,
-  markdownToHtml,
   sortBySeverity,
   wrapHtmlDocument,
 } from '../lib/report'
 import { downloadFile } from '../lib/export'
+import { markdownToHtml } from '../lib/markdown'
 import { formatLocation } from '../lib/format'
 import { toast } from 'sonner'
 import type { Activity, Asset, EngagementData, Finding } from '../lib/types'

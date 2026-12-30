@@ -1,8 +1,11 @@
 package redact
 
 import (
+	"cmp"
+	"container/heap"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -55,30 +58,35 @@ func (e *Engine) apply(mask, allow []*compiled, value string) (out string, drop 
 		return SkippedMarker, false, Report{Skipped: 1}
 	}
 
-	var allowed []span
-	for _, c := range allow {
-		allowed = append(allowed, c.spans(value)...)
-	}
-	var hits []span
-	for _, c := range mask {
-		for _, s := range c.spans(value) {
-			pieces := subtract(s, allowed, hits)
-			if len(pieces) == 0 {
-				continue
-			}
-			if c.action == ActionDrop {
-				return "", true, Report{Redacted: 1}
-			}
-			hits = append(hits, pieces...)
+	var spans []span
+	for _, rules := range [][]*compiled{allow, mask} {
+		for _, c := range rules {
+			spans = append(spans, c.spans(value, e.done)...)
 		}
+	}
+	if e.cuts != nil {
+		if at := e.cuts(value); len(at) > 0 {
+			for _, c := range mask {
+				spans = append(spans, c.cutSpans(value, at, e.done)...)
+			}
+		}
+	}
+	hits := settle(spans, e.done)
+	if ended(e.done) {
+		return SkippedMarker, false, Report{Skipped: 1}
 	}
 	if len(hits) == 0 {
 		return value, false, rep
 	}
-	sort.Slice(hits, func(i, j int) bool { return hits[i].start < hits[j].start })
+	if slices.ContainsFunc(hits, func(h span) bool { return h.rule.action == ActionDrop }) {
+		return "", true, Report{Redacted: 1}
+	}
 	var b strings.Builder
 	last := 0
 	for _, h := range hits {
+		if ended(e.done) {
+			return SkippedMarker, false, Report{Skipped: 1}
+		}
 		b.WriteString(value[last:h.start])
 		b.WriteString(e.replace(h.rule, value[h.start:h.end]))
 		last = h.end
@@ -97,29 +105,69 @@ func (e *Engine) selected(loc Location, key string, path []pathSeg) []*compiled 
 	return out
 }
 
-// subtract returns the non-empty parts of s that no span in covers overlaps.
-func subtract(s span, covers ...[]span) []span {
-	var cut []span
-	for _, list := range covers {
-		for _, o := range list {
-			if o.start < s.end && s.start < o.end {
-				cut = append(cut, o)
+// settle returns the parts of spans to mask, in the order of the text. Where
+// spans overlap, the one listed first takes the part they share; what an allow
+// rule's span takes is left out. The result is unusable once done is closed.
+func settle(spans []span, done <-chan struct{}) []span {
+	order := make([]int, len(spans))
+	for i := range order {
+		order[i] = i
+	}
+	slices.SortStableFunc(order, func(a, b int) int { return cmp.Compare(spans[a].start, spans[b].start) })
+	var out []span
+	var open spanHeap // the spans that reach pos, first listed on top
+	last := -1        // the span the last part of out came from
+	for pos := 0; !ended(done); {
+		for len(open) > 0 && spans[open[0]].end <= pos {
+			heap.Pop(&open)
+		}
+		if len(open) == 0 {
+			if len(order) == 0 {
+				return out
+			}
+			pos = max(pos, spans[order[0]].start)
+		}
+		for ; len(order) > 0 && spans[order[0]].start <= pos; order = order[1:] {
+			switch s := spans[order[0]]; {
+			case s.end > pos:
+				heap.Push(&open, order[0])
+			case s.rule.allow:
+				last = -1 // an empty allow span splits the part around it
 			}
 		}
-	}
-	sort.Slice(cut, func(i, j int) bool { return cut[i].start < cut[j].start })
-	var out []span
-	pos := s.start
-	for _, o := range cut {
-		if o.start > pos {
-			out = append(out, span{pos, o.start, s.rule})
+		if len(open) == 0 {
+			continue
 		}
-		pos = max(pos, o.end)
+		s := spans[open[0]]
+		end := s.end
+		if len(order) > 0 {
+			end = min(end, spans[order[0]].start)
+		}
+		switch {
+		case s.rule.allow:
+			last = -1
+		case last == open[0] && out[len(out)-1].end == pos:
+			out[len(out)-1].end = end
+		default:
+			out = append(out, span{pos, end, s.rule})
+			last = open[0]
+		}
+		pos = end
 	}
-	if pos < s.end {
-		out = append(out, span{pos, s.end, s.rule})
-	}
-	return out
+	return nil
+}
+
+type spanHeap []int
+
+func (h spanHeap) Len() int           { return len(h) }
+func (h spanHeap) Less(i, j int) bool { return h[i] < h[j] }
+func (h spanHeap) Swap(i, j int)      { h[i], h[j] = h[j], h[i] }
+func (h *spanHeap) Push(x any)        { *h = append(*h, x.(int)) }
+func (h *spanHeap) Pop() any {
+	old := *h
+	x := old[len(old)-1]
+	*h = old[:len(old)-1]
+	return x
 }
 
 func (c *compiled) selects(loc Location, key string, path []pathSeg) bool {
@@ -176,7 +224,7 @@ func pathMatch(pattern, path []pathSeg) bool {
 // spans returns the parts of value the rule matches: every regex match (or
 // its group) and every occurrence of a literal value at token boundaries, or
 // the whole value when the rule has neither.
-func (c *compiled) spans(value string) []span {
+func (c *compiled) spans(value string, done <-chan struct{}) []span {
 	if !c.valueMatched() {
 		return []span{{0, len(value), c}}
 	}
@@ -188,7 +236,7 @@ func (c *compiled) spans(value string) []span {
 			}
 		}
 	}
-	return append(out, c.valueSpans(value)...)
+	return append(out, c.valueSpans(value, done)...)
 }
 
 func (c *compiled) indexValues() {
@@ -206,7 +254,7 @@ func (c *compiled) indexValues() {
 
 // valueSpans finds the literal values in one pass over value. Spans are
 // ordered by value, longest first, and those of one value do not overlap.
-func (c *compiled) valueSpans(value string) []span {
+func (c *compiled) valueSpans(value string, done <-chan struct{}) []span {
 	if len(c.values) == 0 {
 		return nil
 	}
@@ -217,6 +265,9 @@ func (c *compiled) valueSpans(value string) []span {
 	var found []match
 	var ends map[int]int // by value, the end of its last match
 	for s := 0; s+c.prefixLen <= len(value); s++ {
+		if s%(1<<16) == 0 && ended(done) {
+			return nil
+		}
 		if !c.firstByte[value[s]] {
 			continue
 		}
@@ -236,6 +287,44 @@ func (c *compiled) valueSpans(value string) []span {
 	out := make([]span, len(found))
 	for i, m := range found {
 		out[i] = m.span
+	}
+	return out
+}
+
+// cutSpans finds, before each place in cuts, the longest start of a literal
+// value that the text ends with there.
+func (c *compiled) cutSpans(value string, cuts []int, done <-chan struct{}) []span {
+	var out []span
+	for _, v := range c.values {
+		// shorter[k] is the longest start of v, shorter than k+1, that v[:k+1] ends with.
+		shorter := make([]int, len(v))
+		extend := func(k int, b byte) int {
+			for k > 0 && v[k] != b {
+				k = shorter[k-1]
+			}
+			if v[k] == b {
+				k++
+			}
+			return k
+		}
+		for i := 1; i < len(v); i++ {
+			shorter[i] = extend(shorter[i-1], v[i])
+		}
+		for _, end := range cuts {
+			if ended(done) {
+				return nil
+			}
+			k := 0
+			for i := max(0, end-len(v)+1); i < end; i++ {
+				k = extend(k, value[i])
+			}
+			for k > 0 && !atBoundary(value, end-k, end) {
+				k = shorter[k-1]
+			}
+			if k > 0 {
+				out = append(out, span{end - k, end, c})
+			}
+		}
 	}
 	return out
 }

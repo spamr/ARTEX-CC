@@ -22,6 +22,7 @@ import { Link, useSearchParams } from 'react-router-dom'
 import { toast } from 'sonner'
 import { cn } from '../lib/utils'
 import { fetchAsset, fetchAssets, getAssetFindings, type Asset } from '../lib/api'
+import { jsonText } from '../lib/json-text'
 
 type ViewMode = 'table' | 'graph'
 
@@ -281,7 +282,7 @@ function DetailPanel({ asset, onClose }: { asset: Asset; onClose: () => void }) 
                 <span className="text-sm text-foreground break-all">
                   {typeof val === 'object' && val !== null ? (
                     <pre className="text-xs bg-muted rounded p-2 overflow-x-auto whitespace-pre-wrap">
-                      {JSON.stringify(val, null, 2)}
+                      {jsonText(val)}
                     </pre>
                   ) : (
                     dataStr(val)

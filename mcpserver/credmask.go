@@ -59,7 +59,8 @@ func (s *Server) maskedEngagements(boundTo int64) func() []int64 {
 // redact.Distinctive accepts, wherever it appears as a whole token. The
 // credential tools and the password fields of export_engagement's credential
 // records are left as they are. When the passwords cannot be listed the result
-// is withheld, and the message says whether the call completed.
+// is withheld, and the message says whether the call completed. It is withheld
+// too when ctx ends first.
 func (s *Server) maskCredentials(ctx context.Context, req mcp.CallToolRequest, taskIDs []int64, tool string, res *mcp.CallToolResult) *mcp.CallToolResult {
 	if !s.maskCreds || res == nil || credentialTools[tool] {
 		return res
@@ -86,6 +87,9 @@ func (s *Server) maskCredentials(ctx context.Context, req mcp.CallToolRequest, t
 			res.Content[i] = tc
 		}
 	}
+	if ctx.Err() != nil {
+		return mcp.NewToolResultError(redact.SkippedMarker + " tool result withheld: the request ended before the stored passwords in it were masked")
+	}
 	return res
 }
 
@@ -103,7 +107,11 @@ func (s *Server) maskResourceText(ctx context.Context, taskID int64, text string
 	if e == nil {
 		return text, nil
 	}
-	return maskText(e, text), nil
+	text = maskText(e, text)
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	return text, nil
 }
 
 // credentialMasker returns nil when there is nothing to mask.
@@ -147,7 +155,46 @@ func (s *Server) credentialMasker(ctx context.Context, taskIDs []int64, tool str
 			JSONPaths: []string{"credentials[*].password"},
 		})
 	}
-	return redact.Compile(rules, redact.Options{MaxBodySize: displayMaxBody})
+	e, err := redact.Compile(rules, redact.Options{MaxBodySize: displayMaxBody, Cuts: cutPlaces})
+	if err != nil {
+		return nil, err
+	}
+	return e.WithContext(ctx), nil
+}
+
+// cutPlaces finds the marks that tools leave where they cut a text short:
+// "... [truncated, 9 bytes total]", "…[truncated]", and "…" at the end. A cut
+// can leave part of a character before the mark.
+func cutPlaces(text string) []int {
+	var out []int
+	add := func(end int) {
+		end = len(strings.TrimSuffix(text[:end], "\n"))
+		for range utf8.UTFMax - 1 {
+			r, size := utf8.DecodeLastRuneInString(text[:end])
+			if r != utf8.RuneError {
+				break
+			}
+			end -= size
+		}
+		out = append(out, end)
+	}
+	const mark = "[truncated"
+	for i := strings.Index(text, mark); i >= 0; {
+		for _, dots := range []string{"... ", "…"} {
+			if strings.HasSuffix(text[:i], dots) {
+				add(i - len(dots))
+			}
+		}
+		next := strings.Index(text[i+len(mark):], mark)
+		if next < 0 {
+			break
+		}
+		i += len(mark) + next
+	}
+	if strings.HasSuffix(text, "…") {
+		add(len(text) - len("…"))
+	}
+	return out
 }
 
 func maskText(e *redact.Engine, text string) string {

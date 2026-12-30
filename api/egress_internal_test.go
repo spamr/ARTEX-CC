@@ -20,7 +20,8 @@ func TestScopeEgressDropsInternalAddresses(t *testing.T) {
 	}
 	resolved := map[string][]string{
 		"postgres":    {"10.9.0.2"},
-		"imds.test":   {"169.254.169.254", "fd00:ec2::254", "198.51.100.1"},
+		"imds.test":   {"169.254.169.254", "fd00:ec2::254", "100.100.100.200", "192.0.0.192", "198.51.100.1"},
+		"ucloud.test": {"100.80.80.80"},
 		"local.test":  {"127.0.0.1"},
 		"self.test":   {"172.18.0.3"},
 		"net.test":    {"172.18.0.2"},
@@ -39,7 +40,7 @@ func TestScopeEgressDropsInternalAddresses(t *testing.T) {
 	var drops []InternalDrop
 	s := NewScopeEgress(true, nil)
 	s.SetInternal([]string{"postgres"}, func(d InternalDrop) { drops = append(drops, d) })
-	rules := []tools.ScopeRule{{Kind: "cidr", Value: "172.18.0.8/30"}}
+	rules := []tools.ScopeRule{{Kind: "cidr", Value: "172.18.0.8/30"}, {Kind: "ip", Value: "100.80.80.80"}}
 	for name := range resolved {
 		if name != "postgres" {
 			rules = append(rules, tools.ScopeRule{Kind: "domain", Value: name})
@@ -50,7 +51,7 @@ func TestScopeEgressDropsInternalAddresses(t *testing.T) {
 		for _, p := range s.Allow(context.Background(), rules, lookup) {
 			got = append(got, p.String())
 		}
-		want := []string{"172.18.0.2/32", "172.18.0.8/30", "172.18.0.9/32", "198.51.100.1/32", "203.0.113.5/32"}
+		want := []string{"100.80.80.80/32", "172.18.0.2/32", "172.18.0.8/30", "172.18.0.9/32", "198.51.100.1/32", "203.0.113.5/32"}
 		if !slices.Equal(got, want) {
 			t.Fatalf("allowed %v, want %v", got, want)
 		}
@@ -62,6 +63,8 @@ func TestScopeEgressDropsInternalAddresses(t *testing.T) {
 	want := map[string]string{
 		"169.254.169.254": InternalLinkLocal,
 		"fd00:ec2::254":   InternalLinkLocal,
+		"100.100.100.200": InternalLinkLocal,
+		"192.0.0.192":     InternalLinkLocal,
 		"127.0.0.1":       InternalLoopback,
 		"172.18.0.3":      InternalOwnAddress,
 		"224.0.0.251":     InternalMulticast,

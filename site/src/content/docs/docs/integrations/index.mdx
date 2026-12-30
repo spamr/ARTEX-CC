@@ -59,6 +59,7 @@ Detections run inside ARTEX, so a backend only needs to alert on `event_name == 
 | `oob.unmatched` | `notice` | An [out-of-band callback](/docs/configuration/#out-of-band-interactions) arrives for a name no live engagement minted, and is not stored |
 | `egress.proxy_refused` | `high` | The proxy refuses a destination internal to ARTEX, such as its database or a cloud metadata address |
 | `audit.tamper` | `high` | Every `traffic_clear` call, failed ones included, since it deletes recorded traffic |
+| `engagement.switch` | `notice` | An agent switches the active engagement with `switch_engagement` |
 | `egress.scope_dns_moved` | `warning` | With `ARTEX_EXEC_EGRESS=scope`, an in-scope domain resolves to an address outside its pinned addresses and the IP scope |
 
 An `egress.scope_dns_moved` alert:

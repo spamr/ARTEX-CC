@@ -115,7 +115,7 @@ func TestClaimExecUIDRefusesBusyUID(t *testing.T) {
 	const uid = 10002
 	cmd := exec.Command("sleep", "30")
 	cmd.Dir = "/"
-	setCredential(cmd, uid, uid)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: uid, Gid: uid}}
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -155,8 +155,7 @@ func startAs(t *testing.T, uid int, cloneflags uintptr) *exec.Cmd {
 	t.Helper()
 	cmd := exec.Command("sleep", "30")
 	cmd.Dir = "/"
-	setCredential(cmd, uid, uid)
-	cmd.SysProcAttr.Cloneflags = cloneflags
+	cmd.SysProcAttr = &syscall.SysProcAttr{Cloneflags: cloneflags, Credential: &syscall.Credential{Uid: uint32(uid), Gid: uint32(uid)}} //nolint:gosec // a test's constant uid
 	if err := cmd.Start(); err != nil {
 		t.Skipf("cannot start a process with clone flags %#x: %v", cloneflags, err)
 	}
@@ -268,75 +267,50 @@ func TestKillAsUID(t *testing.T) {
 			t.Errorf("%s still runs", name)
 		}
 	}
-	helperCopy := func(t *testing.T) string {
-		dir, err := os.MkdirTemp("/", "artex-kill-helper-")
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = os.RemoveAll(dir) })
-		data, err := os.ReadFile("/proc/self/exe")
-		if err != nil {
-			t.Fatal(err)
-		}
-		path := dir + "/helper"
-		if err := os.WriteFile(path, data, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Chmod(dir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		return path
-	}
-	useHelper := func(t *testing.T, path string, fallback ...string) {
-		oldPath, oldFallback := killHelperPath, killFallback
-		killHelperPath = func() (string, error) { return path, nil }
-		if fallback != nil {
-			killFallback = fallback
-		}
-		t.Cleanup(func() { killHelperPath, killFallback = oldPath, oldFallback })
-	}
 
 	t.Run("helper", func(t *testing.T) {
-		useHelper(t, helperCopy(t), "/bin/false")
 		victim := start(t, 10008, "sleep", "3600")
+		bystander := start(t, 10009, "sleep", "3600")
 		time.Sleep(100 * time.Millisecond)
 		if err := killAsUID(10008, helperTimeout); err != nil {
 			t.Errorf("the helper: %v", err)
 		}
 		ended(t, "the helper's victim", victim)
-	})
-
-	t.Run("deleted binary falls back to the shell's kill", func(t *testing.T) {
-		path := helperCopy(t)
-		if err := os.Remove(path); err != nil {
-			t.Fatal(err)
+		select {
+		case <-bystander:
+			t.Error("the helper killed another uid's process")
+		case <-time.After(100 * time.Millisecond):
 		}
-		useHelper(t, path)
-		victim := start(t, 10009, "sleep", "3600")
-		time.Sleep(100 * time.Millisecond)
-		if err := killAsUID(10009, helperTimeout); err != nil {
-			t.Errorf("the fallback: %v", err)
-		}
-		ended(t, "the fallback's victim", victim)
 	})
 
 	t.Run("an executor stopping the helper", func(t *testing.T) {
-		for _, helper := range []string{"binary", "shell"} {
-			if helper == "binary" {
-				useHelper(t, helperCopy(t))
-			} else {
-				useHelper(t, "/nonexistent")
+		for range 5 {
+			attacker := start(t, 10006, "sh", "-c", "while :; do kill -STOP -1 2>/dev/null; done")
+			time.Sleep(50 * time.Millisecond)
+			begun := time.Now()
+			_ = killAsUID(10006, 200*time.Millisecond)
+			if took := time.Since(begun); took > time.Second {
+				t.Errorf("the helper took %v", took)
 			}
-			for range 5 {
-				attacker := start(t, 10006, "sh", "-c", "while :; do kill -STOP -1 2>/dev/null; done")
-				time.Sleep(50 * time.Millisecond)
-				begun := time.Now()
-				_ = killAsUID(10006, 200*time.Millisecond)
-				if took := time.Since(begun); took > 200*time.Millisecond+time.Second+500*time.Millisecond {
-					t.Errorf("%s helper took %v", helper, took)
-				}
-				ended(t, "the attacker", attacker)
+			if n, err := KillUIDRange(10006, 10006); err != nil {
+				t.Errorf("KillUIDRange = %d, %v", n, err)
 			}
+			ended(t, "the attacker", attacker)
 		}
 	})
+}
+
+// TestKillHelperNeedsAnExecutorUID checks that the kill helper, which root
+// starts, signals nothing unless it became an unprivileged uid.
+func TestKillHelperNeedsAnExecutorUID(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("needs root")
+	}
+	for _, uid := range []string{"0", "-1", "x", "4294967296"} {
+		cmd := exec.Command(selfExe)
+		cmd.Args = []string{killHelperName, uid}
+		if out, err := cmd.CombinedOutput(); cmd.ProcessState.ExitCode() != 2 || len(out) == 0 {
+			t.Errorf("uid %s: %v, %q, want exit status 2 and a reason", uid, err, out)
+		}
+	}
 }

@@ -90,4 +90,16 @@ describe('Setup', () => {
     expect(await screen.findByLabelText('Setup token')).toHaveValue('abc')
     expect(screen.getByLabelText('Password')).toHaveFocus()
   })
+
+  it('says login is off instead of showing a form that cannot work', async () => {
+    const user = userEvent.setup()
+    checkAuthStatus.mockResolvedValue({ initialized: false, auth_required: false })
+    renderAt('/setup')
+    expect(await screen.findByRole('heading', { name: 'Login is off' })).toBeInTheDocument()
+    expect(screen.getByText(/restart it with --auth/)).toBeInTheDocument()
+    expect(screen.queryByLabelText('Password')).not.toBeInTheDocument()
+
+    await user.click(screen.getByRole('link', { name: 'Go to the Dashboard' }))
+    expect(await screen.findByText('Home')).toBeInTheDocument()
+  })
 })

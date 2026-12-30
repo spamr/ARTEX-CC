@@ -3,6 +3,7 @@ package traffic
 import (
 	"bufio"
 	"context"
+	"crypto/tls"
 	"errors"
 	"io"
 	"net"
@@ -10,6 +11,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -60,6 +62,8 @@ func TestRefusalsRefused(t *testing.T) {
 		switch host {
 		case "postgres":
 			return []netip.Addr{netip.MustParseAddr("172.18.0.2")}, nil
+		case "loopback.example":
+			return []netip.Addr{netip.MustParseAddr("::1"), netip.MustParseAddr("127.0.0.1")}, nil
 		case "metadata.example":
 			return []netip.Addr{netip.MustParseAddr("93.184.216.34"), netip.MustParseAddr("169.254.169.254")}, nil
 		}
@@ -72,11 +76,13 @@ func TestRefusalsRefused(t *testing.T) {
 	if why, _, _, _ := tr.refusal(ctx, "postgres", 5432); why != "" {
 		t.Errorf("no refusals set refused %q", why)
 	}
-	inScope := netip.MustParsePrefix("169.254.10.0/24")
+	inScope := []netip.Prefix{netip.MustParsePrefix("169.254.10.0/24"), netip.MustParsePrefix("100.80.80.80/32")}
 	tr.SetRefusals(&Refusals{
 		Database: []string{"postgres:5432"},
 		OwnPorts: []int{9400, 8788},
-		InScope:  func(_ context.Context, a netip.Addr) bool { return inScope.Contains(a) },
+		InScope: func(_ context.Context, a netip.Addr) bool {
+			return slices.ContainsFunc(inScope, func(p netip.Prefix) bool { return p.Contains(a) })
+		},
 	})
 	for _, tc := range []struct {
 		host string
@@ -91,16 +97,71 @@ func TestRefusalsRefused(t *testing.T) {
 		{"172.18.0.3", 8788, RefusedOwnListener},
 		{"0.0.0.0", 9400, RefusedOwnListener},
 		{"172.18.0.3", 8080, ""},
-		{"127.0.0.1", 9400, ""},
+		{"127.0.0.1", 9400, RefusedOwnListener},
+		{"127.8.9.10", 8788, RefusedOwnListener},
+		{"::1", 9400, RefusedOwnListener},
+		{"::ffff:127.0.0.1", 9400, RefusedOwnListener},
+		{"loopback.example", 9400, RefusedOwnListener},
+		{"127.0.0.1", 8080, ""},
+		{"::1", 8080, ""},
+		{"loopback.example", 8080, ""},
 		{"169.254.169.254", 80, RefusedLinkLocal},
 		{"fe80::1", 80, RefusedLinkLocal},
 		{"fd00:ec2::254", 80, RefusedLinkLocal},
+		{"100.100.100.200", 80, RefusedLinkLocal},
+		{"::ffff:100.100.100.200", 80, RefusedLinkLocal},
+		{"192.0.0.192", 80, RefusedLinkLocal},
+		{"168.63.129.16", 32526, RefusedLinkLocal},
+		{"fd00:ec2::23", 80, RefusedLinkLocal},
+		{"fd20:ce::254", 80, RefusedLinkLocal},
+		{"fd00:c1::a9fe:a9fe", 80, RefusedLinkLocal},
+		{"fd00:a9fe:a9fe::1", 80, RefusedLinkLocal},
+		{"fd00:42::42", 80, RefusedLinkLocal},
+		{"100.80.80.80", 80, ""}, // in scope
+		{"100.100.100.201", 80, ""},
+		{"192.0.0.191", 80, ""},
 		{"metadata.example", 443, RefusedLinkLocal},
 		{"169.254.10.5", 80, ""},
 		{"93.184.216.34", 443, ""},
 	} {
 		if why, _, _, err := tr.refusal(ctx, tc.host, tc.port); why != tc.want || err != nil {
 			t.Errorf("refusal(%s, %d) = %q, %v, want %q", tc.host, tc.port, why, err, tc.want)
+		}
+	}
+	for _, addr := range []string{
+		"fd00:ec2::254", "fd00:ec2::23", "fd20:ce::254", "168.63.129.16", "100.100.100.200", "192.0.0.192",
+		"fd00:c1::a9fe:a9fe", "fd00:a9fe:a9fe::1", "fd00:42::42", "100.80.80.80",
+	} {
+		a := netip.MustParseAddr(addr)
+		tr.SetRefusals(&Refusals{})
+		if why, _, _, err := tr.refusal(ctx, a.String(), 80); why != RefusedLinkLocal || err != nil {
+			t.Errorf("refusal(%s) without a scope rule = %q, %v", a, why, err)
+		}
+		tr.SetRefusals(&Refusals{InScope: func(_ context.Context, in netip.Addr) bool { return in == a }})
+		if why, _, _, err := tr.refusal(ctx, a.String(), 80); why != "" || err != nil {
+			t.Errorf("refusal(%s) with a scope rule = %q, %v", a, why, err)
+		}
+	}
+	for _, tc := range []struct {
+		db, host, want string
+	}{
+		{"127.0.0.1", "0.0.0.0", RefusedDatabase},
+		{"127.0.0.1", "::ffff:0.0.0.0", RefusedDatabase},
+		{"::1", "::", RefusedDatabase},
+		{"172.18.0.3", "0.0.0.0", RefusedDatabase},
+		{"0.0.0.0", "127.0.0.1", RefusedDatabase},
+		{"0.0.0.0", "172.18.0.3", RefusedDatabase},
+		{"0.0.0.0", "::", RefusedDatabase},
+		{"0.0.0.0", "172.18.0.2", ""},
+		{"postgres", "0.0.0.0", ""},
+		{"postgres", "::", ""},
+	} {
+		tr.SetRefusals(&Refusals{Database: []string{net.JoinHostPort(tc.db, "5432")}})
+		if why, _, _, err := tr.refusal(ctx, tc.host, 5432); why != tc.want || err != nil {
+			t.Errorf("database at %s: refusal(%s, 5432) = %q, %v, want %q", tc.db, tc.host, why, err, tc.want)
+		}
+		if why, _, _, _ := tr.refusal(ctx, tc.host, 5433); why != "" {
+			t.Errorf("database at %s: refusal(%s, 5433) = %q, want none", tc.db, tc.host, why)
 		}
 	}
 	if _, _, _, err := tr.refusal(ctx, "unknown.example", 443); err == nil {
@@ -354,6 +415,148 @@ func TestProxyChecksSeparateClientDial(t *testing.T) {
 		t.Errorf("alert reasons = %v", got)
 	} else if attrs := alerts.alerts[0].Attrs; attrs["client.address"] != "127.0.0.1" || attrs["artex.attribution.identity_trust"] != "none" {
 		t.Errorf("the dial-time refusal lost the client's attribution: %v", attrs)
+	}
+}
+
+// inTLSTunnel opens an intercepted TLS tunnel to connect through tr, sends req
+// on it and returns the response status and body.
+func inTLSTunnel(t *testing.T, tr *Traffic, connect, req string) (int, string) {
+	t.Helper()
+	c, err := net.Dial("tcp", tr.Addr())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	_ = c.SetDeadline(time.Now().Add(10 * time.Second))
+	_, _ = io.WriteString(c, connectReq(connect))
+	res, err := http.ReadResponse(bufio.NewReader(c), &http.Request{Method: http.MethodConnect})
+	if err != nil || res.StatusCode != http.StatusOK {
+		t.Fatalf("CONNECT %s: %v %v", connect, res, err)
+	}
+	tc := tls.Client(c, &tls.Config{InsecureSkipVerify: true}) //nolint:gosec // proxy CA
+	if _, err := io.WriteString(tc, req); err != nil {
+		t.Fatal(err)
+	}
+	res, err = http.ReadResponse(bufio.NewReader(tc), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	body, _ := io.ReadAll(res.Body)
+	return res.StatusCode, string(body)
+}
+
+// An absolute http:// URL inside a TLS tunnel goes to its own host, so the
+// address that connection reaches is checked too, whatever the tunnel is to.
+func TestProxyChecksHTTPInTLSTunnelDial(t *testing.T) {
+	var secretHits atomic.Int32
+	secret := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		secretHits.Add(1)
+		_, _ = io.WriteString(w, "secret")
+	}))
+	t.Cleanup(secret.Close)
+	benign, benignHits := countingTarget(t, false)
+	tunnel, tunnelHits := countingTarget(t, true)
+	tunnelAddr := strings.TrimPrefix(tunnel.URL, "https://")
+	db := strings.TrimPrefix(secret.URL, "http://")
+	_, port, _ := net.SplitHostPort(db)
+	_, benignPort, _ := net.SplitHostPort(strings.TrimPrefix(benign.URL, "http://"))
+	// The check before the dial sees a harmless address for localhost, and the
+	// dial 127.0.0.1.
+	defer func(l func(context.Context, string, string) ([]netip.Addr, error)) { lookupNetIP = l }(lookupNetIP)
+	lookupNetIP = func(context.Context, string, string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("192.0.2.10")}, nil
+	}
+	for _, anthropic := range []bool{false, true} {
+		for _, method := range []string{http.MethodGet, http.MethodPut} {
+			tr := startProxy(t)
+			tr.SetTagKey(testTagKey)
+			alerts := &alertSink{}
+			tr.SetAudit(alerts)
+			tr.SetRefusals(&Refusals{Database: []string{db}})
+			if anthropic {
+				if err := tr.SetAnthropic(AnthropicConfig{Hosts: []string{tunnelAddr}, Roots: httptestRoots(t)}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			req := func(p string) string {
+				return method + " http://localhost:" + p + "/x HTTP/1.1\r\nHost: localhost:" + p + "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+			}
+			if code, body := inTLSTunnel(t, tr, tunnelAddr, req(port)); code != http.StatusBadGateway || body == "secret" {
+				t.Errorf("%s in a tunnel, Anthropic %v = %d %q, want 502", method, anthropic, code, body)
+			}
+			if got := alerts.reasons(); len(got) != 1 || got[0] != RefusedDatabase {
+				t.Errorf("%s in a tunnel, Anthropic %v: alert reasons = %v, want one %q", method, anthropic, got, RefusedDatabase)
+			} else if attrs := alerts.alerts[0].Attrs; attrs["client.address"] != "127.0.0.1" || attrs["server.address"] != "localhost" || attrs["artex.egress.address"] != "127.0.0.1" {
+				t.Errorf("alert attributes = %v", attrs)
+			}
+			before := benignHits.Load()
+			if code, body := inTLSTunnel(t, tr, tunnelAddr, req(benignPort)); code != http.StatusOK || body != "ok" || benignHits.Load() != before+1 {
+				t.Errorf("%s of an allowed address = %d %q, %d requests, want 200", method, code, body, benignHits.Load()-before)
+			}
+			before = tunnelHits.Load()
+			if code, _ := inTLSTunnel(t, tr, tunnelAddr, strings.Replace(req(port), "http://localhost:"+port, "https://"+tunnelAddr, 1)); code != http.StatusOK || tunnelHits.Load() != before+1 {
+				t.Errorf("%s of an https:// URL = %d, %d requests to the tunnel's server, want 200 and one", method, code, tunnelHits.Load()-before)
+			}
+		}
+	}
+	if n := secretHits.Load(); n != 0 {
+		t.Errorf("the refused server got %d requests", n)
+	}
+}
+
+// Connecting to the unspecified address reaches the host itself, so on the
+// database's port it is refused like the database's own address.
+func TestProxyRefusesTheDatabaseByUnspecifiedAddress(t *testing.T) {
+	db, dbConns := listen(t)
+	_, port, _ := net.SplitHostPort(db)
+	other, _ := listen(t)
+	_, otherPort, _ := net.SplitHostPort(other)
+	defer func(l func(context.Context, string, string) ([]netip.Addr, error)) { lookupNetIP = l }(lookupNetIP)
+	lookupNetIP = func(_ context.Context, _, host string) ([]netip.Addr, error) {
+		switch host {
+		case "zero.example":
+			return []netip.Addr{netip.MustParseAddr("0.0.0.0")}, nil
+		case "zero6.example":
+			return []netip.Addr{netip.MustParseAddr("192.0.2.1"), netip.MustParseAddr("::")}, nil
+		}
+		return nil, &net.DNSError{Err: "no such host", Name: host, IsNotFound: true}
+	}
+	for _, host := range []string{"0.0.0.0", "[::]", "[0000::0]", "[::0.0.0.0]", "[::ffff:0.0.0.0]", "[::%25eth0]", "[::ffff:0.0.0.0%25.anthropic.com]", "zero.example", "zero6.example"} {
+		tr := startProxy(t)
+		alerts := &alertSink{}
+		tr.SetAudit(alerts)
+		tr.SetRefusals(&Refusals{Database: []string{db}})
+		socks := startSOCKS5(t, tr, SOCKS5Config{})
+		if code, body := rawProxyRequest(t, tr, connectReq(host+":"+port)); code != http.StatusForbidden || !strings.Contains(body, "the database ARTEX uses") {
+			t.Errorf("CONNECT %s = %d %q, want 403", host, code, body)
+		}
+		if code, body := rawProxyRequest(t, tr, getReq(host+":"+port)); code != http.StatusForbidden || !strings.Contains(body, "the database ARTEX uses") {
+			t.Errorf("GET %s = %d %q, want 403", host, code, body)
+		}
+		if _, rep := socksConnect(t, socks, strings.Replace(host, "%25", "%", 1)+":"+port, "", ""); rep != socks5RepNotAllowed {
+			t.Errorf("SOCKS5 CONNECT %s = %#x, want %#x", host, rep, socks5RepNotAllowed)
+		}
+		if got := alerts.reasons(); len(got) != 1 || got[0] != RefusedDatabase {
+			t.Errorf("%s: alert reasons = %v, want one %q", host, got, RefusedDatabase)
+		}
+		// A tunnel passed through without interception has no check after its dial.
+		tr.pass.Store(strings.Trim(strings.Replace(host, "%25", "%", 1), "[]"), time.Now().Add(time.Minute))
+		if code, _ := rawProxyRequest(t, tr, connectReq(host+":"+port)); code != http.StatusForbidden {
+			t.Errorf("passthrough CONNECT %s = %d, want 403", host, code)
+		}
+	}
+	if n := dbConns.Load(); n != 0 {
+		t.Errorf("the proxy connected to the database %d times", n)
+	}
+
+	tr := startProxy(t)
+	tr.SetRefusals(&Refusals{Database: []string{db}})
+	socks := startSOCKS5(t, tr, SOCKS5Config{})
+	if c, rep := socksConnect(t, socks, "0.0.0.0:"+otherPort, "", ""); rep != socks5RepSuccess {
+		t.Errorf("SOCKS5 CONNECT to 0.0.0.0 on another port = %#x, want success", rep)
+	} else {
+		c.Close()
 	}
 }
 

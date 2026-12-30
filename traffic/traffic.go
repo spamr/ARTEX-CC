@@ -35,6 +35,7 @@ import (
 
 	"github.com/SREsAreHumanToo/ARTEX-CC/egress"
 	"github.com/SREsAreHumanToo/ARTEX-CC/internal/fsperm"
+	"github.com/SREsAreHumanToo/ARTEX-CC/internal/httpserver"
 	"github.com/SREsAreHumanToo/ARTEX-CC/traffic/rewrite"
 	"github.com/lqqyt2423/go-mitmproxy/cert"
 	mproxy "github.com/lqqyt2423/go-mitmproxy/proxy"
@@ -254,7 +255,7 @@ const (
 // TrafficSearchDescription is persisted into the tool catalog for new and
 // upgraded installations. Keep it in the traffic package so the runtime tool
 // and the catalog migration cannot drift apart.
-const TrafficSearchDescription = "Query the target traffic the recording proxy has captured (host is required; accepts a bare host, host:port, or full URL, optionally filtered further by URL substring or body keyword). When a port is specified, only that service's traffic is returned, avoiding cross-talk between different ports on the same IP. body_contains runs a full-text search over the captured request/response headers and bodies, supporting any substring including Chinese (at least 3 characters). Returns only an ultra-light index (id/method/url/status/resp_len) with no response content; once results are non-empty, use traffic_get to verify the request/response of each one, then hand the IDs that actually support the current vulnerability to bind_finding_traffic. kind tcp lists the raw TCP streams the SOCKS5 listener recorded instead (id/host/port/started_at/duration/bytes each way), each once its connection has closed, by host, port, identity and time; their content is not searchable. tcp_streams in a result counts the streams on that host. Returns 3 by default, at most 10 per page; use page to paginate when there are more results."
+const TrafficSearchDescription = "Query the target traffic the recording proxy has captured (host is required; accepts a bare host, host:port, or full URL, optionally filtered further by URL substring or body keyword). When a port is specified, only that service's traffic is returned, avoiding cross-talk between different ports on the same IP. body_contains runs a full-text search over the captured request/response headers and bodies, supporting any substring including Chinese (at least 3 characters). query and body_contains take at most 10000 characters each. Returns only an ultra-light index (id/method/url/status/resp_len) with no response content; once results are non-empty, use traffic_get to verify the request/response of each one, then hand the IDs that actually support the current vulnerability to bind_finding_traffic. kind tcp lists the raw TCP streams the SOCKS5 listener recorded instead (id/host/port/started_at/duration/bytes each way), each once its connection has closed, by host, port, identity and time; their content is not searchable. tcp_streams in a result counts the streams on that host. Returns 3 by default, at most 10 per page; use page to paginate when there are more results."
 
 // TrafficGetDescription is the traffic_get description, kept here for the same
 // reason as TrafficSearchDescription.
@@ -365,6 +366,8 @@ type Traffic struct {
 	// until Close. It is kept apart from reaping, which only ever holds work
 	// that finishes on its own.
 	sweeping sync.WaitGroup
+	// recorders are the recorders of open event streams (sse.go).
+	recorders recorders
 	// socks holds the opt-in SOCKS5 CONNECT listener when started via StartSOCKS5.
 	socksMu sync.Mutex
 	socks   *socks5Server
@@ -432,7 +435,7 @@ func Open(dir, addr string) (*Traffic, error) {
 		return nil, err
 	}
 	db := t.db
-	t.addr, t.ln = addr, ln
+	t.addr, t.ln = addr, httpserver.LimitSockets(ln)
 	if t.fts {
 		t.ftsq = newFTSQueue(t)
 		t.ftsq.resume()
@@ -465,6 +468,11 @@ func Open(dir, addr string) (*Traffic, error) {
 		return !t.passThrough(req)
 	})
 	if err := t.guardSeparateClient(p); err != nil {
+		db.Close()
+		return nil, err
+	}
+	logShortTimeouts()
+	if err := limitRequests(p); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -503,7 +511,7 @@ func openIndex(dir string) (*Traffic, error) {
 	if err != nil {
 		return nil, err
 	}
-	t := &Traffic{dir: dir, db: db, closed: make(chan struct{}), snaps: newSnapTable(), live: map[string]bool{}}
+	t := &Traffic{dir: dir, db: db, closed: make(chan struct{}), recorders: recorders{ending: make(chan struct{})}, snaps: newSnapTable(), live: map[string]bool{}}
 	if t.wmu.f, err = openLock(filepath.Join(dir, "_index")); err != nil {
 		db.Close()
 		return nil, err
@@ -1003,10 +1011,20 @@ func (t *Traffic) CACertPath() string {
 func (t *Traffic) Start() error { return t.proxy.Serve(t.ln) }
 
 // Shutdown stops the proxy listener gracefully, waiting for in-flight
-// connections to drain within the given context's deadline.
-func (t *Traffic) Shutdown(ctx context.Context) error { return t.proxy.Shutdown(ctx) }
+// connections to drain within the given context's deadline. Event streams still
+// open recorderGrace before it are ended there, so that what their clients got
+// can be recorded in full without Close having to wait on top.
+func (t *Traffic) Shutdown(ctx context.Context) error {
+	if deadline, ok := ctx.Deadline(); ok {
+		left := time.Until(deadline)
+		timer := time.AfterFunc(left-min(recorderGrace, left/2), func() { t.recorders.finish(deadline) })
+		defer timer.Stop()
+	}
+	return t.proxy.Shutdown(ctx)
+}
 
-// Close waits for background tree reclamation to finish before closing the
+// Close gives the recorders of event streams recorderGrace at most, and waits
+// for background tree reclamation to finish before closing the
 // index, so shutdown never leaves a goroutine unlinking files out from under a
 // removed data directory. Index-space reclamation is signalled to stop first:
 // it holds a whole minutes-long budget, and finishing it is never worth delaying
@@ -1028,6 +1046,8 @@ func (t *Traffic) Close() error {
 	if t.domains != nil {
 		t.domains.close()
 	}
+	t.recorders.finish(time.Now().Add(recorderGrace))
+	recorded := t.recorders.wait()
 	t.sweeping.Wait() // a prune in it may start a reclamation
 	t.reaping.Wait()
 	if t.ftsq != nil {
@@ -1036,8 +1056,10 @@ func (t *Traffic) Close() error {
 	if t.recorded != nil {
 		_ = t.recorded.Close()
 	}
-	t.wmu.close()
-	t.cmu.close()
+	if recorded { // otherwise a write still uses them
+		t.wmu.close()
+		t.cmu.close()
+	}
 	return t.db.Close()
 }
 
@@ -1051,6 +1073,7 @@ func (t *Traffic) stopping() bool {
 		return false
 	}
 }
+
 func (t *Traffic) DB() *sql.DB { return t.db }
 
 // sink is the go-mitmproxy addon that records completed exchanges.
@@ -1058,7 +1081,11 @@ type sink struct {
 	mproxy.BaseAddon
 	t       *Traffic
 	streams sync.Map // *mproxy.Flow of a live WebSocket/SSE stream -> *streamState (stream.go)
-	bypass  sync.Map // flowKey of a replay flow bypassing rewrite rules -> struct{}
+	clients sync.Map // *mproxy.ClientConn -> *clientReader (conn_limits.go)
+	sockets sync.Map // *mproxy.Flow of an open WebSocket -> *webSocket
+	// unfinished counts the messages of all WebSockets (conn_limits.go).
+	unfinished messageMeters
+	bypass     sync.Map // flowKey of a replay flow bypassing rewrite rules -> struct{}
 	// connHeader holds an Anthropic request's Connection values while
 	// upstream gets it without close (anthropic_tls.go): *mproxy.Flow -> []string.
 	connHeader sync.Map
@@ -1255,7 +1282,7 @@ func (t *Traffic) writeViews(rq requestView, rs responseView, lines []rewrite.Tr
 	who, tagValid, client := attributionArgs(rq.attr)
 	res, err := tx.Exec(`INSERT OR REPLACE INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path,identity,tag_valid,client_addr)
 VALUES(?,?,?,?,?,?,?,?,?,?,'',?,?,?)`,
-		id, now.Unix(), host, method, tmpl, url, rs.status, ct,
+		id, now.Unix(), host, method, tmpl, url, rs.status, storedField(ct),
 		len(rq.body), len(rs.body), who, tagValid, client)
 	if err != nil {
 		fail("writing index", err)
@@ -1560,10 +1587,11 @@ func sanitize(s string) string {
 	return out
 }
 
-// storeDir reports whether name is one of the traffic store's own directories.
+// storeDir reports whether name is one of the traffic store's own directories
+// or its database file.
 func storeDir(name string) bool {
 	switch strings.ToLower(name) {
-	case "_index", "_blobs", "_ca", "_delete_staging":
+	case "_index", "_blobs", "_ca", "_delete_staging", databaseFile:
 		return true
 	default:
 		return false
@@ -1680,6 +1708,8 @@ type ExchangeMeta struct {
 	RespLen     int    `json:"resp_len"`
 	Path        string `json:"path"`
 	Rewritten   bool   `json:"rewritten"`
+	// Cut names the fields that were cut to maxListField.
+	Cut []string `json:"cut,omitempty"`
 	Attribution
 }
 
@@ -1705,7 +1735,7 @@ func (t *Traffic) Search(host string, page, size int) ([]ExchangeMeta, error) {
 	defer rows.Close()
 	var out []ExchangeMeta
 	for rows.Next() {
-		m, err := scanMeta(rows)
+		m, err := scanMeta(rows, true)
 		if err != nil {
 			return nil, err
 		}
@@ -1715,34 +1745,35 @@ func (t *Traffic) Search(host string, page, size int) ([]ExchangeMeta, error) {
 }
 
 // ftsFilter builds the SQL condition restricting rows to those whose indexed
-// text matches term. ok is false when full-text search cannot serve the term —
+// text matches term. where and args are the conditions it is combined with.
+// ok is false when full-text search cannot serve the term —
 // no FTS index on this build, or fewer than three characters, which the trigram
 // tokenizer cannot match — leaving callers to fall back to metadata matching.
-func (t *Traffic) ftsFilter(term string) (cond string, arg any, ok bool) {
+func (t *Traffic) ftsFilter(ctx context.Context, term, where string, args []any) (cond string, arg any, ok bool, err error) {
 	term = strings.TrimSpace(term)
 	if !t.fts || utf8.RuneCountInString(term) < minTrigram {
-		return "", nil, false
+		return "", nil, false, nil
 	}
-	return `rowid IN (SELECT rowid FROM ex_fts WHERE ex_fts MATCH ?)`, ftsQuote(term), true
+	cond, arg, err = t.textFilter(ctx, term, where, args)
+	return cond, arg, true, err
 }
 
-// bodyFilter is ftsFilter for searches that only match captured text. It first
-// waits for the indexer, so an exchange recorded just before the search is
-// found. The broad search box skips the wait: it also matches metadata, and a
-// crawl's backlog should not stall the traffic list.
-func (t *Traffic) bodyFilter(term string) (cond string, arg any, ok bool) {
-	cond, arg, ok = t.ftsFilter(term)
-	if ok && t.ftsq != nil {
-		t.ftsq.wait()
+// awaitIndex waits for the indexer before a search for term that only matches
+// captured text, so an exchange recorded just before the search is found. The
+// broad search box skips the wait: it also matches metadata, and a crawl's
+// backlog should not stall the traffic list.
+func (t *Traffic) awaitIndex(ctx context.Context, term string) {
+	if t.ftsq != nil && utf8.RuneCountInString(strings.TrimSpace(term)) >= minTrigram {
+		t.ftsq.wait(ctx)
 	}
-	return cond, arg, ok
 }
 
 // ftsQuote wraps a term as an FTS5 string literal so that punctuation and query
 // operators inside it (quotes, AND/OR/NEAR, *, ^) are matched literally instead
-// of being parsed as query syntax.
+// of being parsed as query syntax. A NUL, which the index leaves out, would end
+// the query.
 func ftsQuote(s string) string {
-	return `"` + strings.ReplaceAll(s, `"`, `""`) + `"`
+	return `"` + strings.NewReplacer(`"`, `""`, "\x00", "").Replace(s) + `"`
 }
 
 const (
@@ -1769,6 +1800,7 @@ type PageQuery struct {
 	RespMax   int64  // maximum resp_len, or -1 when unset
 	Sort      string // ts | status | resp_len (default ts)
 	Order     string // asc | desc (default desc)
+	Agent     bool   // an agent's search, which leaves a place for the web UI's
 }
 
 // rewriteFilterSQL turns a rewritten filter token into a SQL condition over
@@ -1808,8 +1840,8 @@ func statusFilter(s string) (cond string, args []any, ok bool) {
 
 // pageWhere builds the SQL WHERE clause and bound arguments for PageQuery.
 // Page and ExportHAR share this so list queries and HAR exports honor the exact
-// same filter semantics.
-func (t *Traffic) pageWhere(f PageQuery) (where string, args []any) {
+// same filter semantics. They have to cancel ctx when done (likeFilter).
+func (t *Traffic) pageWhere(ctx context.Context, f PageQuery) (where string, args []any, err error) {
 	add := func(cond string, vs ...any) {
 		if where == "" {
 			where = " WHERE "
@@ -1828,14 +1860,16 @@ func (t *Traffic) pageWhere(f PageQuery) (where string, args []any) {
 			cond, hargs := hostAuthorityFilter(hostName, port)
 			add(cond, hargs...)
 		} else {
-			add("host LIKE ?", "%"+h+"%")
+			cond, hargs := likeFilter(ctx, h, "host")
+			add(cond, hargs...)
 		}
 	}
 	if m := strings.TrimSpace(f.Method); m != "" {
 		add("method=?", strings.ToUpper(m))
 	}
 	if p := strings.TrimSpace(f.Path); p != "" {
-		add("url_template LIKE ?", "%"+p+"%")
+		cond, pargs := likeFilter(ctx, p, "url_template")
+		add(cond, pargs...)
 	}
 	if cond, sargs, ok := statusFilter(f.Status); ok {
 		add(cond, sargs...)
@@ -1844,7 +1878,8 @@ func (t *Traffic) pageWhere(f PageQuery) (where string, args []any) {
 		add(cond)
 	}
 	if id := strings.TrimSpace(f.Identity); id != "" {
-		add("identity LIKE ?", "%"+id+"%")
+		cond, iargs := likeFilter(ctx, id, "identity")
+		add(cond, iargs...)
 	}
 	if cond, ok := tagFilterSQL(f.Tag); ok {
 		add(cond)
@@ -1856,14 +1891,17 @@ func (t *Traffic) pageWhere(f PageQuery) (where string, args []any) {
 		add("resp_len<=?", f.RespMax)
 	}
 	if s := strings.TrimSpace(f.Query); s != "" {
-		like := "%" + s + "%"
-		const meta = "host LIKE ? OR url LIKE ? OR url_template LIKE ? OR method LIKE ? OR content_type LIKE ? OR CAST(status AS TEXT) LIKE ?"
+		meta, margs := likeFilter(ctx, s, "host", "url", "url_template", "method", "content_type", "CAST(status AS TEXT)")
 		// Metadata match OR full-text match: one search box, widest recall. Terms
 		// too short for trigram silently fall back to metadata only.
-		if cond, arg, ok := t.ftsFilter(s); ok {
-			add("(("+meta+") OR "+cond+")", like, like, like, like, like, like, arg)
+		cond, arg, ok, err := t.ftsFilter(ctx, s, where, args)
+		if err != nil {
+			return "", nil, err
+		}
+		if ok {
+			add("("+meta+" OR "+cond+")", append(margs, arg)...)
 		} else {
-			add("("+meta+")", like, like, like, like, like, like)
+			add(meta, margs...)
 		}
 	}
 	// Body is the dedicated content box: it only searches captured request/response
@@ -1871,11 +1909,15 @@ func (t *Traffic) pageWhere(f PageQuery) (where string, args []any) {
 	// term too short for the trigram tokenizer cannot be served and is skipped
 	// rather than guessed at — the UI hints at the three-character minimum.
 	if b := strings.TrimSpace(f.Body); b != "" {
-		if cond, arg, ok := t.bodyFilter(b); ok {
+		cond, arg, ok, err := t.ftsFilter(ctx, b, where, args)
+		if err != nil {
+			return "", nil, err
+		}
+		if ok {
 			add(cond, arg)
 		}
 	}
-	return where, args
+	return where, args, nil
 }
 
 // Page returns one page of exchange metadata for the traffic list, filtered by
@@ -1884,16 +1926,32 @@ func (t *Traffic) pageWhere(f PageQuery) (where string, args []any) {
 // term is long enough for the trigram index, captured request/response text);
 // Body narrows to exchanges whose captured text matches, via that same index.
 // Also returns the total number of rows matching the filter (for the UI's
-// pagination). Bodies are never included in the rows.
-func (t *Traffic) Page(f PageQuery, page, size int) (rows []ExchangeMeta, total int, err error) {
+// pagination). Bodies are never included in the rows. The search ends with ctx.
+func (t *Traffic) Page(ctx context.Context, f PageQuery, page, size int) (rows []ExchangeMeta, total int, err error) {
 	if size <= 0 || size > 500 {
 		size = 100
 	}
 	if page < 0 {
 		page = 0
 	}
-	where, args := t.pageWhere(f)
-	if err = t.db.QueryRow(`SELECT COUNT(*) FROM exchanges`+where, args...).Scan(&total); err != nil {
+	if err := checkSearchLen(f.Host, f.Path, f.Identity, f.Query, f.Body); err != nil {
+		return nil, 0, err
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	t.awaitIndex(ctx, f.Body)
+	if f.Query != "" || f.Body != "" || longLike(f.Host) || longLike(f.Path) || longLike(f.Identity) {
+		done, err := startTextSearch(ctx, f.Agent)
+		if err != nil {
+			return nil, 0, err
+		}
+		defer done()
+	}
+	where, args, err := t.pageWhere(ctx, f)
+	if err != nil {
+		return nil, 0, err
+	}
+	if err = t.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM exchanges`+where, args...).Scan(&total); err != nil {
 		return nil, 0, err
 	}
 	col := sortColumns[strings.ToLower(strings.TrimSpace(f.Sort))]
@@ -1909,13 +1967,14 @@ func (t *Traffic) Page(f PageQuery, page, size int) (rows []ExchangeMeta, total 
 	sel := `SELECT ` + metaColumns + ` FROM exchanges` +
 		where + ` ORDER BY ` + col + ` ` + dir + `, id DESC LIMIT ? OFFSET ?`
 	qargs := append(append([]any{}, args...), size, page*size)
-	rs, err := t.db.Query(sel, qargs...)
+	rs, err := t.db.QueryContext(ctx, sel, qargs...)
 	if err != nil {
 		return nil, 0, err
 	}
 	defer rs.Close()
+	rows = []ExchangeMeta{} // null in JSON otherwise, which the Traffic page cannot read
 	for rs.Next() {
-		m, err := scanMeta(rs)
+		m, err := scanMeta(rs, true)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -1934,7 +1993,7 @@ func (t *Traffic) Exists(id string) (bool, error) {
 
 // Meta returns the metadata row of one exchange, without its bodies.
 func (t *Traffic) Meta(id string) (ExchangeMeta, error) {
-	return scanMeta(t.db.QueryRow(`SELECT `+metaColumns+` FROM exchanges WHERE id=?`, id))
+	return scanMeta(t.db.QueryRow(`SELECT `+detailColumns+` FROM exchanges WHERE id=?`, id), false)
 }
 
 // Get returns the full request/response text of one exchange. Bodies come from
@@ -1990,7 +2049,7 @@ type HostCount struct {
 	TCPStreams int    `json:"tcp_streams,omitempty"`
 }
 
-const hostsSQL = `SELECT host, SUM(n), SUM(streams), MAX(last) AS last FROM (
+var hostsSQL = `SELECT ` + listColumn("host") + `, SUM(n), SUM(streams), MAX(last) AS last FROM (
 	SELECT host, COUNT(*) AS n, 0 AS streams, MAX(ts) AS last FROM exchanges GROUP BY host
 	UNION ALL SELECT host, 0, COUNT(*), MAX(started_at)/1000 FROM raw_tcp_streams GROUP BY host
 ) GROUP BY host ORDER BY last DESC`
@@ -2010,6 +2069,7 @@ func (t *Traffic) Hosts() ([]HostCount, error) {
 		if err := rows.Scan(&h.Host, &h.Count, &h.TCPStreams, &last); err != nil {
 			return nil, err
 		}
+		h.Host, _ = cutField(h.Host)
 		out = append(out, h)
 	}
 	return out, rows.Err()
@@ -2992,6 +3052,11 @@ func (t *Traffic) legacyBlobRefs(refs map[string]struct{}) error {
 // substring. Default page size is intentionally small (3) to keep tool results
 // lightweight and capped at 10; page is 0-based (page*limit offset).
 func (t *Traffic) query(host, contains, bodyContains string, page, limit int) ([]ExchangeMeta, error) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := checkSearchLen(host, contains, bodyContains); err != nil {
+		return nil, err
+	}
 	if limit <= 0 {
 		limit = 3
 	}
@@ -3001,7 +3066,7 @@ func (t *Traffic) query(host, contains, bodyContains string, page, limit int) ([
 	if page < 0 {
 		page = 0
 	}
-	q := `SELECT id,ts,host,method,url_template,url,status,content_type,resp_len,path FROM exchanges WHERE 1=1`
+	where := ` WHERE 1=1`
 	args := []any{}
 	if host != "" {
 		hostName, port, err := normalizeSearchHost(host)
@@ -3009,35 +3074,39 @@ func (t *Traffic) query(host, contains, bodyContains string, page, limit int) ([
 			return nil, err
 		}
 		cond, hargs := hostAuthorityFilter(hostName, port)
-		q += ` AND ` + cond
+		where += ` AND ` + cond
 		args = append(args, hargs...)
 	}
 	if contains != "" {
-		q += ` AND (url LIKE ? OR url_template LIKE ?)`
-		args = append(args, "%"+contains+"%", "%"+contains+"%")
+		cond, cargs := likeFilter(ctx, contains, "url", "url_template")
+		where += ` AND ` + cond
+		args = append(args, cargs...)
 	}
 	if b := strings.TrimSpace(bodyContains); b != "" {
-		cond, arg, ok := t.bodyFilter(b)
+		t.awaitIndex(ctx, b)
+		cond, arg, ok, err := t.ftsFilter(ctx, b, where, args)
+		if err != nil {
+			return nil, err
+		}
 		if !ok {
 			if !t.fts {
 				return nil, fmt.Errorf("the current instance has no full-text index; body search is unavailable")
 			}
 			return nil, fmt.Errorf("body search keyword needs at least %d characters (currently %d)", minTrigram, utf8.RuneCountInString(b))
 		}
-		q += ` AND ` + cond
+		where += ` AND ` + cond
 		args = append(args, arg)
 	}
-	q += ` ORDER BY ts DESC LIMIT ? OFFSET ?`
 	args = append(args, limit, page*limit)
-	rows, err := t.db.Query(q, args...)
+	rows, err := t.db.Query(`SELECT `+metaColumns+` FROM exchanges`+where+` ORDER BY ts DESC LIMIT ? OFFSET ?`, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var out []ExchangeMeta
 	for rows.Next() {
-		var m ExchangeMeta
-		if err := rows.Scan(&m.ID, &m.TS, &m.Host, &m.Method, &m.URLTemplate, &m.URL, &m.Status, &m.ContentType, &m.RespLen, &m.Path); err != nil {
+		m, err := scanMeta(rows, true)
+		if err != nil {
 			return nil, err
 		}
 		out = append(out, m)
@@ -3127,6 +3196,9 @@ type TrafficStats struct {
 	TotalRespBytes int64          `json:"total_resp_bytes"`
 }
 
+// maxStatMethods is how many methods Stats counts apart.
+const maxStatMethods = 50
+
 // Stats returns aggregate statistics about all captured traffic.
 func (t *Traffic) Stats() (*TrafficStats, error) {
 	s := &TrafficStats{
@@ -3160,7 +3232,7 @@ func (t *Traffic) Stats() (*TrafficStats, error) {
 		return nil, err
 	}
 
-	rows, err = t.db.Query(`SELECT method, COUNT(*) FROM exchanges GROUP BY method ORDER BY COUNT(*) DESC`)
+	rows, err = t.db.Query(`SELECT ` + listColumn("method") + `, COUNT(*) FROM exchanges GROUP BY method ORDER BY COUNT(*) DESC`)
 	if err != nil {
 		return nil, err
 	}
@@ -3171,13 +3243,16 @@ func (t *Traffic) Stats() (*TrafficStats, error) {
 		if err := rows.Scan(&method, &count); err != nil {
 			return nil, err
 		}
-		s.Methods[method] = count
+		if method, _ = cutField(method); len(s.Methods) >= maxStatMethods {
+			method = "other"
+		}
+		s.Methods[method] += count
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
 
-	rows, err = t.db.Query(`SELECT host, COUNT(*) AS n FROM exchanges GROUP BY host ORDER BY n DESC LIMIT 10`)
+	rows, err = t.db.Query(`SELECT ` + listColumn("host") + `, COUNT(*) AS n FROM exchanges GROUP BY host ORDER BY n DESC LIMIT 10`)
 	if err != nil {
 		return nil, err
 	}
@@ -3187,6 +3262,7 @@ func (t *Traffic) Stats() (*TrafficStats, error) {
 		if err := rows.Scan(&h.Host, &h.Count); err != nil {
 			return nil, err
 		}
+		h.Host, _ = cutField(h.Host)
 		s.TopHosts = append(s.TopHosts, h)
 	}
 	if err := rows.Err(); err != nil {
@@ -3291,7 +3367,7 @@ func (t *Traffic) patterns(host string) (*TrafficPatterns, error) {
 		where = " WHERE host LIKE ?"
 		args = []any{"%" + h + "%"}
 	}
-	topPathQ := `SELECT url_template, COUNT(*) AS n FROM exchanges` + where + ` GROUP BY url_template ORDER BY n DESC LIMIT 20`
+	topPathQ := `SELECT ` + listColumn("url_template") + `, COUNT(*) AS n FROM exchanges` + where + ` GROUP BY url_template ORDER BY n DESC LIMIT 20`
 	rows, err := t.db.Query(topPathQ, args...)
 	if err != nil {
 		return nil, err
@@ -3302,6 +3378,7 @@ func (t *Traffic) patterns(host string) (*TrafficPatterns, error) {
 		if err := rows.Scan(&pc.Path, &pc.Count); err != nil {
 			return nil, err
 		}
+		pc.Path, _ = cutField(pc.Path)
 		p.TopPaths = append(p.TopPaths, pc)
 	}
 	if err := rows.Err(); err != nil {
@@ -3355,7 +3432,9 @@ func (t *Traffic) patterns(host string) (*TrafficPatterns, error) {
 		}
 	}
 	for _, h := range errorHostOrder {
-		p.ErrorHosts = append(p.ErrorHosts, *errorHosts[h])
+		eh := errorHosts[h]
+		eh.Host, _ = cutField(h)
+		p.ErrorHosts = append(p.ErrorHosts, *eh)
 	}
 	var earliest, latest int64
 	tsQ := `SELECT COALESCE(MIN(ts),0), COALESCE(MAX(ts),0) FROM exchanges` + where
@@ -3377,7 +3456,7 @@ func (t *Traffic) patterns(host string) (*TrafficPatterns, error) {
 	} else {
 		newWhere += " AND"
 	}
-	newQ := `SELECT e.host, e.url_template, MIN(e.ts), COUNT(*) FROM exchanges e` + newWhere + ` e.url_template IN (SELECT url_template FROM exchanges` + where + ` GROUP BY url_template HAVING MIN(ts) >= ?) AND e.ts >= ? GROUP BY e.host, e.url_template ORDER BY MIN(e.ts) DESC LIMIT 20`
+	newQ := `SELECT ` + listColumn("e.host") + `, ` + listColumn("e.url_template") + `, MIN(e.ts), COUNT(*) FROM exchanges e` + newWhere + ` e.url_template IN (SELECT url_template FROM exchanges` + where + ` GROUP BY url_template HAVING MIN(ts) >= ?) AND e.ts >= ? GROUP BY e.host, e.url_template ORDER BY MIN(e.ts) DESC LIMIT 20`
 	rows, err = t.db.Query(newQ, newArgs...)
 	if err != nil {
 		return nil, err
@@ -3388,6 +3467,8 @@ func (t *Traffic) patterns(host string) (*TrafficPatterns, error) {
 		if err := rows.Scan(&ne.Host, &ne.Path, &ne.FirstTS, &ne.Count); err != nil {
 			return nil, err
 		}
+		ne.Host, _ = cutField(ne.Host)
+		ne.Path, _ = cutField(ne.Path)
 		p.NewEndpoints = append(p.NewEndpoints, ne)
 	}
 	if err := rows.Err(); err != nil {

@@ -20,7 +20,7 @@ import { TimeAgo } from '../components/TimeAgo'
 import { Skeleton } from '../components/ui/skeleton'
 import { WrapupControl } from '../components/WrapupControl'
 import { SelectRoot, SelectTrigger, SelectContent, SelectItem, SelectValue } from '../components/ui/select'
-import { addScope, approveScope, deleteScope, getScope, SCOPE_KINDS, type ScopeEntry } from '../lib/api/scope'
+import { addScope, approveScope, deleteScope, getActiveEngagement, getScope, SCOPE_KINDS, type ScopeEntry } from '../lib/api/scope'
 import { getActivity, getEngagement, getHints, reactivateHint } from '../lib/api'
 import { timeAgo } from '../lib/format'
 import type { GraphNode, Hint } from '../lib/types'
@@ -357,6 +357,7 @@ export function HintsTab() {
 export function ScopeTab() {
   const qc = useQueryClient()
   const scope = useQuery({ queryKey: ['scope'], queryFn: getScope, refetchInterval: 10_000 })
+  const { data: active } = useQuery({ queryKey: ['scope', 'active'], queryFn: getActiveEngagement, refetchInterval: 10_000 })
   const [kind, setKind] = useState<string>('root_domain')
   const [value, setValue] = useState('')
   const [reason, setReason] = useState('')
@@ -382,10 +383,13 @@ export function ScopeTab() {
     onError: (err: Error) => toast.error(`Failed to remove: ${err.message}`),
   })
   const entries = scope.isError ? [] : (scope.data ?? [])
-  const pending = entries.filter((e) => e.pending)
+  const pending = entries.filter((e) => e.pending && !e.with_company)
   const enforced = entries.filter((e) => !e.pending)
   const ignored = enforced.filter((e) => e.ignored).length
   const busy = approve.isPending || remove.isPending
+
+  const linesOf = (e: ScopeEntry) =>
+    e.pending && e.table === 'task' && e.kind === 'company' ? entries.filter((l) => l.with_company && l.company === e.value) : []
 
   const row = (e: ScopeEntry) => (
     <li key={`${e.table}-${e.id}`} className="flex flex-wrap items-start justify-between gap-3 py-2 text-sm">
@@ -408,6 +412,19 @@ export function ScopeTab() {
         )}
         {e.reason && <p className="text-xs text-muted-foreground">{e.reason}</p>}
         {e.ignored && <p className="text-xs text-rose-700 dark:text-rose-400">Ignored by scope checks: {e.ignored}</p>}
+        {linesOf(e).length > 0 && (
+          <div className="mt-1 text-xs text-muted-foreground">
+            Approving {e.value} also enforces:
+            <ul className="ml-4 list-disc">
+              {linesOf(e).map((l) => (
+                <li key={l.id}>
+                  <span className="font-mono text-foreground">{l.value}</span> {l.kind}
+                  {l.reason ? `, ${l.reason}` : ''}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
       </div>
       <div className="flex shrink-0 gap-2">
         {e.pending && (
@@ -450,6 +467,14 @@ export function ScopeTab() {
           Add
         </Button>
       </form>
+      {active && (
+        <p className="text-sm text-amber-700 dark:text-amber-400">
+          Agents are working on engagement {active.id} ({active.goal}). This page shows engagement {active.served}, which this server
+          started with. Once it has a host scope, targets of every engagement must be in it. Entries that wait for approval in
+          engagement {active.id} are not listed here: to approve them, set task_id to {active.id} and exploration_id to{' '}
+          {active.exploration_id} in .artex.json and restart serve.
+        </p>
+      )}
       {pending.length > 0 && (
         <Card>
           <CardHeader>

@@ -27,6 +27,7 @@ func (s *sink) Requestheaders(f *mproxy.Flow) {
 	if f.Request == nil {
 		return
 	}
+	limitStreamBody(f)
 	if s.t != nil {
 		s.t.attribute(f)
 	}
@@ -41,10 +42,11 @@ func (s *sink) Requestheaders(f *mproxy.Flow) {
 		s.t.carryAttribution(f)
 	}
 	if f.Request.Method == http.MethodConnect && (f.ConnContext == nil || f.ConnContext.Intercept) {
+		s.noteRawTunnel(f)
 		return
 	}
 	if f.Request.Method == http.MethodConnect && s.t != nil {
-		s.t.openTunnel(f)
+		s.t.openTunnel(f, TunnelReasonMITMFailed)
 	}
 	if otherUpstream(f) {
 		f.UseSeparateClient = true
@@ -58,18 +60,25 @@ func (s *sink) Requestheaders(f *mproxy.Flow) {
 	pace(f)
 }
 
-// otherUpstream reports whether a plain-HTTP request names another host:port
-// than the upstream connection go-mitmproxy keeps for its client connection.
+// otherUpstream reports whether a plain-HTTP request goes elsewhere than the
+// upstream connection go-mitmproxy keeps for its client connection, and so
+// has to go out over the separate client: it names another host:port.
 // go-mitmproxy dials that connection for the first plain-HTTP request's host
 // and sends every later request of the client connection over it, so a
 // keep-alive client sharing one proxy connection across hosts would have host
 // b's request, with its Cookie and Authorization headers, delivered to host a.
-// Requests inside an intercepted TLS tunnel are left alone: the tunnel names
-// its server.
+// Requests inside an intercepted TLS tunnel are left alone, since the tunnel
+// names its server, except an absolute http:// URL: the tunnel's client would
+// dial that host itself, where nothing checks the address it connects to.
 func otherUpstream(f *mproxy.Flow) bool {
 	cc := f.ConnContext
-	if f.Request.Method == http.MethodConnect || cc == nil || cc.ServerConn == nil || cc.ClientConn == nil || cc.ClientConn.Tls ||
-		!strings.EqualFold(f.Request.URL.Scheme, "http") {
+	if f.Request.Method == http.MethodConnect || cc == nil || cc.ClientConn == nil || !strings.EqualFold(f.Request.URL.Scheme, "http") {
+		return false
+	}
+	if cc.ClientConn.Tls {
+		return true
+	}
+	if cc.ServerConn == nil {
 		return false
 	}
 	port := f.Request.URL.Port()
@@ -80,14 +89,24 @@ func otherUpstream(f *mproxy.Flow) bool {
 }
 
 // ServerConnected closes a connection to a refused address before anything
-// is sent over it.
+// is sent over it, and has the proxy use any other through an upstreamConn.
 func (s *sink) ServerConnected(cc *mproxy.ConnContext) {
 	if s.t != nil {
 		s.t.checkServerConn(cc)
 	}
+	if cc.ServerConn != nil && cc.ServerConn.Conn != nil {
+		host := hostOnly(cc.ServerConn.Address)
+		c := &upstreamConn{Conn: cc.ServerConn.Conn, host: host, flows: &cc.FlowCount, before: cc.FlowCount.Load(),
+			meter: messageMeter{all: &s.unfinished, site: siteOf(host), cut: cutConn(cc.ServerConn.Conn)}}
+		if r, ok := s.clients.Load(cc.ClientConn); ok {
+			c.client = r.(*clientReader)
+		}
+		cc.ServerConn.Conn = c
+	}
 }
 
 func (s *sink) ClientDisconnected(cc *mproxy.ClientConn) {
+	s.clients.Delete(cc)
 	if s.t != nil {
 		s.t.snaps.requestSweep()
 		s.t.closeTunnel(cc, nil)

@@ -183,6 +183,40 @@ func TestLineCapTruncates(t *testing.T) {
 	}
 }
 
+// An alert that has to be cut keeps its rule and severity, whatever made it
+// too long.
+func TestLineCapKeepsRuleAndSeverity(t *testing.T) {
+	l := openTest(t, Options{MaxLine: 4096})
+	numbers := make([]int, 5000)
+	for _, attrs := range []map[string]any{
+		{"artex.identity": "chat/a", "artex.names": []string{strings.Repeat("é", 9000), "short", strings.Repeat("b", 9000)}},
+		{"artex.numbers": numbers},
+	} {
+		if err := l.Alert(StreamTarget, Alert{Rule: Rule{Name: "scope.out", Description: "d", Category: "egress"}, Severity: AlertHigh, Reason: strings.Repeat("r", 9000), Attrs: attrs, NoDedup: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lines := readLines(t, filepath.Join(l.Dir(), "target.jsonl"))
+	if len(lines) != 2 {
+		t.Fatalf("got %d lines", len(lines))
+	}
+	for i, line := range lines {
+		m := decode(t, line)
+		if len(line)+1 > 4096 || m["artex.truncated"] != true {
+			t.Errorf("line %d: %d bytes, artex.truncated %v", i, len(line)+1, m["artex.truncated"])
+		}
+		for k, want := range map[string]string{"security_rule.name": "scope.out", "security_rule.description": "d", "security_rule.category": "egress", "artex.alert.severity": "high"} {
+			if m[k] != want {
+				t.Errorf("line %d: %s = %v, want %s", i, k, m[k], want)
+			}
+		}
+	}
+	m := decode(t, lines[0])
+	if names, _ := m["artex.names"].([]any); len(names) != 3 || names[1] != "short" || m["artex.identity"] != "chat/a" || m["artex.alert.count"] != float64(1) {
+		t.Errorf("a list of strings was not cut in place: %.300s", lines[0])
+	}
+}
+
 func TestConcurrentWritersDoNotInterleave(t *testing.T) {
 	l := openTest(t, Options{MaxSize: 256 << 10})
 	const producers, each = 16, 300

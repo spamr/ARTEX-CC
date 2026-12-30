@@ -66,7 +66,7 @@ func get(t *testing.T, c *http.Client, u string) int {
 func pageAll(t *testing.T, tr *Traffic, q PageQuery) []ExchangeMeta {
 	t.Helper()
 	q.RespMin, q.RespMax = -1, -1
-	rows, _, err := tr.Page(q, 0, 100)
+	rows, _, err := tr.Page(t.Context(), q, 0, 100)
 	if err != nil {
 		t.Fatal(err)
 	}

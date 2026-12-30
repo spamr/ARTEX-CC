@@ -1,6 +1,7 @@
 package mcpserver
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -47,4 +48,36 @@ func TestToolCallEventsMatchSchema(t *testing.T) {
 
 	lines := schematest.ReadLines(t, filepath.Join(dir, "agent.jsonl"), 3)
 	schematest.Check(t, audit.EventToolCall, lines)
+}
+
+func TestEngagementSwitchAlertMatchesSchema(t *testing.T) {
+	dir := t.TempDir()
+	log, err := audit.Open(audit.Options{
+		Dir:       dir,
+		Resource:  audit.Resource{ServiceVersion: schematest.ServiceVersion, InstanceID: schematest.InstanceID, EngagementID: 1},
+		Heartbeat: time.Hour,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = log.Close() })
+	st := &deleteGuardStore{}
+	reg := tools.NewRegistry()
+	tools.RegisterAll(reg, st, 1, 1)
+	srv := New(reg, WithAudit(log), WithAuditKey([]byte("0123456789abcdef0123456789abcdef")), WithEngagement(st, 1, 1))
+	ctx := tools.WithIdentity(context.Background(), "chat/7f3a")
+	for _, id := range []string{"2", "2", "1"} {
+		callTool(srv, ctx, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"switch_engagement","arguments":{"task_id":`+id+`}}}`)
+		ctx = context.Background()
+	}
+	var alerts [][]byte
+	for _, l := range schematest.ReadLines(t, filepath.Join(dir, "agent.jsonl"), 5) {
+		if bytes.Contains(l, []byte(audit.EventAlert)) {
+			alerts = append(alerts, l)
+		}
+	}
+	if len(alerts) != 2 {
+		t.Fatalf("%d alerts, want one for each change of engagement: %s", len(alerts), alerts)
+	}
+	schematest.Check(t, audit.EventAlert+".engagement.switch", alerts)
 }

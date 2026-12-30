@@ -12,9 +12,6 @@ const (
 	ClaudeLoginSidecar     = "sidecar"
 	ClaudeLoginUnavailable = "unavailable"
 
-	// ClaudeLoginInContainer: serve runs in a container without the
-	// claude-login service, so no browser can reach claude's callback.
-	ClaudeLoginInContainer = "container"
 	// ClaudeLoginUnsupported: the platform cannot run the BROWSER script.
 	ClaudeLoginUnsupported = "unsupported"
 )

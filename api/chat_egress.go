@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/SREsAreHumanToo/ARTEX-CC/audit"
+	"github.com/SREsAreHumanToo/ARTEX-CC/internal/hostname"
 	"github.com/SREsAreHumanToo/ARTEX-CC/tools"
 	"github.com/SREsAreHumanToo/ARTEX-CC/traffic"
 )
@@ -754,11 +755,19 @@ func parseEgressChains(listing string) []egressChainInfo {
 // rule answers with an ICMP error, since a reset or port unreachable would
 // show a host executors never reached as one with closed ports. The closed
 // ports are this host's own, so a reset misleads nobody there.
+//
+// The kernel sends such an answer to the packet's source, itself and thus
+// past this chain, and over IPv6 any program may bind an address that is not
+// the host's. So a packet from one is dropped first, before loopback, where
+// a closed port answers too. IPv4 has no route for such a packet.
 func egressRules(v6 bool, chain string, closed closedPorts, nameservers []netip.Addr, proxies []netip.AddrPort, allow []netip.Prefix) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "*filter\n:%s - [0:0]\n", chain)
 	rule := func(format string, a ...any) {
 		fmt.Fprintf(&b, "-A %s "+format+"\n", append([]any{chain}, a...)...)
+	}
+	if v6 {
+		rule("-m addrtype ! --src-type LOCAL -j DROP")
 	}
 	for _, p := range closed.all {
 		rule("-p tcp --dport %d -m addrtype --dst-type LOCAL -j REJECT --reject-with tcp-reset", p)
@@ -893,7 +902,7 @@ func scopeTargets(ctx context.Context, rules []tools.ScopeRule, lookup func(cont
 				ipScope = append(ipScope, hostPrefix(a))
 			}
 		case "root_domain", "subdomain", "domain":
-			name := strings.ToLower(strings.TrimSuffix(strings.TrimPrefix(v, "*."), "."))
+			name := hostname.ASCII(strings.TrimPrefix(v, "*."))
 			if a, err := netip.ParseAddr(name); err == nil {
 				ipScope = append(ipScope, hostPrefix(a))
 				continue

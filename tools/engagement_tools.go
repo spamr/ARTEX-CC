@@ -13,7 +13,7 @@ func RegisterEngagementTools(reg *Registry, store Store, taskID, explorationID i
 	reg.Register(makeListEngagements(store, taskID))
 	reg.Register(makeEngagementStatus(store, taskID, explorationID))
 	reg.Register(makeGoalMet(store, taskID, explorationID))
-	reg.Register(makeUpdateEngagement(store, taskID))
+	reg.Register(makeUpdateEngagement(store, taskID, explorationID))
 	reg.Register(makeDeleteEngagement(store, taskID))
 	reg.Register(makeEngagementActivity(store, explorationID))
 	reg.Register(makeListCoverageGaps(store, taskID, explorationID))
@@ -52,6 +52,9 @@ func makeCreateEngagement(store Store) Tool {
 			tid, eid, err := store.CreateEngagement(ctx, a.Goal, desc)
 			if err != nil {
 				return errResult(err.Error()), nil
+			}
+			if err := recordTaskText(ctx, store, eid, "create_engagement set the engagement's goal and description", "goal", "description"); err != nil {
+				return errResult(fmt.Sprintf("engagement %d created, but not marked as an agent's: %s", tid, err)), nil
 			}
 			return jsonResult(map[string]any{
 				"task_id":        tid,
@@ -159,11 +162,11 @@ func makeGoalMet(store Store, taskID, explorationID int64) Tool {
 	}
 }
 
-func makeUpdateEngagement(store Store, taskID int64) Tool {
+func makeUpdateEngagement(store Store, taskID, explorationID int64) Tool {
 	return Tool{
 		Name:        "update_engagement",
 		Category:    CategoryEngagement,
-		Description: "Update the current engagement's goal or description.",
+		Description: "Update the current engagement's goal or description. The text is recorded as an agent's, not as operator direction, and the previous one is kept in a hint.",
 		Schema: obj(map[string]any{
 			"goal":        str("new goal for the engagement"),
 			"description": str("new description for the engagement"),
@@ -195,15 +198,25 @@ func makeUpdateEngagement(store Store, taskID int64) Tool {
 					return errResult(err.Error()), nil
 				}
 			}
-			if err := store.UpdateEngagement(ctx, taskID, a.Goal, a.Description); err != nil {
+			desc, goal, err := store.Root(ctx, explorationID)
+			if err != nil {
 				return errResult(err.Error()), nil
 			}
 			parts := make([]string, 0, 2)
+			was := make([]string, 0, 2)
 			if a.Goal != nil {
 				parts = append(parts, "goal")
+				was = append(was, "goal: "+goal)
 			}
 			if a.Description != nil {
 				parts = append(parts, "description")
+				was = append(was, "description: "+desc)
+			}
+			if err := recordTaskText(ctx, store, explorationID, "update_engagement replaced the engagement's "+strings.Join(was, "\n"), parts...); err != nil {
+				return errResult(err.Error()), nil
+			}
+			if err := store.UpdateEngagement(ctx, taskID, a.Goal, a.Description); err != nil {
+				return errResult(err.Error()), nil
 			}
 			return textResult(fmt.Sprintf("engagement %d updated: %s", taskID, strings.Join(parts, ", "))), nil
 		},

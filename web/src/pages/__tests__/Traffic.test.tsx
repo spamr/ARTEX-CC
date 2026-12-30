@@ -1,11 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { render, screen, waitFor } from '@testing-library/react'
+import { cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
 
+const { toast } = await import('sonner')
 const { default: Traffic } = await import('../Traffic')
 
 const row = { id: 'x1', ts: 1_790_000_000, method: 'GET', host: 'app.example', url: '/login', url_template: '', status: 200, content_type: 'text/html', req_len: 0, resp_len: 12 }
@@ -57,6 +58,19 @@ describe('Traffic', () => {
     await waitFor(() => expect(screen.queryByRole('region', { name: 'Exchange details' })).not.toBeInTheDocument())
   })
 
+  it('stops a search whose filter has changed', async () => {
+    const signals: AbortSignal[] = []
+    vi.stubGlobal('fetch', vi.fn((_: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.signal) signals.push(init.signal)
+      return new Promise(() => {})
+    }))
+    const user = userEvent.setup()
+    renderTraffic('/traffic?host=first')
+    await waitFor(() => expect(signals).toHaveLength(1))
+    await user.type(screen.getByDisplayValue('first'), '.example')
+    await waitFor(() => expect(signals[0].aborted).toBe(true))
+  })
+
   it('applies filters from the URL to the first request', async () => {
     const fetchMock = stubTraffic(() => new Response('{}', { status: 200 }))
     renderTraffic('/traffic?host=app.example')
@@ -68,5 +82,53 @@ describe('Traffic', () => {
     stubTraffic(() => new Response('{}', { status: 404, statusText: 'Not Found' }))
     renderTraffic('/traffic?selected=x1')
     expect(await screen.findByText('Failed to load this exchange: 404 Not Found')).toBeInTheDocument()
+  })
+})
+
+describe('an exchange', () => {
+  it('copies a request as curl, or says why it cannot', async () => {
+    const at = { ...row, method: 'POST', url: 'https://app.example/login' }
+    let request = 'POST /login HTTP/1.1\nHost: app.example\nUser-Agent: a\nAccept: b\nContent-Type: c\n\n@x'
+    stubTraffic(() => new Response(JSON.stringify({ ...at, request, response: 'HTTP 200' }), { status: 200 }))
+    const user = userEvent.setup()
+    renderTraffic('/traffic?selected=x1')
+    await user.click(await screen.findByRole('button', { name: 'Copy as curl' }))
+    const want = "curl -X 'POST' 'https://app.example/login' --globoff --path-as-is -H 'User-Agent: a' -H 'Accept: b' -H 'Content-Type: c' --data-raw '@x'"
+    expect(await navigator.clipboard.readText()).toBe(want)
+
+    cleanup()
+    request = 'POST /login HTTP/1.1\n\n\uFFFD'
+    renderTraffic('/traffic?selected=x1')
+    await user.click(await screen.findByRole('button', { name: 'Copy as curl' }))
+    expect(toast.error).toHaveBeenCalledWith(expect.stringContaining('bytes that are not text'))
+    expect(await navigator.clipboard.readText()).toBe(want)
+  })
+
+  it.each([
+    ['lists nested deep', `[${Array(20).fill('['.repeat(3000) + ']'.repeat(3000)).join()}]`, /too large or nested too deeply/],
+    ['a long list', `[${Array(100_000).fill(1).join()}]`, /too large or nested too deeply/],
+    ['many headers', `${'a: b\n'.repeat(50_000)}\n{"a":1}`, undefined],
+    ['a response over the limit', 'a: b\n'.repeat(100_000), /Showing the first/],
+  ])('shows %s without an element for each line', async (_, rest, note) => {
+    const response = `HTTP 200\n${rest.startsWith('[') ? '\n' : ''}${rest}`
+    stubTraffic(() => new Response(JSON.stringify({ ...row, request: 'GET / HTTP/1.1\n\n', response }), { status: 200 }))
+    renderTraffic('/traffic?selected=x1')
+    const pre = await waitFor(() => {
+      const found = [...document.querySelectorAll('pre')].find(p => p.textContent.startsWith('HTTP 200'))
+      expect(found).toBeDefined()
+      return found!
+    })
+    expect(pre.querySelectorAll('*').length).toBeLessThan(5000)
+    expect(pre.textContent.slice(0, 200_000)).toBe(response.slice(0, 200_000))
+    if (note) expect(screen.getByText(note)).toBeInTheDocument()
+  })
+
+  it.each([['\u202Ea\u05D0 ', 30_000], ['\u2192a\u2190 ', undefined]])('draws less of text that changes direction: %j', async (part, drawn) => {
+    const response = `HTTP 200\n\n${part.repeat(25_000)}`
+    stubTraffic(() => new Response(JSON.stringify({ ...row, request: 'GET / HTTP/1.1\n\n', response }), { status: 200 }))
+    renderTraffic('/traffic?selected=x1')
+    await screen.findByRole('button', { name: 'Copy response' })
+    const pre = [...document.querySelectorAll('pre')].find(p => p.textContent.startsWith('HTTP 200'))!
+    expect(pre.textContent).toBe(response.slice(0, drawn))
   })
 })

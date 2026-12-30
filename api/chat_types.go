@@ -167,6 +167,11 @@ type ChatApproval struct {
 	Input    json.RawMessage `json:"input,omitempty"`
 	Rule     string          `json:"rule"`
 	Risk     *RiskReport     `json:"risk,omitempty"`
+	Dir      string          `json:"dir,omitempty"`
+	Files    []ApprovalFile  `json:"files,omitempty"`
+	Notes    []string        `json:"files_notes,omitempty"`
+	Unread   []string        `json:"files_unread,omitempty"`
+	SameName bool            `json:"files_same_name,omitempty"`
 }
 
 type ChatEvent struct {

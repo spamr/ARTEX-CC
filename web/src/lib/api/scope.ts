@@ -9,6 +9,8 @@ export interface ScopeEntry {
   source?: string
   reason?: string
   pending: boolean
+  // A pending company line that approving the company's own entry enforces.
+  with_company?: boolean
   auto_approved?: boolean
   ignored?: string
   created_at: string
@@ -33,6 +35,18 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
 export async function getScope() {
   return (await request<{ entries: ScopeEntry[] | null }>('/api/scope')).entries ?? []
+}
+
+// The engagement tool calls work on, when it is not the one this server started with.
+export interface ActiveEngagement {
+  id: number
+  exploration_id: number
+  goal: string
+  served: number
+}
+
+export async function getActiveEngagement() {
+  return (await request<{ active?: ActiveEngagement }>('/api/scope')).active ?? null
 }
 
 export function addScope(input: { kind: string; value: string; reason: string }) {
