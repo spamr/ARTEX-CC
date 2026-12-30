@@ -51,6 +51,7 @@ artex-cc init --pg "postgres://localhost/ccartex" --goal "Bug bounty: corp.examp
 | `--proxy ADDR` | Start the recording MITM proxy on `ADDR`, such as `127.0.0.1:8788`. A bare `:8788` binds loopback only. A non-loopback address such as `0.0.0.0:8788` requires `ARTEX_PROXY_AUTH`, logs a warning, and answers clients other than loopback with 407 unless they send those credentials. See [Recording proxy](#recording-proxy) | off |
 | `--socks5 ADDR` | Start a [SOCKS5 listener](#socks5-listener) on `ADDR`, such as `127.0.0.1:1080`, that records the raw TCP streams it relays (or `ARTEX_SOCKS5`). Needs `--proxy`. A bare `:1080` binds loopback only; a non-loopback address requires `ARTEX_PROXY_AUTH`, like `--proxy` | off |
 | `--oob URL` | Register with the self-hosted interactsh server at `URL` for [out-of-band interactions](#out-of-band-interactions) and register the `oob_url`, `oob_interactions`, `oob_interaction` and `bind_finding_oob` tools (or `ARTEX_OOB_URL`) | off |
+| `--cve-lookup` | Register [`cve_lookup`](#cve-lookup), which sends product names and versions to the NVD to find their known vulnerabilities (or `ARTEX_CVE_LOOKUP=1`) | off |
 | `--data DIR` | Directory for traffic, evidence and the engagement config | `.` |
 | `--audit-dir DIR` | Directory for the [audit log](#audit-log) (or `ARTEX_AUDIT_DIR`). The audit log is always on | `<data>/audit` |
 | `--claude-bin PATH` | `claude` CLI used by the web UI chat (or `ARTEX_CLAUDE_BIN`) | `claude` |
@@ -190,7 +191,7 @@ The image also sets `ARTEX_PUBLIC_URL` to `http://localhost:9400` and `ARTEX_PUB
 
 ### Docker overrides
 
-`docker-compose.yml` passes these variables from your shell into the `artex` container, so `VAR=... docker compose up` works for them: `ARTEX_PG`, `ARTEX_GOAL`, `ARTEX_MCP_TOKEN`, `ARTEX_PROXY_AUTH`, `ARTEX_PROXY`, `ARTEX_SOCKS5`, `ARTEX_CREDENTIAL_KEY`, `ARTEX_CREDENTIAL_KEY_PREVIOUS`, `ARTEX_AGENT_SCOPE_AUTO_APPROVE`, `ARTEX_CHAT_SHELL`, `ARTEX_APPROVAL_TIMEOUT`, `ARTEX_CHAT_USER_CONFIG`, `ARTEX_CHAT_ALLOWED_TOOLS`, `ARTEX_AGENT_PROXY`, `ARTEX_NOISE_PROFILE`, `ARTEX_EGRESS_POLICY`, `ARTEX_EGRESS_ALLOW`, `ARTEX_EXFIL_DOMAINS`, `ARTEX_TRAFFIC_RETENTION`, `ARTEX_TRAFFIC_RETENTION_ANTHROPIC`, `ARTEX_EXEC_EGRESS`, `ARTEX_EXEC_EGRESS_PIN`, `ARTEX_LOG_FORMAT` and `ARTEX_CLAUDE_LOGIN_URL`, plus `ARTEX_WEB_PORT` and `ARTEX_PROXY_PORT` for the published ports. Left unset or empty, each keeps its default, which for `ARTEX_EXEC_EGRESS` is `scope` in Docker. For example:
+`docker-compose.yml` passes these variables from your shell into the `artex` container, so `VAR=... docker compose up` works for them: `ARTEX_PG`, `ARTEX_GOAL`, `ARTEX_MCP_TOKEN`, `ARTEX_PROXY_AUTH`, `ARTEX_PROXY`, `ARTEX_SOCKS5`, `ARTEX_CREDENTIAL_KEY`, `ARTEX_CREDENTIAL_KEY_PREVIOUS`, `ARTEX_AGENT_SCOPE_AUTO_APPROVE`, `ARTEX_CHAT_SHELL`, `ARTEX_APPROVAL_TIMEOUT`, `ARTEX_CHAT_USER_CONFIG`, `ARTEX_CHAT_ALLOWED_TOOLS`, `ARTEX_AGENT_PROXY`, `ARTEX_NOISE_PROFILE`, `ARTEX_CVE_LOOKUP`, `ARTEX_NVD_API_KEY`, `ARTEX_EGRESS_POLICY`, `ARTEX_EGRESS_ALLOW`, `ARTEX_EXFIL_DOMAINS`, `ARTEX_TRAFFIC_RETENTION`, `ARTEX_TRAFFIC_RETENTION_ANTHROPIC`, `ARTEX_EXEC_EGRESS`, `ARTEX_EXEC_EGRESS_PIN`, `ARTEX_LOG_FORMAT` and `ARTEX_CLAUDE_LOGIN_URL`, plus `ARTEX_WEB_PORT` and `ARTEX_PROXY_PORT` for the published ports. Left unset or empty, each keeps its default, which for `ARTEX_EXEC_EGRESS` is `scope` in Docker. For example:
 
 ```sh
 ARTEX_PROXY_AUTH=user:password ARTEX_CREDENTIAL_KEY=$(openssl rand -hex 32) docker compose up -d
@@ -686,6 +687,39 @@ The bare domain, `oob.example.com`, is not enough: it matches only that host, an
 ### Scope gate exception
 
 Once an engagement has scope rules, the [chat-shell scope gate](/docs/web-ui/) and `capture_command_output` refuse a command that names a host outside the approved scope. A command may still name a host carrying one of **this engagement's own** minted correlation subdomains, so an agent can plant its callback domain in a payload. The exception is narrow: it matches only the exact 33-character subdomains this engagement minted with `oob_url` (looked up in the `oob_tokens` table), not the bare interactsh domain or a wildcard under it. A minted subdomain embeds a correlation id unique to this server registration, so it cannot stand in for a real target.
+
+## CVE lookup
+
+`--cve-lookup` (or `ARTEX_CVE_LOOKUP=1`) registers `cve_lookup`, which looks up the known vulnerabilities of a software version in the [National Vulnerability Database](https://nvd.nist.gov/) (NVD). It takes a CPE name, such as the ones [nmap `-sV`](/docs/tools/) leaves in an asset's `software` field, a product and version, or a CVE id. CVEs on CISA's list of known exploited vulnerabilities come first, then the most severe.
+
+**What leaves your network.** Each lookup sends the CPE name, or the product and version, or the CVE id to `services.nvd.nist.gov`, a third party, which also sees your address. That tells it what software a target may run, so the tool is off by default. The requests carry the user agent `artex-cc`. ARTEX adds nothing about the host or the engagement, and the tool tells agents not to either. Requests go straight to the NVD, not through the recording proxy or any other proxy that `HTTPS_PROXY` names, so they do not appear in the recorded traffic. The tool call itself is in the [audit log](#audit-log).
+
+**A match is a lead, never a finding.** Distributions fix bugs without changing the version, so a fully patched Ubuntu PHP still reports `7.4.3`. The lookup uses the version without the distribution's part, such as `8.2p1` for `8.2p1-4ubuntu0.5`, and `warnings` says so. The agent has to test a CVE against the target before it reports it. When TCP and UDP services share a port, one asset stands for both and can show the protocol of one with the software of the other, so check which one runs it first.
+
+**An empty result says why.** `status` tells the cases apart:
+
+| `status` | Meaning |
+|----------|---------|
+| `matched` | The NVD links CVEs to this version. `matched` names the product it used |
+| `no_match_for_version` | The NVD has CVEs for this product but links none to this version |
+| `product_without_cves` | The NVD lists this product but has no CVE for any version of it, so it probably has them under another name. There is no count, and `candidates` lists other products that mention the name |
+| `product_not_found` | The NVD knows no product by this name. Nothing was looked up, and there is no count. `candidates` lists CPE names of products that mention it |
+| `product_ambiguous` | Several products may be the one you mean, so there is no count, and `candidates` lists them |
+
+The NVD often has a product under another name than a scanner or an HTTP header gives, and a small unrelated product under that one: `Apache` is a Debian package there, and the web server is `apache:http_server`. The lookup therefore compares the version too. When the NVD does not have it for the product that was named, but has it for others with that name, the lookup uses the only such product, or lists them in `candidates`. `matched` and `warnings` say which one was used and why.
+
+`warnings` also says when the NVD does not list the version at all. Scanners can give a product the version of the web server in front of it, and that would match many CVEs that have nothing to do with the target. A part of a version, such as `2.4`, misses the CVEs of its releases. Some products have versions in the NVD that no scan reports, such as Exchange Server, which is `2019` with a cumulative update there: look those up by that name, not by build number.
+
+**Recent CVEs.** The NVD takes weeks or longer to link a new CVE to products and versions, and some it never does. A search by version cannot find those, so `not_analyzed` lists the ones whose author names the product, with the versions the author gives, whatever version you asked for. It finds them by the product's name in their description, so one described only by a component's name is missed. Those whose author names no product at all are only counted, in `warnings`. For a name that thousands of CVEs mention, such as PHP, it reads only the newest 4000, and `searched_since` says from which date.
+
+**Rate limit.** The NVD allows 5 requests in 30 seconds, and a lookup by version usually takes 3 to 8, so some take over 30 seconds. Set `ARTEX_NVD_API_KEY` to a [free key](https://nvd.nist.gov/developers/request-an-api-key) for 50. When the NVD refuses a request, which it also does when others behind the same address use up the limit, the lookup waits 33 seconds and tries once more. Answers are kept in memory for an hour. A lookup that fails returns an error, never an empty result.
+
+| Variable | Purpose | Default |
+|----------|---------|---------|
+| `ARTEX_CVE_LOOKUP` | Register `cve_lookup`; same as `--cve-lookup` (`1`/`true`) | off |
+| `ARTEX_NVD_API_KEY` | NVD API key, sent only to the NVD, for its higher rate limit | none |
+
+This product uses the NVD API but is not endorsed or certified by the NVD.
 
 ## Proxy CA trust
 

@@ -15,6 +15,7 @@ type CatalogEntry struct {
 	ReadOnly      bool            `json:"readOnly"`
 	RequiresProxy bool            `json:"requiresProxy"`
 	RequiresOOB   bool            `json:"requiresOob"`
+	RequiresCVE   bool            `json:"requiresCveLookup"`
 }
 
 // SessionTools returns the tools the server adds on top of the registry.
@@ -38,8 +39,11 @@ func Catalog() []CatalogEntry {
 	oobReg := tools.NewRegistry()
 	tools.RegisterOOBTools(oobReg, nil, nil, 0)
 
+	cveReg := tools.NewRegistry()
+	tools.RegisterCVETools(cveReg, nil)
+
 	var out []CatalogEntry
-	add := func(t tools.Tool, requiresProxy, requiresOOB bool) {
+	add := func(t tools.Tool, requiresProxy, requiresOOB, requiresCVE bool) {
 		out = append(out, CatalogEntry{
 			Name:          t.Name,
 			Description:   t.Description,
@@ -48,16 +52,20 @@ func Catalog() []CatalogEntry {
 			ReadOnly:      t.ReadOnly,
 			RequiresProxy: requiresProxy,
 			RequiresOOB:   requiresOOB,
+			RequiresCVE:   requiresCVE,
 		})
 	}
 	for _, t := range all {
-		add(t, false, false)
+		add(t, false, false, false)
 	}
 	for _, t := range proxyReg.Tools() {
-		add(t, true, false)
+		add(t, true, false, false)
 	}
 	for _, t := range oobReg.Tools() {
-		add(t, false, true)
+		add(t, false, true, false)
+	}
+	for _, t := range cveReg.Tools() {
+		add(t, false, false, true)
 	}
 	return out
 }

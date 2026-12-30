@@ -498,6 +498,7 @@ func cmdServe(args []string) {
 	proxyAddr := fs.String("proxy", "", "start the recording proxy on ADDR (e.g., 127.0.0.1:8788; a bare :port binds loopback; a non-loopback address needs ARTEX_PROXY_AUTH=user:password)")
 	socksAddr := fs.String("socks5", "", "start a SOCKS5 listener on ADDR that records raw TCP streams (or ARTEX_SOCKS5 env; needs --proxy; a bare :port binds loopback; a non-loopback address needs ARTEX_PROXY_AUTH=user:password)")
 	oobURL := fs.String("oob", "", "use this interactsh server for out-of-band callbacks: registers the oob_* tools, which fetch callbacks on demand, and bind_finding_oob (or ARTEX_OOB_URL env; ARTEX_OOB_TOKEN authenticates)")
+	cveLookup := fs.Bool("cve-lookup", false, "register cve_lookup, which sends product names and versions to the NVD to find their CVEs (or ARTEX_CVE_LOOKUP env; ARTEX_NVD_API_KEY raises its rate limit)")
 	pluginDir := fs.String("plugin-dir", "", "plugin directory (or ARTEX_PLUGIN_DIR env, default ~/.artex/plugins)")
 	noPlugins := fs.Bool("no-plugins", false, "disable plugin loading")
 	shutdownSecs := fs.Int("timeout", 30, "graceful shutdown timeout in seconds")
@@ -878,6 +879,8 @@ func cmdServe(args []string) {
 		slog.Info("out-of-band interactions enabled", "domain", oobListener.Domain())
 	}
 
+	cveSource := startCVELookup(*cveLookup, reg)
+
 	// srv is assigned below; plugin handlers and the chat runner only read it
 	// once serving starts.
 	var srv *mcpserver.Server
@@ -930,6 +933,9 @@ func cmdServe(args []string) {
 	}
 	if oobListener != nil {
 		srvOpts = append(srvOpts, mcpserver.WithOOB(oobListener))
+	}
+	if cveSource != nil {
+		srvOpts = append(srvOpts, mcpserver.WithCVELookup(cveSource))
 	}
 	var restAPI *api.API
 	var runner *api.Runner

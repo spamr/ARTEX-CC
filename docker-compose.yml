@@ -82,6 +82,10 @@ services:
       ARTEX_LOG_FORMAT: ${ARTEX_LOG_FORMAT:-}
       # Pace traffic to targets: off (default), quiet, balanced or aggressive.
       ARTEX_NOISE_PROFILE: ${ARTEX_NOISE_PROFILE:-}
+      # Set to 1 to register cve_lookup, which sends product names and versions to
+      # the NVD, and its free API key for a higher rate limit.
+      ARTEX_CVE_LOOKUP: ${ARTEX_CVE_LOOKUP:-}
+      ARTEX_NVD_API_KEY: ${ARTEX_NVD_API_KEY:-}
       # What the recording proxy does with out-of-scope hosts: alert
       # (default), block or observe, and hosts it never flags.
       ARTEX_EGRESS_POLICY: ${ARTEX_EGRESS_POLICY:-}

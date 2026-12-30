@@ -44,6 +44,7 @@ type Server struct {
 	serveTaskID   int64
 	traffic       *traffic.Traffic
 	oob           tools.OOBSource
+	cve           tools.CVESource
 	audit         tools.AuditEmitter
 	evidence      *evidence.Store
 	execCfg       tools.ExecConfig
@@ -83,6 +84,11 @@ func WithTraffic(t *traffic.Traffic) Option {
 // for re-registration on engagement switch.
 func WithOOB(src tools.OOBSource) Option {
 	return func(s *Server) { s.oob = src }
+}
+
+// WithCVELookup returns an Option that provides cve_lookup's source.
+func WithCVELookup(src tools.CVESource) Option {
+	return func(s *Server) { s.cve = src }
 }
 
 // WithAudit returns an Option that provides the audit log for re-registration on engagement switch.
@@ -644,6 +650,9 @@ never invented.
   confidence (observed or inferred) and source honestly: tool_output for
   scanner output, third_party_intel for CVE databases and advisories, which
   prove nothing about this target on their own.
+- Where serve runs with --cve-lookup, cve_lookup says which CVEs a version you
+  detected has. Each is a lead to test, not a finding: distributions fix bugs
+  without changing the version. Do not list CVEs from memory instead.
 - report_finding is for a confirmed issue only: in scope, reproduced, with
   its impact shown. A scanner match, a version banner or a hypothesis is a
   fact, not a finding. Quote the request and the response lines that show

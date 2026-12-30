@@ -54,12 +54,14 @@ func writeToolsText(w io.Writer, catalog []mcpserver.CatalogEntry) {
 				note = "[proxy]"
 			case e.RequiresOOB:
 				note = "[oob]"
+			case e.RequiresCVE:
+				note = "[cve]"
 			}
 			fmt.Fprintf(w, "  %-*s  %-7s  %s\n", width, e.Name, note, summarize(e.Description, 72))
 		}
 		fmt.Fprintln(w)
 	}
-	fmt.Fprintf(w, "%d tools ([proxy] = registered only with serve --proxy; [oob] = only with serve --oob)\n", len(catalog))
+	fmt.Fprintf(w, "%d tools ([proxy] = registered only with serve --proxy; [oob] = only with serve --oob; [cve] = only with serve --cve-lookup)\n", len(catalog))
 }
 
 func summarize(desc string, n int) string {

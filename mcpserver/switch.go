@@ -51,6 +51,9 @@ func (s *Server) switchEngagementTool() tools.Tool {
 			if s.oob != nil {
 				tools.RegisterOOBTools(reg, s.store, s.oob, eng.ID)
 			}
+			if s.cve != nil {
+				tools.RegisterCVETools(reg, s.cve)
+			}
 
 			tools.KeepServeEngagement(reg, s.serveTaskID)
 
