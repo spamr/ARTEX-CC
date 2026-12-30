@@ -186,7 +186,7 @@ func TestNoResumeAfterAWindDown(t *testing.T) {
 			h.r.wrapupRateLimit("", fiveHour(0.9, h.clock.Now().Add(5*time.Hour)))
 		}},
 		"restart of serve": {after: func(_ *testing.T, h *wrapupHarness, _ string) {
-			h.r.SetWrapup(h.store, 1, func(string) {})
+			h.restart()
 		}},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -381,7 +381,7 @@ func TestAHeldConversationGoesOnAfterTheReset(t *testing.T) {
 			h := newResumeHarness(t)
 			id := h.held(t, text)
 			if restart {
-				h.r.SetWrapup(h.store, 1, func(string) {})
+				h.restart()
 			}
 			h.tick(60*time.Minute + 30*time.Second)
 			settle()
@@ -418,7 +418,7 @@ func TestAHeldConversationWithoutResumeSaysTheLimitReset(t *testing.T) {
 	}
 	h.tick(32 * time.Minute)
 	h.tick(time.Minute)
-	h.r.SetWrapup(h.store, 1, func(string) {})
+	h.restart()
 	h.tick(time.Minute)
 	if n := h.notices(t, id, heldResetNotice); n != 1 {
 		t.Errorf("said %d times that the limit has reset, want once, also after a restart", n)
@@ -543,10 +543,13 @@ func TestOldHeldConversationsWaitForTheOperator(t *testing.T) {
 	h.tick(0)
 	waitFor(t, func() bool { return h.linesContaining("scan") == 1 })
 	h.tick(time.Minute)
-	h.r.SetWrapup(h.store, 1, func(string) {})
+	if s := h.status(t, recent); s != ChatStatusRunning {
+		t.Errorf("the recent hold is %s", s)
+	}
+	h.restart()
 	h.tick(time.Minute)
 	settle()
-	if n := h.linesContaining("scan"); n != 1 || h.status(t, recent) != ChatStatusRunning {
+	if n := h.linesContaining("scan"); n != 1 || h.status(t, recent) == ChatStatusHeld {
 		t.Errorf("sent %d held messages, the recent one is %s", n, h.status(t, recent))
 	}
 	for _, id := range []string{ancient, yesterday} {
@@ -1061,9 +1064,9 @@ func TestAnAnnouncedResumeIsTakenBack(t *testing.T) {
 		why string
 	}{
 		"restart": {func(h *wrapupHarness, _ string) {
+			h.restart()
 			h.r.SettleInterrupted()
 			h.r.SettleInterrupted()
-			h.r.SetWrapup(h.store, 1, func(string) {})
 		}, "ARTEX was restarted"},
 		"resume turned off": {func(h *wrapupHarness, _ string) {
 			h.set(func(s *WrapupSettings) { s.Resume = false })

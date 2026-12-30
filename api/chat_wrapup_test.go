@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -82,6 +84,20 @@ func newWrapupHarness(t *testing.T) *wrapupHarness {
 		})
 	})
 	return h
+}
+
+// restart gives the runner a fresh wrap-up state, as a new serve has, once the
+// processes of the old one are gone.
+func (h *wrapupHarness) restart() {
+	h.r.mu.Lock()
+	rcs := slices.Collect(maps.Values(h.r.processes))
+	h.r.mu.Unlock()
+	for _, rc := range rcs {
+		rc.stopping.Store(true)
+		rc.cancel()
+		<-rc.done
+	}
+	h.r.SetWrapup(h.store, 1, func(string) {})
 }
 
 func (h *wrapupHarness) set(fn func(*WrapupSettings)) {

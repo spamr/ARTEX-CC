@@ -6,6 +6,7 @@ before:
   hooks:
     - go mod tidy
     - bash -c 'cd web && npm ci && npm run build'
+    - node scripts/third-party-notices.mjs
 
 builds:
   - main: ./cmd/artex-cc
@@ -28,6 +29,7 @@ archives:
   - files:
       - LICENSE
       - NOTICE
+      - THIRD_PARTY_NOTICES
       - README.md
       - CHANGELOG.md
       - wordlists/*.txt
@@ -69,6 +71,8 @@ nfpms:
         dst: /usr/share/doc/artex-cc/LICENSE
       - src: NOTICE
         dst: /usr/share/doc/artex-cc/NOTICE
+      - src: THIRD_PARTY_NOTICES
+        dst: /usr/share/doc/artex-cc/THIRD_PARTY_NOTICES
       - src: wordlists/*.txt
         dst: /usr/share/artex-cc/wordlists/
         file_info:

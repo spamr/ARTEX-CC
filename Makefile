@@ -1,4 +1,4 @@
-.PHONY: all build web site site-dev install dev test lint golangci-lint fmt fmt-check vet ci pre-commit hooks clean coverage docker-requirements help
+.PHONY: all build web site site-dev install dev test lint golangci-lint fmt fmt-check vet ci pre-commit hooks clean coverage docker-requirements notices help
 
 all: build
 
@@ -22,6 +22,7 @@ help:
 	@echo "  hooks       Install git pre-commit hook"
 	@echo "  coverage    Generate HTML coverage report"
 	@echo "  docker-requirements Regenerate docker/requirements.txt from docker/requirements.in"
+	@echo "  notices     Regenerate THIRD_PARTY_NOTICES from the linked modules and bundled packages"
 	@echo "  clean       Remove build artifacts"
 
 web: web/node_modules
@@ -90,6 +91,9 @@ docker-requirements:
 		/v/bin/pip-compile -q --upgrade --generate-hashes --allow-unsafe --strip-extras \
 			--no-emit-index-url -o requirements.txt requirements.in && \
 		chown $(shell id -u):$(shell id -g) requirements.txt'
+
+notices: web/node_modules
+	node scripts/third-party-notices.mjs
 
 clean:
 	rm -rf web/dist site/dist artex-cc

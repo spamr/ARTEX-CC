@@ -40,6 +40,18 @@ Database tests are skipped when `ARTEX_TEST_PG` is not set, so `go test ./...` i
 - `go vet ./...` and `make golangci-lint` (configured in `.golangci.yml`) must pass. CI runs golangci-lint v2.15.0.
 - `make lint` type-checks the web UI.
 
+## Dependencies
+
+`THIRD_PARTY_NOTICES` has the licenses of everything the binaries contain and
+ships with each release. Run `make notices` and commit the file when you add or
+remove a Go module or npm package.
+
+CI fails when a component is missing or its license changed. A version bump
+only gives a warning, so Dependabot's pull requests stay mergeable, and the
+release build writes the file again with the versions it links. The script stops
+at a license that is not on its list: check that the license allows
+distribution under AGPL-3.0 and what it asks for before adding it.
+
 ## Adding a tool
 
 Tools live in `tools/` and are grouped by file: `asset_tools.go`,

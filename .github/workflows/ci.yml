@@ -53,6 +53,8 @@ jobs:
           node-version-file: web/.nvmrc
       - name: Frontend type-check
         run: cd web && npm ci && npx tsc -b --noEmit
+      - name: Third-party notices
+        run: node scripts/third-party-notices.mjs --check
 
   govulncheck:
     runs-on: ubuntu-latest
