@@ -232,10 +232,15 @@ func (c *Client) lookup(ctx context.Context, q Query) (*Result, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrInput, err)
 	}
-	if q.CPE != "" {
+	if refusedInCPE.MatchString(n.vendor + n.product + n.version + n.update) {
+		return nil, fmt.Errorf("%w: NVD's names and versions have only ASCII characters, and no * or ?", ErrInput)
+	}
+	asWritten := unspaced(strings.ToLower(given))
+	if q.CPE != "" && !refusedInCPE.MatchString(asWritten) {
 		asGiven, _ := parseCPE(q.CPE)
+		asGiven.version = asWritten
 		if q.Version != "" {
-			asGiven.version, asGiven.update = strings.ToLower(given), ""
+			asGiven.update = ""
 		}
 		// NVD writes names as cpe:2.3, so one of those may be its own.
 		if cut || n != asGiven && strings.Contains(strings.ToLower(q.CPE), "cpe:2.3:") {
@@ -255,9 +260,9 @@ func (c *Client) lookup(ctx context.Context, q Query) (*Result, error) {
 	} else {
 		r, err = c.lookupCPE(ctx, q, n)
 	}
-	if err == nil && cut && q.CPE == "" && r.Matched != nil {
+	if err == nil && cut && q.CPE == "" && r.Matched != nil && !refusedInCPE.MatchString(asWritten) {
 		asGiven, _ := parseCPE(r.Matched.CPE)
-		asGiven.version, asGiven.update = strings.ToLower(given), ""
+		asGiven.version, asGiven.update = asWritten, ""
 		listed, err := c.updates(ctx, asGiven)
 		if err != nil {
 			return nil, err

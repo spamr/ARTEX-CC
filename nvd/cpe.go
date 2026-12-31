@@ -37,7 +37,8 @@ func parseCPE(s string) (name, error) {
 			fields[i] = ""
 		}
 	}
-	n := name{part: fields[0], vendor: fields[1], product: fields[2], version: fields[3], update: fields[4]}
+	// The version keeps its spaces, since setVersion splits it at one.
+	n := name{part: fields[0], vendor: unspaced(fields[1]), product: unspaced(fields[2]), version: fields[3], update: unspaced(fields[4])}
 	if n.part != "a" && n.part != "o" && n.part != "h" {
 		return name{}, fmt.Errorf("CPE name %q: the part after cpe:/ or cpe:2.3: must be a, o or h", s)
 	}
@@ -66,6 +67,12 @@ func splitEscaped(s string) []string {
 	}
 	return append(out, b.String())
 }
+
+// NVD refuses a request with any of these in a CPE name, escaped or not.
+var refusedInCPE = regexp.MustCompile(`[^!-~]|[*?]`)
+
+// unspaced is s as NVD's names have it, with an underscore for a space.
+func unspaced(s string) string { return strings.Join(strings.Fields(s), "_") }
 
 func escape(s string) string {
 	var b strings.Builder

@@ -6,10 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -34,6 +36,10 @@ type fakeNVD struct {
 	fail func(w http.ResponseWriter, r *http.Request) bool
 }
 
+// NVD answers 404 to a CPE name with anything else in it: a space, even behind a
+// backslash, a letter beyond ASCII, or an escaped * or ?.
+var cpeNVDTakes = regexp.MustCompile(`^cpe:2\.3:[aoh](:(\*|([a-z0-9._-]|\\[!-)+-/:->@\[-` + "`" + `{-~])+)){2,10}$`)
+
 func (f *fakeNVD) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -42,6 +48,13 @@ func (f *fakeNVD) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := r.URL.Query()
+	for _, by := range []string{"cpeMatchString", "cpeName", "virtualMatchString"} {
+		if q.Has(by) && !cpeNVDTakes.MatchString(q.Get(by)) {
+			w.Header().Set("message", "Invalid "+by+" parameter, see documentation.")
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+	}
 	size, err := strconv.Atoi(q.Get("resultsPerPage"))
 	if err != nil {
 		size = 2000
@@ -621,7 +634,14 @@ func TestRequestHeaders(t *testing.T) {
 	// The recording proxy, which would store the lookups as target traffic.
 	t.Setenv("HTTP_PROXY", "http://127.0.0.1:1")
 	c := New(" secret-key ")
-	c.url = strings.Replace(srv.URL, "127.0.0.1", "localhost.", 1) + "/"
+	// Not a loopback name, since those never go through a proxy.
+	c.url = "http://nvd.test/"
+	c.http.Transport.(*http.Transport).DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if addr != "nvd.test:80" {
+			return nil, fmt.Errorf("connected to %s instead of NVD", addr)
+		}
+		return (&net.Dialer{}).DialContext(ctx, network, srv.Listener.Addr().String())
+	}
 	lookup(t, c, Query{CPE: php743})
 	for _, r := range f.requests {
 		if r.Header.Get("apiKey") != "secret-key" || strings.Contains(r.URL.String(), "secret-key") {
@@ -1383,6 +1403,74 @@ func TestSearchThatFindsNothing(t *testing.T) {
 			if ok := right || try == 1; r.Status != StatusMatched || *r.Total == 0 || said == ok || (r.NotAnalyzed != nil) != ok || ok && r.NotAnalyzed.Total != 2 {
 				t.Errorf("%d empty replies, lookup %d: %+v", blind, try+1, r)
 			}
+		}
+	}
+}
+
+// Whatever a scan reports, the CPE names made of it must be ones NVD takes.
+func TestOddInputIsNotRefusedByNVD(t *testing.T) {
+	const app = "cpe:2.3:a:acme:my_app:2.0.1:*:*:*:*:*:*:*"
+	f := &fakeNVD{
+		products: []string{"a:acme:my_app:2.0.1", "a:acme:my_app:2.0.1_build_7"},
+		cves:     []obj{cve("CVE-2026-1001", "2026-01-01", app, 5, nil), cve("CVE-2026-1002", "2026-01-01", "cpe:2.3:a:acme:my_app:2.0.1_build_7:*:*:*:*:*:*:*", 5, nil)},
+	}
+	for version, want := range map[string]string{
+		"2.0.1 Python/3.8.10": "1001", "2.0.1 Win64": "1001", "2.0.1  Win64\tOpenSSL/1.1.1g": "1001", "2.0.1 (Win64) OpenSSL/1.1.1g": "1001", "2.0.1 \u00a9 Acme": "1001", "2.0.1; \"x\" [y]": "1001",
+		"2.0.1-log b\u00e4r": "1001", "2.0.1  build 7": "1002",
+		"2.0.1\\x": "",
+	} {
+		for _, q := range []Query{
+			{Product: "My App", Version: version}, {CPE: "cpe:/a:acme:my_app", Version: version}, {CPE: "cpe:/a:acme:my app", Version: version},
+			{CPE: "cpe:/a:acme:my_app:" + url.PathEscape(version)},
+		} {
+			q.Limit = 10
+			r, err := start(t, f).Lookup(context.Background(), q)
+			if err != nil {
+				t.Errorf("%+v: %v", q, err)
+				continue
+			}
+			status := StatusMatched
+			if want == "" {
+				status = StatusUnlisted
+			}
+			if r.Status != status || ids(r.CVEs) != want || r.Matched.Product != "acme:my_app" || len(r.Candidates) != 0 {
+				t.Errorf("%+v: %+v", q, r)
+			}
+		}
+	}
+	for _, q := range []Query{
+		{CPE: "cpe:/a:ac me:tool:1.0:sp 1"}, {CPE: "cpe:/a:ac%09me:tool", Version: "1.0"}, {Product: "caf\u00e9", Version: "1.0"},
+	} {
+		if _, err := start(t, f).Lookup(context.Background(), q); err != nil {
+			t.Errorf("%+v: %v", q, err)
+		}
+	}
+	// To write these as an underscore too would name another product.
+	for _, q := range []Query{
+		{CPE: "cpe:/a:acme:my\u00e9app:2.0.1"}, {CPE: `cpe:2.3:a:acme:my\*app:2.0.1`}, {CPE: `cpe:2.3:a:acme:my\?app:2.0.1`}, {CPE: "cpe:/a:acm\u00e9:my_app:2.0.1"},
+		{CPE: "cpe:/a:acme:my_app:2.0.1:%2a1"}, {CPE: "cpe:/a:acme:my_app:2.0.1\u00e9"}, {Product: "my app", Version: "2.0.1_\xff"}, {CPE: "cpe:/a:acme:my_app:2.0.1\x01"},
+	} {
+		c := start(t, f)
+		f.queries()
+		if r, err := c.Lookup(context.Background(), q); !errors.Is(err, ErrInput) || len(f.queries()) != 0 {
+			t.Errorf("%+v: %+v, %v", q, r, err)
+		}
+	}
+}
+
+// A version found whole is compared with other products like any other.
+func TestSpaceInAVersionFindsOthers(t *testing.T) {
+	c := start(t, &fakeNVD{
+		products: []string{"a:acme:my_app:2.0.1_build_7", "a:other:my_app:2.0.1_build_7", "a:acme:my_app:1.0"},
+		cves: []obj{
+			cve("CVE-2026-1001", "2026-01-01", "cpe:2.3:a:other:my_app:2.0.1_build_7:*:*:*:*:*:*:*", 5, nil),
+			cve("CVE-2026-1002", "2026-01-01", "cpe:2.3:a:acme:my_app:1.0:*:*:*:*:*:*:*", 5, nil),
+		},
+	})
+	for _, version := range []string{"2.0.1_build_7", "2.0.1 build 7"} {
+		r := lookup(t, c, Query{CPE: "cpe:/a:acme:my_app", Version: version})
+		if len(r.Candidates) != 1 || !strings.Contains(r.Candidates[0], "a:other:my_app:2.0.1_build_7") {
+			t.Errorf("%s: %+v", version, r)
 		}
 	}
 }
