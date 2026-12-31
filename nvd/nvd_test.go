@@ -20,8 +20,8 @@ import (
 type obj = map[string]any
 
 // fakeNVD answers like NVD's API for the few products the tests use. Products
-// are "part:vendor:product:version", with a "!" in front when deprecated and
-// more words of the title behind a "|".
+// are "part:vendor:product:version", with a "!" in front when deprecated, a "-"
+// when counted but never sent, and more words of the title behind a "|".
 type fakeNVD struct {
 	products []string
 	cves     []obj
@@ -47,7 +47,9 @@ func (f *fakeNVD) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	start, _ := strconv.Atoi(q.Get("startIndex"))
 	if r.URL.Path == "/cpes/2.0" {
 		var out []obj
+		lost := 0
 		for _, p := range f.products {
+			p, unsent := strings.CutPrefix(p, "-")
 			p, deprecated := strings.CutPrefix(p, "!")
 			p, more, _ := strings.Cut(p, "|")
 			cpe := "cpe:2.3:" + p + ":*:*:*:*:*:*:*"
@@ -60,9 +62,13 @@ func (f *fakeNVD) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if slices.ContainsFunc(strings.Fields(strings.ToLower(q.Get("keywordSearch"))), func(w string) bool { return !strings.Contains(title, w) }) {
 				continue
 			}
+			if unsent {
+				lost++
+				continue
+			}
 			out = append(out, obj{"cpe": obj{"cpeName": cpe, "deprecated": deprecated}})
 		}
-		json.NewEncoder(w).Encode(obj{"totalResults": len(out), "products": out[:min(size, len(out))]})
+		json.NewEncoder(w).Encode(obj{"totalResults": len(out) + lost, "products": out[:min(size, len(out))]})
 		return
 	}
 	var out []obj
@@ -1173,6 +1179,100 @@ func TestTooManyProductsIsSaid(t *testing.T) {
 	if len(r.Warnings) == 0 || !strings.Contains(r.Warnings[0], "too many products") {
 		t.Errorf("warnings = %q", r.Warnings)
 	}
+}
+
+// NVD counted 5114 products for "microsoft 10.0" on 2026-12-31 and sent 5108,
+// each time it was asked, which failed every lookup of IIS 10.0.
+func TestProductsNVDLeavesOut(t *testing.T) {
+	short := func(product string, sent, lost int) *fakeNVD {
+		f := &fakeNVD{products: []string{"a:acme:" + product + ":1.0"}}
+		for i := range sent - 1 {
+			f.products = append(f.products, fmt.Sprintf("a:v%d:web_for_server:1.0", i))
+		}
+		for i := range lost {
+			f.products = append(f.products, fmt.Sprintf("-a:lost%d:web_for_server:1.0", i))
+		}
+		f.cves = []obj{cve("CVE-2026-1", "2026-01-01", "cpe:2.3:a:acme:"+product+":1.0:*:*:*:*:*:*:*", 9, nil)}
+		return f
+	}
+	for name, q := range map[string]Query{
+		"by name": {Product: "server", Version: "1.0"},
+		"by CPE":  {CPE: "cpe:/a:acme:server:1.0"},
+		// The product list has no such version, so the name is searched for too.
+		"by another vendor's CPE": {CPE: "cpe:/a:other:server:1.0"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := lookup(t, start(t, short("server", 18, 2)), q)
+			if r.Status != StatusMatched || *r.Total != 1 || r.Matched.Product != "acme:server" {
+				t.Fatalf("result = %+v", r)
+			}
+			n := 0
+			for _, w := range r.Warnings {
+				if strings.Contains(w, `NVD counts 20 products for "server 1.0" and left out 2 of them`) {
+					n++
+				}
+			}
+			if n != 1 {
+				t.Errorf("%d warnings about products left out, want 1: %q", n, r.Warnings)
+			}
+
+			_, err := start(t, short("server", 17, 3)).Lookup(context.Background(), q)
+			if err == nil || !strings.Contains(err.Error(), "incomplete: it has 17 results where 20 were due") {
+				t.Errorf("error with more than a tenth left out = %v", err)
+			}
+		})
+	}
+
+	// Without a CVE for the CPE's product, the same search is used again by name.
+	t.Run("said once", func(t *testing.T) {
+		f := short("server", 19, 2)
+		f.products[0] = "a:acme:server:2.0"
+		r := lookup(t, start(t, f), Query{CPE: "cpe:/a:other:server:1.0"})
+		if n := strings.Count(strings.Join(r.Warnings, "\n"), `for "server 1.0" and left out 2 of them`); n != 1 {
+			t.Errorf("said %d times, want 1: %q", n, r.Warnings)
+		}
+	})
+
+	t.Run("all left out", func(t *testing.T) {
+		f := &fakeNVD{products: []string{"-a:acme:server:1.0"}}
+		if r, err := start(t, f).Lookup(context.Background(), Query{Product: "server", Version: "1.0"}); err == nil {
+			t.Errorf("result = %+v", r)
+		}
+	})
+
+	t.Run("version may be among them", func(t *testing.T) {
+		f := &fakeNVD{products: []string{"-a:acme:server:1.0"}}
+		for range 9 {
+			f.products = append(f.products, "!a:acme:server:1.0")
+		}
+		r, err := start(t, f).Lookup(context.Background(), Query{CPE: "cpe:/a:acme:server:1.0"})
+		if err == nil || !strings.Contains(err.Error(), "may have this version") {
+			t.Errorf("result = %+v, error %v", r, err)
+		}
+		f.products = append(f.products, "a:acme:server:1.0")
+		if r := lookup(t, start(t, f), Query{CPE: "cpe:/a:acme:server:1.0"}); r.Matched == nil {
+			t.Errorf("result = %+v", r)
+		}
+	})
+
+	t.Run("CVEs are never left out", func(t *testing.T) {
+		f := phpNVD()
+		f.fail = func(w http.ResponseWriter, r *http.Request) bool {
+			if !r.URL.Query().Has("cpeName") {
+				return false
+			}
+			list := make([]obj, 99)
+			for i := range list {
+				list[i] = obj{"cve": cve(fmt.Sprintf("CVE-2026-%d", i), "2026-01-01", php743, 9, nil)}
+			}
+			json.NewEncoder(w).Encode(obj{"totalResults": 100, "vulnerabilities": list})
+			return true
+		}
+		r, err := start(t, f).Lookup(context.Background(), Query{CPE: php743})
+		if err == nil || !strings.Contains(err.Error(), "it has 99 results where 100 were due") {
+			t.Errorf("result = %+v, error %v", r, err)
+		}
+	})
 }
 
 // A lookup that fails late must not read the same pages again.

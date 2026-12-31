@@ -94,7 +94,11 @@ type page struct {
 			Deprecated bool   `json:"deprecated"`
 		} `json:"cpe"`
 	} `json:"products"`
+
+	missing int // products NVD counted but did not send
 }
+
+const productsPath = "cpes/2.0"
 
 func (c *Client) page(ctx context.Context, path string, params url.Values, flags ...string) (*page, error) {
 	var p page
@@ -111,7 +115,14 @@ func (c *Client) page(ctx context.Context, path string, params url.Values, flags
 		start, _ = strconv.Atoi(params.Get("startIndex"))
 	}
 	got := len(p.Vulnerabilities) + len(p.Products)
-	if want := max(min(*p.Total-start, size), 0); got != want || *p.Total < 0 {
+	want := max(min(*p.Total-start, size), 0)
+	// NVD can count a few products that it never sends, however often it is asked.
+	// Without them a product may go unnamed, but no CVE is lost.
+	if path == productsPath && got < want && got >= want-want/10 {
+		p.missing = want - got
+		return &p, nil
+	}
+	if got != want || *p.Total < 0 {
 		return nil, fmt.Errorf("NVD's reply is incomplete: it has %d results where %d were due", got, want)
 	}
 	return &p, nil
@@ -189,7 +200,7 @@ func (c *Client) Lookup(ctx context.Context, q Query) (*Result, error) {
 	return r, err
 }
 
-func (c *Client) lookupCPE(ctx context.Context, q Query, n name) (*Result, error) {
+func (c *Client) lookupCPE(ctx context.Context, q Query, n name) (r *Result, err error) {
 	if _, ok := renamed[n.String()]; ok {
 		return c.lookupVersion(ctx, q, n, nil)
 	}
@@ -199,9 +210,16 @@ func (c *Client) lookupCPE(ctx context.Context, q Query, n name) (*Result, error
 	}
 	// Scanners and NVD disagree on vendors: nmap's mysql:mysql is oracle:mysql
 	// since version 5.5, and the old name still has the CVEs of older ones.
-	alike, others, err := c.namesakes(ctx, n)
+	alike, others, gap, err := c.namesakes(ctx, n)
 	if err != nil {
 		return nil, err
+	}
+	if gap != "" {
+		defer func() {
+			if r != nil && !slices.Contains(r.Warnings, gap) {
+				r.Warnings = append(r.Warnings, gap)
+			}
+		}()
 	}
 	if known {
 		r, err := c.lookupVersion(ctx, q, n, nil)
@@ -232,11 +250,12 @@ func (c *Client) lookupCPE(ctx context.Context, q Query, n name) (*Result, error
 }
 
 // namesakes returns the other products that have n's version: alike are called
-// like n's, and others only mention its name.
-func (c *Client) namesakes(ctx context.Context, n name) (alike, others []name, err error) {
+// like n's, and others only mention its name. gap is a warning when NVD did not
+// send all products.
+func (c *Client) namesakes(ctx context.Context, n name) (alike, others []name, gap string, err error) {
 	found, err := c.dictionary(ctx, n.product+" "+n.version)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, "", err
 	}
 	for _, o := range found.names {
 		switch {
@@ -249,7 +268,7 @@ func (c *Client) namesakes(ctx context.Context, n name) (alike, others []name, e
 			others = append(others, o)
 		}
 	}
-	return alike, others, nil
+	return alike, others, found.gap, nil
 }
 
 func candidates(names []name) []string {
@@ -274,6 +293,7 @@ func (c *Client) lookupNamed(ctx context.Context, q Query, called string, want n
 	if !f.complete {
 		warnings = append(warnings, fmt.Sprintf("NVD lists too many products that mention %q to read them all, so another one may have that name. A cpe names one exactly.", called))
 	}
+	warnings = append(warnings, f.gaps...)
 	exact := f.exact
 	if have := f.having(exact); len(have) > 0 {
 		exact = have
@@ -315,6 +335,7 @@ type finding struct {
 	exact, others []name
 	versioned     map[name]bool // those that have the wanted version
 	complete      bool
+	gaps          []string // warnings about products NVD did not send
 }
 
 func (f finding) having(names []name) []name {
@@ -349,6 +370,9 @@ func (c *Client) findProduct(ctx context.Context, called string, want name) (fin
 			return f, err
 		}
 		f.complete = f.complete && found.complete
+		if found.gap != "" {
+			f.gaps = append(f.gaps, found.gap)
+		}
 		for _, n := range found.names {
 			has := found.has(n, want.version)
 			n.version, n.update = want.version, want.update
@@ -386,6 +410,7 @@ type products struct {
 	names    []name
 	releases map[name]bool
 	complete bool
+	gap      string // a warning when NVD did not send all it counted
 }
 
 func (p products) holds() int { return len(p.releases) }
@@ -399,11 +424,14 @@ func (p products) has(n name, version string) bool {
 // the words. Deprecated names are left out: no CVE uses them.
 func (c *Client) dictionary(ctx context.Context, words string) (products, error) {
 	return remember(ctx, c, "dictionary "+words, func() (products, error) {
-		p, err := c.page(ctx, "cpes/2.0", search("keywordSearch", words, dictionaryMax, 0))
+		p, err := c.page(ctx, productsPath, search("keywordSearch", words, dictionaryMax, 0))
 		if err != nil {
 			return products{}, err
 		}
 		out := products{releases: map[name]bool{}, complete: *p.Total <= dictionaryMax}
+		if p.missing > 0 {
+			out.gap = fmt.Sprintf("NVD counts %d products for %q and left out %d of them, so another one may have that name. A cpe names one exactly.", *p.Total, words, p.missing)
+		}
 		seen := map[name]bool{}
 		for _, e := range p.Products {
 			n, err := parseCPE(e.CPE.Name)
@@ -437,7 +465,7 @@ func (c *Client) productTotal(ctx context.Context, n name) (int, error) {
 // update. A deprecated name does not count: its CVEs have moved to another.
 func (c *Client) knownVersion(ctx context.Context, n name) (bool, error) {
 	return remember(ctx, c, "version "+n.versionCPE(), func() (bool, error) {
-		p, err := c.page(ctx, "cpes/2.0", search("cpeMatchString", n.versionCPE(), versionReleases, 0))
+		p, err := c.page(ctx, productsPath, search("cpeMatchString", n.versionCPE(), versionReleases, 0))
 		if err != nil {
 			return false, err
 		}
@@ -445,6 +473,9 @@ func (c *Client) knownVersion(ctx context.Context, n name) (bool, error) {
 			if !e.CPE.Deprecated {
 				return true, nil
 			}
+		}
+		if p.missing > 0 {
+			return false, errors.New("NVD's reply is incomplete: it left out products that may have this version")
 		}
 		return false, nil
 	})
