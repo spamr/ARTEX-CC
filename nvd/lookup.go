@@ -23,18 +23,19 @@ const (
 	recentPages   = 2
 	dictionaryMax = 10000
 	// versionReleases is how many updates and editions of a version are read.
-	versionReleases = 100
+	versionReleases = 500
 	maxCandidates   = 10
 	maxNameLen      = 200
 )
 
 // Status says what a Result's lists mean. Only StatusMatched and StatusNone say
-// anything about the version.
+// anything about the version, and only they have counts.
 type Status string
 
 const (
 	StatusMatched   Status = "matched"
 	StatusNone      Status = "no_match_for_version"
+	StatusUnlisted  Status = "version_not_listed"
 	StatusNoCVEs    Status = "product_without_cves"
 	StatusUnknown   Status = "product_not_found"
 	StatusAmbiguous Status = "product_ambiguous"
@@ -48,9 +49,10 @@ type Query struct {
 }
 
 // Result is what NVD knows about one version. Total and Exploited count all of
-// the version's CVEs, and are nil when no version was compared, so that a product
-// NVD does not know never reads as one without vulnerabilities. Candidates are CPE
-// names of other products that may be the one that was meant.
+// the version's CVEs. They are nil when NVD does not know the product, or does
+// not list the version and links no CVE to it, so that neither reads as software
+// without vulnerabilities. Candidates are CPE names of other products that may be
+// the one that was meant.
 type Result struct {
 	Status      Status   `json:"status"`
 	Matched     *Matched `json:"matched,omitempty"`
@@ -148,8 +150,50 @@ var renamed = map[string]string{
 // ErrInput is a query that names no product or version to look up.
 var ErrInput = errors.New("invalid lookup")
 
+// errPasted does not repeat what was given, as other errors do: it may hold a
+// password.
+var errPasted = fmt.Errorf("%w: there is a URL or a login in it, so nothing was sent; give only the software's name and version, or its cpe", ErrInput)
+
+var (
+	encodedSign = regexp.MustCompile(`(?i)%(?:25)*(40|3a|2f|5c)`)
+)
+
+// plain is s without the ways to write an @, colon or slash that hide a URL.
+func plain(s string) string {
+	s = encodedSign.ReplaceAllStringFunc(s, func(e string) string {
+		return map[string]string{"40": "@", "3a": ":", "2f": "/", "5c": `\`}[strings.ToLower(e[len(e)-2:])]
+	})
+	return strings.ReplaceAll(strings.TrimSpace(s), `\`, "")
+}
+
+func pasted(s string) bool {
+	s = plain(s)
+	return strings.Contains(s, "//") || strings.Contains(s, "@")
+}
+
+// pastedInCPE allows the vendor and product to start with an @, as those of npm
+// packages do.
+func pastedInCPE(s string) bool {
+	n, _ := parseCPE(s)
+	scopes := 0
+	for _, f := range []string{n.vendor, n.product} {
+		if strings.HasPrefix(plain(f), "@") {
+			scopes++
+		}
+	}
+	s = plain(s)
+	return strings.Contains(s, "//") || strings.Count(s, "@") > scopes
+}
+
 // Lookup returns the CVEs of one version of a product.
 func (c *Client) Lookup(ctx context.Context, q Query) (*Result, error) {
+	if pasted(q.Product) || pasted(q.Version) || pastedInCPE(q.CPE) {
+		return nil, errPasted
+	}
+	return inTurn(ctx, c, func(ctx context.Context) (*Result, error) { return c.lookup(ctx, q) })
+}
+
+func (c *Client) lookup(ctx context.Context, q Query) (*Result, error) {
 	ctx, cancel := context.WithTimeout(ctx, lookupTimeout)
 	defer cancel()
 
@@ -171,21 +215,38 @@ func (c *Client) Lookup(ctx context.Context, q Query) (*Result, error) {
 	if len(q.Product) > maxNameLen || len(q.CPE) > maxNameLen || len(q.Version) > maxNameLen {
 		return nil, fmt.Errorf("%w: product, version and cpe can have at most %d bytes each", ErrInput, maxNameLen)
 	}
-	packaged := false
+	packaged, cut := false, false
+	given := strings.TrimSpace(cmp.Or(q.Version, n.version))
 	switch {
 	case q.Version != "":
-		packaged, err = n.setVersion(q.Version)
+		packaged, cut, err = n.setVersion(q.Version)
 	case n.version == "":
 		err = errors.New("a version is needed: one exact version, such as 2.4.49")
 	default:
-		update := n.update
-		packaged, err = n.setVersion(n.version)
-		if update != "" {
-			n.update = update
+		asGiven := n
+		packaged, cut, err = n.setVersion(n.version)
+		if asGiven.update != "" {
+			n.update = asGiven.update
 		}
 	}
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrInput, err)
+	}
+	if q.CPE != "" {
+		asGiven, _ := parseCPE(q.CPE)
+		if q.Version != "" {
+			asGiven.version, asGiven.update = strings.ToLower(given), ""
+		}
+		// NVD writes names as cpe:2.3, so one of those may be its own.
+		if cut || n != asGiven && strings.Contains(strings.ToLower(q.CPE), "cpe:2.3:") {
+			listed, err := c.updates(ctx, asGiven)
+			if err != nil {
+				return nil, err
+			}
+			if len(listed.names) > 0 {
+				n, packaged, cut = asGiven, false, false
+			}
+		}
 	}
 
 	var r *Result
@@ -194,8 +255,22 @@ func (c *Client) Lookup(ctx context.Context, q Query) (*Result, error) {
 	} else {
 		r, err = c.lookupCPE(ctx, q, n)
 	}
+	if err == nil && cut && q.CPE == "" && r.Matched != nil {
+		asGiven, _ := parseCPE(r.Matched.CPE)
+		asGiven.version, asGiven.update = strings.ToLower(given), ""
+		listed, err := c.updates(ctx, asGiven)
+		if err != nil {
+			return nil, err
+		}
+		if len(listed.names) > 0 {
+			return c.lookupVersion(ctx, q, asGiven, nil)
+		}
+	}
 	if err == nil && packaged && r.Matched != nil {
 		r.Warnings = append(r.Warnings, fmt.Sprintf("The version is a distribution's build of %s. Distributions fix bugs without changing that number, so some of these CVEs may be fixed in it: compare the build with the distribution's advisories.", r.Matched.Version))
+	}
+	if err == nil && cut {
+		r.Warnings = append(r.Warnings, fmt.Sprintf("Version %q was looked up as %s, since the rest looks like what a build adds. Check that it is not a version of its own.", given, strings.TrimSpace(n.version+" "+n.update)))
 	}
 	return r, err
 }
@@ -204,7 +279,7 @@ func (c *Client) lookupCPE(ctx context.Context, q Query, n name) (r *Result, err
 	if _, ok := renamed[n.String()]; ok {
 		return c.lookupVersion(ctx, q, n, nil)
 	}
-	known, err := c.knownVersion(ctx, n)
+	updates, err := c.updates(ctx, n)
 	if err != nil {
 		return nil, err
 	}
@@ -221,13 +296,19 @@ func (c *Client) lookupCPE(ctx context.Context, q Query, n name) (r *Result, err
 			}
 		}()
 	}
-	if known {
+	if len(updates.names) > 0 {
 		r, err := c.lookupVersion(ctx, q, n, nil)
-		if err == nil && len(alike) > 0 {
+		if err != nil {
+			return nil, err
+		}
+		if r, err = c.suggest(ctx, r, n.product, n, slices.Concat(alike, others)); err != nil {
+			return nil, err
+		}
+		if len(alike) > 0 {
 			r.Candidates = candidates(alike)
 			r.Warnings = append(r.Warnings, fmt.Sprintf("NVD has version %s of other products called %q too, with CVEs of their own. Look up the candidates as well.", n.version, n.product))
 		}
-		return r, err
+		return r, nil
 	}
 	switch len(alike) {
 	case 0:
@@ -309,18 +390,26 @@ func (c *Client) lookupNamed(ctx context.Context, q Query, called string, want n
 		warnings = append(warnings, fmt.Sprintf("Used %s, which NVD calls %q too. Check that it is the same software.", exact[0], called))
 	}
 	r, err := c.lookupVersion(ctx, q, exact[0], f.having(f.others), warnings...)
-	if err != nil || r.Status != StatusNoCVEs {
-		return r, err
+	if err != nil {
+		return nil, err
 	}
-	// The one with the CVEs may not list this version.
+	return c.suggest(ctx, r, called, exact[0], f.others)
+}
+
+// suggest adds candidates to a result for a product n that has no CVEs: list, and
+// others that mention called, since the one with the CVEs may not list n's version.
+func (c *Client) suggest(ctx context.Context, r *Result, called string, n name, list []name) (*Result, error) {
+	if r.Status != StatusNoCVEs {
+		return r, nil
+	}
 	found, err := c.dictionary(ctx, spaced(called))
 	if err != nil {
 		return nil, err
 	}
-	list := f.others
+	own := n
 	for _, n := range found.names {
-		n.version, n.update = want.version, want.update
-		if len(list) < maxCandidates && !n.sameProduct(exact[0]) && !slices.Contains(list, n) {
+		n.version, n.update = own.version, own.update
+		if len(list) < maxCandidates && !n.sameProduct(own) && !slices.Contains(list, n) {
 			list = append(list, n)
 		}
 	}
@@ -461,23 +550,36 @@ func (c *Client) productTotal(ctx context.Context, n name) (int, error) {
 	})
 }
 
-// knownVersion reports whether NVD's product list has n's version, with any
-// update. A deprecated name does not count: its CVEs have moved to another.
-func (c *Client) knownVersion(ctx context.Context, n name) (bool, error) {
-	return remember(ctx, c, "version "+n.versionCPE(), func() (bool, error) {
+// updates are the updates of a version that NVD's product list has, "" for none
+// in particular. There are none when the list lacks the version, and more when
+// not all of them were read.
+type updates struct {
+	names map[string]bool
+	more  bool
+}
+
+func (u updates) lack(update string) bool {
+	return len(u.names) == 0 || update != "" && !u.names[update] && !u.more
+}
+
+// updates returns those of n's version. A deprecated name does not count: its
+// CVEs have moved to another.
+func (c *Client) updates(ctx context.Context, n name) (updates, error) {
+	return remember(ctx, c, "version "+n.versionCPE(), func() (updates, error) {
 		p, err := c.page(ctx, productsPath, search("cpeMatchString", n.versionCPE(), versionReleases, 0))
 		if err != nil {
-			return false, err
+			return updates{}, err
 		}
+		out := updates{map[string]bool{}, p.missing > 0 || *p.Total > len(p.Products)}
 		for _, e := range p.Products {
-			if !e.CPE.Deprecated {
-				return true, nil
+			if o, err := parseCPE(e.CPE.Name); err == nil && !e.CPE.Deprecated {
+				out.names[o.update] = true
 			}
 		}
-		if p.missing > 0 {
-			return false, errors.New("NVD's reply is incomplete: it left out products that may have this version")
+		if len(out.names) == 0 && p.missing > 0 {
+			return out, errors.New("NVD's reply is incomplete: it left out products that may have this version")
 		}
-		return false, nil
+		return out, nil
 	})
 }
 
@@ -532,8 +634,17 @@ func (c *Client) versionPage(ctx context.Context, n name, start int) (versionCVE
 func (c *Client) pending(ctx context.Context, n name) (Pending, error) {
 	return remember(ctx, c, "pending "+n.productCPE(), func() (Pending, error) {
 		var out Pending
+		called := strings.Join(words(n.product), " ")
+		// NVD's search has spells of finding nothing at all, so it is asked again
+		// and never believed: on 2026-12-31 "bind" had 2294 CVEs or 0.
 		read := func(start int) (*page, error) {
-			return c.page(ctx, "cves/2.0", search("keywordSearch", strings.Join(words(n.product), " "), c.pageSize, start), "noRejected")
+			for range 2 {
+				p, err := c.page(ctx, "cves/2.0", search("keywordSearch", called, c.pageSize, start), "noRejected")
+				if err != nil || *p.Total > 0 {
+					return p, err
+				}
+			}
+			return nil, fmt.Errorf("NVD found no CVE that mentions %q, which its search also says when it fails; look it up again later to be sure", called)
 		}
 		p, err := read(0)
 		if err != nil {
@@ -600,20 +711,26 @@ func (c *Client) lookupVersion(ctx context.Context, q Query, n name, others []na
 		wg                             sync.WaitGroup
 		found                          versionCVEs
 		pending                        Pending
-		known                          bool
+		listed                         updates
 		foundErr, pendingErr, knownErr error
 	)
 	wg.Go(func() { found, foundErr = c.versionCVEs(ctx, n) })
-	wg.Go(func() { known, knownErr = c.knownVersion(ctx, n) })
+	wg.Go(func() { listed, knownErr = c.updates(ctx, n) })
 	wg.Go(func() { pending, pendingErr = c.pending(ctx, n) })
 	wg.Wait()
+	for _, err := range []error{foundErr, pendingErr, knownErr} {
+		if errors.Is(err, errNotKept) {
+			return nil, err
+		}
+	}
 	if foundErr != nil {
 		return nil, foundErr
 	}
 	if found.total == 0 && knownErr != nil {
 		return nil, knownErr // it may be the wrong product
 	}
-	if found.total == 0 && !known && len(others) > 0 {
+	known := !listed.lack(n.update)
+	if found.total == 0 && len(listed.names) == 0 && len(others) > 0 {
 		// Someone's Apache plugin is called "Apache" as well.
 		return &Result{
 			Status: StatusAmbiguous, Candidates: candidates(append(slices.Clone(others), n)),
@@ -639,9 +756,16 @@ func (c *Client) lookupVersion(ctx context.Context, q Query, n name, others []na
 		if err != nil {
 			return nil, err
 		}
-		if total == 0 {
-			r.Status, r.Total, r.Exploited = StatusNoCVEs, nil, nil
-		} else {
+		switch {
+		case total == 0:
+			r.Status = StatusNoCVEs
+		case !known:
+			r.Status = StatusUnlisted
+		}
+		if r.Status != StatusNone {
+			r.Total, r.Exploited = nil, nil
+		}
+		if total > 0 {
 			r.Warnings = append(r.Warnings, fmt.Sprintf("NVD has %d CVEs for %s, but links none to this version.", total, n))
 		}
 	}
@@ -651,15 +775,24 @@ func (c *Client) lookupVersion(ctx context.Context, q Query, n name, others []na
 	switch {
 	case knownErr != nil:
 		r.Warnings = append(r.Warnings, "Could not check that the product has this version: "+knownErr.Error())
+	case known && r.Status == StatusNone && versionShort.MatchString(n.version):
+		r.Warnings = append(r.Warnings, fmt.Sprintf("If %s is only part of the version you found, look up all of it: the CVEs of its releases are missing here.", n.version))
+	case !known && len(listed.names) > 0:
+		// CVEs name ranges of versions, so one that matched is no less right.
+		if r.Status != StatusMatched {
+			r.Warnings = append(r.Warnings, fmt.Sprintf("NVD's product list has version %s of %s, but no %s of it. Look up %[1]s too, since its CVEs may hold for this one.", n.version, n, n.update))
+		}
 	case !known:
 		why := "It may be too new or a vendor's own build number, or it is the version of other software: scanners do pair a product with its web server's version."
 		if versionShort.MatchString(n.version) {
 			why = "It looks like only part of a version, and then the CVEs of its releases are missing."
+		} else if m := versionSuffix.FindStringSubmatch(n.version); m != nil {
+			why = fmt.Sprintf("NVD has versions without what a build adds, so CVEs may be missing: look up %s too.", m[1])
 		}
-		r.Warnings = append(r.Warnings, fmt.Sprintf("NVD's product list has no version %s of %s. %s Check it before using these results.", n.version, n, why))
+		r.Warnings = append(r.Warnings, fmt.Sprintf("NVD's product list has no version %s of %s. %s Check it before using these results.", r.Matched.Version, n, why))
 		if len(others) > 0 {
 			r.Candidates = candidates(others)
-			r.Warnings = append(r.Warnings, "The candidates mention that name and do have this version. Look one up instead if it is the software you mean.")
+			r.Warnings = append(r.Warnings, "The candidates mention that name and do have version "+n.version+". Look one up instead if it is the software you mean.")
 		}
 	}
 	if pendingErr != nil {
@@ -669,7 +802,9 @@ func (c *Client) lookupVersion(ctx context.Context, q Query, n name, others []na
 			r.Warnings = append(r.Warnings, fmt.Sprintf("%d more CVEs that NVD has not analyzed mention %q without naming the product they affect, so not_analyzed leaves them out.", pending.anonymous, strings.Join(words(n.product), " ")))
 		}
 		pending.CVEs = list(pending.CVEs, q)
-		r.NotAnalyzed = &pending
+		if pending.Total > 0 || r.Total != nil {
+			r.NotAnalyzed = &pending // but no zero in an answer without counts
+		}
 	}
 	return r, nil
 }
@@ -684,12 +819,19 @@ var cveID = regexp.MustCompile(`^CVE-\d{4}-\d{4,}$`)
 
 // Get returns one CVE in full, or nil when NVD has none with that id.
 func (c *Client) Get(ctx context.Context, id string) (*CVE, error) {
-	ctx, cancel := context.WithTimeout(ctx, lookupTimeout)
-	defer cancel()
+	if pasted(id) {
+		return nil, errPasted
+	}
 	id = strings.ToUpper(strings.TrimSpace(id))
 	if !cveID.MatchString(id) {
 		return nil, fmt.Errorf("%w: %q is not a CVE id, such as CVE-2021-41773", ErrInput, id)
 	}
+	return inTurn(ctx, c, func(ctx context.Context) (*CVE, error) { return c.fetchCVE(ctx, id) })
+}
+
+func (c *Client) fetchCVE(ctx context.Context, id string) (*CVE, error) {
+	ctx, cancel := context.WithTimeout(ctx, lookupTimeout)
+	defer cancel()
 	return remember(ctx, c, id, func() (*CVE, error) {
 		p, err := c.page(ctx, "cves/2.0", url.Values{"cveId": {id}})
 		if err != nil || len(p.Vulnerabilities) == 0 {

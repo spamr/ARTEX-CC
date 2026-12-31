@@ -64,6 +64,10 @@ func TestCVELookupResult(t *testing.T) {
 			nvd.Result{Status: nvd.StatusMatched, Matched: matched, Total: &two, NotAnalyzed: &nvd.Pending{Total: 3}},
 			[]string{"whatever the version"}, nil,
 		},
+		"part of those not analyzed": {
+			nvd.Result{Status: nvd.StatusMatched, Matched: matched, Total: &two, NotAnalyzed: &nvd.Pending{Total: 3, CVEs: make([]nvd.CVE, 1)}},
+			[]string{"It has 1 of 3. Use offset"}, nil,
+		},
 		"none": {
 			nvd.Result{Status: nvd.StatusNone, Matched: matched, Total: &zero, NotAnalyzed: &nvd.Pending{}},
 			[]string{`"total":0`, "not proof that it has none"}, nil,
@@ -75,6 +79,11 @@ func TestCVELookupResult(t *testing.T) {
 		"the whole list": {
 			nvd.Result{Status: nvd.StatusMatched, Matched: matched, Total: &two, CVEs: make([]nvd.CVE, 2)},
 			nil, []string{"Use offset"},
+		},
+		"version not listed": {
+			nvd.Result{Status: nvd.StatusUnlisted, Matched: matched, NotAnalyzed: &nvd.Pending{}},
+			[]string{"does NOT mean that it has no CVEs", "does not list this version"},
+			[]string{`"total":0,"known`, "known_exploited", `"cves"`},
 		},
 		"without CVEs": {
 			nvd.Result{Status: nvd.StatusNoCVEs, Matched: matched, NotAnalyzed: &nvd.Pending{}, Candidates: []string{"cpe:2.3:a:x"}},

@@ -104,62 +104,95 @@ var (
 	// A range or a list, which version detection reports when it cannot tell
 	// more: "9.6.0 or later", "3.X - 4.X".
 	versionRange = regexp.MustCompile(`(?i)\b(or|and) (later|earlier|newer|older|above|below|up)\b|\b(to|through|before|after)\b|\s-\s|^~|\+$|[<>*?,]|(^|\.)x\b|^\d+(\.\d+)+-\d+(\.\d+)+$`)
-	// The epoch that Debian and Red Hat put in front: "1:8.2p1-4".
-	versionEpoch = regexp.MustCompile(`^\d+:`)
-	// What a distribution adds behind: "-4ubuntu2.18", "+dfsg", "~deb10u1", "-9.el8".
-	versionBuild = regexp.MustCompile(`([+~]|-\d[^-]*(ubuntu|deb|[.+~](el|fc|amzn)\d)|-(ubuntu|debian)).*$`)
+	// What only packages have in front: an epoch, "1:8.2p1-4", or the version that
+	// Debian went back from, "2.4.0+really2.3.1-1".
+	versionOfPackage = regexp.MustCompile(`^(\d+:)?(.*[+~]really)?`)
+	// What a distribution adds behind: "-4ubuntu2.18", "-7+squeeze19", "-9.el8",
+	// "-1-Debian", "-RedHat-9.11.4-26.P2.el7".
+	versionPackage = regexp.MustCompile(`(-\d[^-]*([+~]|ubuntu|deb\d|\.(el|fc|amzn)\d)|(-\d[^-]*)?-(ubuntu|debian|redhat)|(-pl\d+)?-gentoo).*$`)
+	// What a build adds: "5.7.33-log" is MySQL 5.7.33 with logging on. NVD's own
+	// versions have none of these words.
+	versionBuild = regexp.MustCompile(`([+~]|-(log|debug|fips|commercial|community|enterprise|cll|google|azure|rds)\b).*$`)
+	// A prerelease among what is cut off: "~rc1-1+b1", "-fips-beta4".
+	versionPrerelease = regexp.MustCompile(`(?:^|[^a-z])(rc|beta|alpha|pre)[.-]?(\d+)`)
+	// A second word that makes it another version: "2012 R2", "8.0.0 RC1".
+	versionQualifier = regexp.MustCompile(`^((?:rc|beta|alpha|pre|sp|update|patch|cu|u) ?\d+|r\d)\b`)
+	// A version with something else behind it: "5.7.33-36", "26.1.1.Final".
+	versionSuffix = regexp.MustCompile(`^(\d+(?:\.\d+)+(?:[a-z]|[-_]?p\d+)?)(?:[-_]|\.[a-z])`)
 	// MariaDB announces itself as a MySQL first: "5.5.5-10.3.25-MariaDB-1", of
 	// which nmap keeps "5.5.5-10.3.25".
 	versionMariaDB = regexp.MustCompile(`^(?:5\.5\.5-(\d+(?:\.\d+)+)|(\d+(?:\.\d+)+)-mariadb)`)
 	// NVD keeps a patch level or prerelease apart from the version: OpenSSH
 	// 8.2p1 is 8.2 with update p1.
-	versionUpdate = regexp.MustCompile(`^(\d+(?:\.\d+)*)[-_]?((?:p|rc|beta|alpha)\d+)$`)
+	versionUpdate = regexp.MustCompile(`^(\d+(?:\.\d+)*)[-_.]?((?:p|pre|rc|beta|alpha)\d+)$`)
 	// Jetty's builds: "9.4.31.v20200723", which NVD has as update 20200723.
 	versionDate  = regexp.MustCompile(`^(\d+(?:\.\d+)+)\.v(\d{8})$`)
 	versionShort = regexp.MustCompile(`^\d+(\.\d+)?$`)
 	// A product as an HTTP header has it: "nginx/1.18.0 (Ubuntu)".
 	productHeader = regexp.MustCompile(`^([^/]+)/(v?\d.*)$`)
-	distribution  = regexp.MustCompile(`(?i)ubuntu|debian|raspbian|red ?hat|centos|fedora|suse|alpine|freebsd|[+~-]deb|[.](el|fc|amzn)\d`)
+	distribution  = regexp.MustCompile(`(?i)ubuntu|debian|raspbian|red ?hat|centos|fedora|suse|alpine|freebsd|[+~-]deb\d|[.](el|fc|amzn)\d`)
 )
+
+// cutAt drops what follows s[:i], except for a prerelease in it: 8.3.0~rc1 is not
+// 8.3.0 yet.
+func cutAt(s string, i int) string {
+	if m := versionPrerelease.FindStringSubmatch(s[i:]); m != nil && !versionUpdate.MatchString(s[:i]) {
+		return s[:i] + m[1] + m[2]
+	}
+	return s[:i]
+}
 
 // setVersion takes one exact version as a scanner or a package manager reports
 // it, such as "8.2p1 Ubuntu 4ubuntu0.5" or "1:8.2p1-4ubuntu0.5", and keeps the
-// part its author gave it. packaged says that a distribution built it.
-func (n *name) setVersion(s string) (packaged bool, err error) {
-	s = strings.ToLower(strings.TrimSpace(s))
+// part its author gave it. packaged says that a distribution built it, and cut
+// that something else was left out.
+func (n *name) setVersion(s string) (packaged, cut bool, err error) {
+	s = strings.ToLower(strings.Join(strings.Fields(s), " "))
 	packaged = distribution.MatchString(s)
 	if m := versionMariaDB.FindStringSubmatch(s); m != nil {
 		s = m[1] + m[2]
 	}
 	if versionRange.MatchString(s) {
-		return false, fmt.Errorf("version %q is not one exact version, which a lookup needs", s)
+		return false, false, fmt.Errorf("version %q does not look like one exact version, which a lookup needs; give only the number its author gave it, such as 2.4.49", s)
 	}
-	if f := strings.Fields(s); len(f) > 0 {
-		s = f[0]
+	qualifier := ""
+	if first, rest, more := strings.Cut(s, " "); more {
+		inner, about := strings.CutPrefix(rest, "(") // "2.4.49 (Unix)" loses nothing
+		found := versionQualifier.FindString(inner)
+		qualifier = strings.ReplaceAll(found, " ", "")
+		cut = !about && found != inner
+		s = strings.TrimRight(first, ";")
 	}
-	if e := versionEpoch.FindString(s); e != "" {
-		// Only packages have an epoch, and what follows the last hyphen is theirs.
+	if at := versionOfPackage.FindStringIndex(s); at[1] > 0 {
+		// What follows the last hyphen is the package's too.
 		packaged = true
-		s = strings.TrimPrefix(s, e)
+		s = s[at[1]:]
 		if i := strings.LastIndexByte(s, '-'); i > 0 {
-			s = s[:i]
+			s = cutAt(s, i)
 		}
 	}
-	s = versionBuild.ReplaceAllString(s, "")
+	if at := versionPackage.FindStringIndex(s); at != nil {
+		packaged = true
+		s = cutAt(s, at[0])
+	}
+	if at := versionBuild.FindStringIndex(s); at != nil {
+		cut = true
+		s = cutAt(s, at[0])
+	}
 	if len(s) > 1 && s[0] == 'v' && s[1] >= '0' && s[1] <= '9' {
 		s = s[1:]
 	}
 	if !strings.ContainsAny(s, "0123456789") {
-		return false, fmt.Errorf("version %q has no digits; a lookup needs one exact version, such as 2.4.49", s)
+		return false, false, fmt.Errorf("version %q has no digits; a lookup needs one exact version, such as 2.4.49", s)
 	}
-	n.version, n.update = s, ""
+	n.version, n.update = s, qualifier
 	if m := versionUpdate.FindStringSubmatch(s); m != nil {
 		n.version, n.update = m[1], m[2]
 	}
 	if m := versionDate.FindStringSubmatch(s); m != nil {
 		n.version, n.update = m[1], m[2]
 	}
-	return packaged, nil
+	return packaged, cut && !packaged, nil
 }
 
 func words(s string) []string {

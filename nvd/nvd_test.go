@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -23,6 +24,7 @@ type obj = map[string]any
 // are "part:vendor:product:version", with a "!" in front when deprecated, a "-"
 // when counted but never sent, and more words of the title behind a "|".
 type fakeNVD struct {
+	blind    int // searches for CVEs by keyword that find nothing
 	products []string
 	cves     []obj
 
@@ -91,6 +93,10 @@ func (f *fakeNVD) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if hit {
 			out = append(out, obj{"cve": c})
 		}
+	}
+	if f.blind > 0 && q.Has("keywordSearch") {
+		f.blind--
+		out = nil
 	}
 	page := out[min(start, len(out)):min(start+size, len(out))]
 	json.NewEncoder(w).Encode(obj{"totalResults": len(out), "vulnerabilities": page})
@@ -230,7 +236,7 @@ func TestLookupByName(t *testing.T) {
 		t.Errorf("not analyzed = %+v", p)
 	}
 	want := []string{
-		"/cpes/2.0?cpeMatchString=cpe:2.3:a:php:php:7.4.3&resultsPerPage=100",
+		"/cpes/2.0?cpeMatchString=cpe:2.3:a:php:php:7.4.3&resultsPerPage=500",
 		"/cpes/2.0?keywordSearch=php 7.4.3&resultsPerPage=10000",
 		"/cves/2.0?cpeName=" + php743 + "&resultsPerPage=2000&isVulnerable&noRejected",
 		"/cves/2.0?keywordSearch=php&resultsPerPage=2000&noRejected",
@@ -261,7 +267,7 @@ func TestLookupByName(t *testing.T) {
 func TestNothingFoundSaysWhy(t *testing.T) {
 	f := &fakeNVD{
 		products: []string{
-			"a:php:php:7.4.3", "a:apache:http_server:2.4.49", "a:apache:http_server:1.0|httpd", "a:icing:mod_http2:2.0.8", "a:icing:apache_httpd_plugin:2.0.8",
+			"a:php:php:7.4.3", "a:php:php:8.0.0", "a:apache:http_server:2.4.49", "a:apache:http_server:1.0|httpd", "a:icing:mod_http2:2.0.8", "a:icing:apache_httpd_plugin:2.0.8",
 			"a:f5:nginx:1.18.0", "!a:igor_sysoev:nginx:1.18.0", "a:quiet:quietd:1.0",
 			"a:one:twin:1.0", "a:two:twin:1.0", "a:new:renamed:1.0", "!a:older:renamed:1.0",
 		},
@@ -280,11 +286,16 @@ func TestNothingFoundSaysWhy(t *testing.T) {
 		warn       []string
 	}{
 		"product known, version clean": {
-			q: Query{CPE: "cpe:/a:php:php:9.9.9"}, status: StatusNone, product: "php:php",
+			q: Query{CPE: "cpe:/a:php:php:8.0.0"}, status: StatusNone, product: "php:php",
+			warn: []string{"NVD has 1 CVEs for php:php, but links none to this version"},
+		},
+		"product known, version not": {
+			q: Query{CPE: "cpe:/a:php:php:9.9.9"}, status: StatusUnlisted, product: "php:php",
 			warn: []string{"NVD has 1 CVEs for php:php, but links none to this version", "no version 9.9.9 of php:php"},
 		},
 		"product without any CVE": {
 			q: Query{Product: "quietd", Version: "1.0"}, status: StatusNoCVEs, product: "quiet:quietd",
+			warn: []string{`found no CVE that mentions "quietd"`},
 		},
 		"unknown product": {q: Query{Product: "nosuch", Version: "1.0"}, status: StatusUnknown},
 		"unknown CPE": {
@@ -317,7 +328,7 @@ func TestNothingFoundSaysWhy(t *testing.T) {
 			warn: []string{"no version 1.0 of old:renamed, but it has that version of new:renamed"},
 		},
 		"another vendor, and a version NVD does not list": {
-			q: Query{CPE: "cpe:/a:old:renamed:3.0"}, status: StatusNone, product: "new:renamed",
+			q: Query{CPE: "cpe:/a:old:renamed:3.0"}, status: StatusUnlisted, product: "new:renamed",
 			warn: []string{"no CVE for any version of old:renamed", "Used new:renamed, which NVD calls \"renamed\" too", "NVD has 1 CVEs for new:renamed, but links none", "no version 3.0"},
 		},
 	} {
@@ -329,7 +340,7 @@ func TestNothingFoundSaysWhy(t *testing.T) {
 			if (r.Matched != nil) != (tt.product != "") || r.Matched != nil && r.Matched.Product != tt.product {
 				t.Errorf("matched = %+v, want %q", r.Matched, tt.product)
 			}
-			if compared := r.Status == StatusMatched || r.Status == StatusNone; (r.Total != nil) != compared || (r.Exploited != nil) != compared || (r.NotAnalyzed != nil) != (r.Matched != nil) {
+			if compared := r.Status == StatusMatched || r.Status == StatusNone; (r.Total != nil) != compared || (r.Exploited != nil) != compared || (r.NotAnalyzed != nil) != compared {
 				t.Errorf("counts without a compared version, or none with one: %+v", r)
 			}
 			if len(r.Warnings) != len(tt.warn) {
@@ -710,7 +721,7 @@ func TestCPENames(t *testing.T) {
 	} {
 		n, err := parseCPE(in)
 		if update := n.update; err == nil {
-			_, err = n.setVersion(n.version)
+			_, _, err = n.setVersion(n.version)
 			n.update = max(n.update, update)
 		}
 		if err != nil || n.cpe() != want {
@@ -721,29 +732,78 @@ func TestCPENames(t *testing.T) {
 
 func TestVersionsAsReported(t *testing.T) {
 	for in, want := range map[string]string{
-		"8.2p1 Ubuntu 4ubuntu0.5":         "8.2 p1 packaged",
-		"8.2p1-4ubuntu0.5":                "8.2 p1 packaged",
-		"1:8.2p1-4":                       "8.2 p1 packaged",
-		"9.2p1 Debian 2+deb12u2":          "9.2 p1 packaged",
-		"9.2p1-2+deb12u2":                 "9.2 p1 packaged",
-		"7.4.3-4ubuntu2.18":               "7.4.3 packaged",
-		"8.0.21-0ubuntu0.20.04.4":         "8.0.21 packaged",
-		"2.4.6-97.el7.centos":             "2.4.6 packaged",
-		"5.5.5-10.3.25-MariaDB-0ubuntu0.": "10.3.25 packaged",
-		"10.3.25-MariaDB":                 "10.3.25",
-		"5.5.5-10.3.23":                   "10.3.23",
-		"5.5.5":                           "5.5.5",
-		"1.18.0 (Ubuntu)":                 "1.18.0 packaged",
-		"6.9.10-14":                       "6.9.10-14", // ImageMagick's own
-		"9.4.31.v20200723":                "9.4.31 20200723",
-		"1.1.1k":                          "1.1.1k",
-		"V2.4":                            "2.4",
+		"8.2p1 Ubuntu 4ubuntu0.5":                   "8.2 p1 packaged",
+		"8.2p1-4ubuntu0.5":                          "8.2 p1 packaged",
+		"1:8.2p1-4":                                 "8.2 p1 packaged",
+		"9.2p1 Debian 2+deb12u2":                    "9.2 p1 packaged",
+		"9.2p1-2+deb12u2":                           "9.2 p1 packaged",
+		"7.4.3-4ubuntu2.18":                         "7.4.3 packaged",
+		"8.0.21-0ubuntu0.20.04.4":                   "8.0.21 packaged",
+		"2.4.6-97.el7.centos":                       "2.4.6 packaged",
+		"5.5.5-10.3.25-MariaDB-0ubuntu0.":           "10.3.25 packaged",
+		"10.3.25-MariaDB":                           "10.3.25",
+		"5.5.5-10.3.23":                             "10.3.23",
+		"5.5.5":                                     "5.5.5",
+		"1.18.0 (Ubuntu)":                           "1.18.0 packaged",
+		"6.9.10-14":                                 "6.9.10-14", // ImageMagick's own
+		"5.3.3-7+squeeze19":                         "5.3.3 packaged",
+		"5.7.33-0ubuntu0.16.04.1-log":               "5.7.33 packaged",
+		"9.18.24-1-Debian":                          "9.18.24 packaged",
+		"9.10.3-P4-Ubuntu":                          "9.10.3 p4 packaged",
+		"9.11.4-P2-RedHat-9.11.4-26.P2.el7":         "9.11.4 p2 packaged",
+		"5.3.6-pl0-gentoo":                          "5.3.6 packaged",
+		"5.7.33-log":                                "5.7.33 cut",
+		"8.0.21-debug":                              "8.0.21 cut",
+		"8.0.21-commercial":                         "8.0.21 cut",
+		"5.0.51a-community-nt":                      "5.0.51a cut",
+		"5.7.33-enterprise-commercial-advanced-log": "5.7.33 cut",
+		"5.6.51-cll-lve":                            "5.6.51 cut",
+		"5.7.44-google-log":                         "5.7.44 cut",
+		"5.7.44-azure-log":                          "5.7.44 cut",
+		"5.7.44-rds.20240408-log":                   "5.7.44 cut",
+		"1.0.2k-fips":                               "1.0.2k cut",
+		"0.9.8e-FIPS-rhel5":                         "0.9.8e cut",
+		"15.00.2000.00; RTM":                        "15.00.2000.00 cut",
+		"1.1.1-pre9":                                "1.1.1 pre9",
+		"1.0.0-fips-beta4":                          "1.0.0 beta4 cut",
+		"10.3.0-enterprise-rc1":                     "10.3.0 rc1 cut",
+		"8.3.0~rc1-1+b1":                            "8.3.0 rc1 packaged",
+		"1.1.1~~pre9-1":                             "1.1.1 pre9 cut",
+		"5:24.0.0~rc.2-1~debian.12~bookworm":        "24.0.0 rc2 packaged",
+		"16~rc1-1.pgdg120+1":                        "16 rc1 packaged",
+		"3.0.0-0.beta1.1.el9":                       "3.0.0 beta1 packaged",
+		"1:3.0.0-0.beta1.1.el9":                     "3.0.0 beta1 packaged",
+		"2.4.0+really2.3.1-1":                       "2.3.1 packaged",
+		"2.4.0+really2.3.1-1ubuntu1":                "2.3.1 packaged",
+		"1:9.11.5.P4+dfsg-5.1+deb10u5":              "9.11.5 p4 packaged",
+		"8.0.0 RC1":                                 "8.0.0 rc1",
+		"5.5 beta 2":                                "5.5 beta2",
+		"2012 R2":                                   "2012 r2",
+		"10.3.6 SP2":                                "10.3.6 sp2",
+		"7.0 Update 3":                              "7.0 update3",
+		"5.7.33-1debug":                             "5.7.33-1debug",
+		"1.2.3+arc5":                                "1.2.3 cut",
+		"1.18.0 (Unix)":                             "1.18.0",
+		"9.8.2rc1-RedHat-9.8.2-0.17.rc1.el6_4.6":    "9.8.2 rc1 packaged",
+		"3.0.0-beta1-fips":                          "3.0.0 beta1 cut",
+		"8.0.0 (RC1)":                               "8.0.0 rc1",
+		"2012 R2 Datacenter":                        "2012 r2 cut",
+		"1.9.7 r1800392":                            "1.9.7 cut",
+		"1:3.0~really1.2-1":                         "1.2 packaged",
+		"2.0-logical":                               "2.0-logical",
+		"7.10.2-SNAPSHOT":                           "7.10.2-snapshot", // not 7.10.2 yet
+		"9.4.31.v20200723":                          "9.4.31 20200723",
+		"1.1.1k":                                    "1.1.1k",
+		"V2.4":                                      "2.4",
 	} {
 		var n name
-		packaged, err := n.setVersion(in)
+		packaged, cut, err := n.setVersion(in)
 		got := strings.TrimSpace(n.version + " " + n.update)
 		if packaged {
 			got += " packaged"
+		}
+		if cut {
+			got += " cut"
 		}
 		if err != nil || got != want {
 			t.Errorf("setVersion(%q) = %q, %v; want %q", in, got, err, want)
@@ -754,7 +814,7 @@ func TestVersionsAsReported(t *testing.T) {
 		"2.4.49, 2.4.50", "~2.4", "2.4.?", "2.4.*", ">=2.4", "7.x", "3.X - 4.X", "before 7.4", "latest", "-", "",
 	} {
 		var n name
-		if _, err := n.setVersion(in); err == nil {
+		if _, _, err := n.setVersion(in); err == nil {
 			t.Errorf("setVersion(%q) took %+v for one exact version", in, n)
 		}
 	}
@@ -1122,8 +1182,8 @@ func TestCleanVersionOfTheRightProduct(t *testing.T) {
 	f := phpNVD()
 	f.products = append(f.products, "a:php:php:8.5.9", "a:phpunit_project:phpunit:8.5.9")
 	c := start(t, f)
-	for _, q := range []Query{{Product: "PHP", Version: "8.5.9"}, {CPE: "cpe:/a:php:php:8.5.9"}, {Product: "PHP", Version: "9.9.9"}} {
-		if r := lookup(t, c, q); r.Status != StatusNone || *r.Total != 0 || r.Matched.Product != "php:php" || len(r.Candidates) != 0 {
+	for _, q := range []Query{{Product: "PHP", Version: "8.5.9"}, {CPE: "cpe:/a:php:php:8.5.9"}} {
+		if r := lookup(t, c, q); r.Status != StatusNone || r.Total == nil || *r.Total != 0 || r.Matched.Product != "php:php" || len(r.Candidates) != 0 {
 			t.Errorf("%+v: %+v", q, r)
 		}
 	}
@@ -1147,7 +1207,7 @@ func TestVendorsThatShareAVersion(t *testing.T) {
 
 func TestPartOfAVersionIsFlagged(t *testing.T) {
 	c := start(t, phpNVD())
-	for version, want := range map[string]string{"7": "only part of a version", "7.4": "only part of a version", "7.4.4": "too new or a vendor's own build"} {
+	for version, want := range map[string]string{"7": "only part of a version", "7.4": "only part of a version", "7.4.4": "too new or a vendor's own build", "7.4.3-36": "look up 7.4.3 too", "7.4.3.final": "look up 7.4.3 too", "7.4.3_p1-r0": "look up 7.4.3_p1 too"} {
 		r := lookup(t, c, Query{CPE: "cpe:/a:php:php:" + version})
 		if !slices.ContainsFunc(r.Warnings, func(w string) bool { return strings.Contains(w, want) }) {
 			t.Errorf("%s: warnings %q lack %q", version, r.Warnings, want)
@@ -1155,8 +1215,219 @@ func TestPartOfAVersionIsFlagged(t *testing.T) {
 	}
 }
 
+// MySQL adds "-log" to its version when logging is on, and nmap keeps it in the
+// CPE. Whatever a build adds, known or not, must never read as zero CVEs.
+func TestBuildSuffixIsNotCleanSoftware(t *testing.T) {
+	const mysql = "cpe:2.3:a:oracle:mysql:5.7.33:*:*:*:*:*:*:*"
+	c := start(t, &fakeNVD{
+		products: []string{"a:oracle:mysql:5.7.33", "!a:mysql:mysql:5.7.33", "a:mysql:mysql:4.1.0"},
+		cves:     []obj{cve("CVE-2026-1001", "2026-01-01", mysql, 5, nil), cve("CVE-2026-1002", "2026-01-01", "cpe:2.3:a:mysql:mysql:4.1.0:*:*:*:*:*:*:*", 5, nil)},
+	})
+	for _, q := range []Query{{CPE: "cpe:/a:mysql:mysql:5.7.33-log"}, {Product: "MySQL", Version: "5.7.33-log"}, {Product: "MySQL/5.7.33-debug-log"}} {
+		if r := lookup(t, c, q); r.Status != StatusMatched || r.Matched.CPE != mysql || ids(r.CVEs) != "1001" {
+			t.Errorf("%+v: %+v", q, r)
+		}
+	}
+	r := lookup(t, c, Query{CPE: "cpe:/a:mysql:mysql:5.7.33-nosuchword"})
+	if r.Status != StatusUnlisted || r.Total != nil || r.Exploited != nil || !slices.ContainsFunc(r.Warnings, func(w string) bool { return strings.Contains(w, "look up 5.7.33 too") }) {
+		t.Errorf("unknown suffix: %+v", r)
+	}
+}
+
+// A patch level that NVD does not list is a version it does not list, though the
+// product is still the right one.
+func TestUnlistedUpdate(t *testing.T) {
+	const p1 = "cpe:2.3:a:openbsd:openssh:8.2:p1:*:*:*:*:*:*"
+	c := start(t, &fakeNVD{
+		products: []string{"a:openbsd:openssh:8.2:p1", "a:openbsd:openssh:8.2:p3", "!a:openbsd:openssh:8.2:p4", "a:other:openssh:8.2"},
+		cves:     []obj{cve("CVE-2026-1001", "2026-01-01", p1, 5, nil)},
+	})
+	for version, want := range map[string]Status{"8.2p1": StatusMatched, "8.2p3": StatusNone, "8.2p4": StatusUnlisted, "8.2p9": StatusUnlisted} {
+		r := lookup(t, c, Query{CPE: "cpe:/a:openbsd:openssh:" + version})
+		if r.Status != want || r.Matched == nil || r.Matched.Product != "openbsd:openssh" || (r.Total == nil) != (want == StatusUnlisted) {
+			t.Errorf("%s: %+v", version, r)
+		}
+		if said := slices.ContainsFunc(r.Warnings, func(w string) bool {
+			return strings.Contains(w, "has version 8.2 of openbsd:openssh, but no p") && strings.Contains(w, "Look up 8.2 too")
+		}); said != (want == StatusUnlisted) {
+			t.Errorf("%s: warnings %q", version, r.Warnings)
+		}
+	}
+}
+
+func TestCandidatesForACPEWithoutCVEs(t *testing.T) {
+	c := start(t, &fakeNVD{products: []string{"a:quiet:quietd:1.0", "a:acme:quietd_server:2.0"}})
+	for _, q := range []Query{{Product: "quietd", Version: "1.0"}, {CPE: "cpe:/a:quiet:quietd:1.0"}} {
+		if r := lookup(t, c, q); r.Status != StatusNoCVEs || !slices.Equal(r.Candidates, []string{"cpe:2.3:a:acme:quietd_server:1.0:*:*:*:*:*:*:*"}) {
+			t.Errorf("%+v: %+v", q, r)
+		}
+	}
+}
+
+// What is left out of a version is said, and may never turn a prerelease or
+// another edition into a release without CVEs.
+func TestCutVersionIsSaid(t *testing.T) {
+	const beta, k3s = "cpe:2.3:a:acme:app:1.0.0:beta4:*:*:*:*:*:*", `cpe:2.3:a:k3s:k3s:1.24.17\+k3s1:*:*:*:*:*:*:*`
+	c := start(t, &fakeNVD{
+		products: []string{"a:acme:app:1.0.0", "a:acme:app:1.0.0:beta4", "a:acme:win:2012", `a:k3s:k3s:1.24.17\+k3s1`, "a:k3s:k3s:1.24.17", "a:one:twin:1.0", "a:two:twin:1.0", "a:acme:app:1.0.0_p20"},
+		cves: []obj{
+			cve("CVE-2026-1001", "2026-01-01", beta, 5, nil), cve("CVE-2026-1002", "2026-01-01", "cpe:2.3:a:acme:win:2012:sp1:*:*:*:*:*:*", 5, nil), cve("CVE-2026-1003", "2026-01-01", k3s, 5, nil), cve("CVE-2026-1004", "2026-01-01", "cpe:2.3:a:acme:app:1.0.0_p20:*:*:*:*:*:*:*", 5, nil),
+			cve("CVE-2026-1005", "2026-01-01", "cpe:2.3:a:k3s:k3s:1.0:*:*:*:*:*:*:*", 5, nil),
+		},
+	})
+	for _, tt := range []struct {
+		q      Query
+		status Status
+		cves   string
+		cut    bool
+	}{
+		{Query{CPE: "cpe:/a:acme:app:1.0.0-fips-beta4"}, StatusMatched, "1001", true},
+		{Query{CPE: "cpe:/a:acme:app:1.0.0~beta4-1ubuntu1"}, StatusMatched, "1001", false}, // the other warning
+		{Query{CPE: "cpe:/a:acme:app:1.0.0-log"}, StatusNone, "", true},
+		{Query{CPE: "cpe:/a:acme:app:1.0.0"}, StatusNone, "", false},
+		{Query{CPE: "cpe:/a:acme:win", Version: "2012 R2"}, StatusUnlisted, "", false},
+		{Query{CPE: k3s}, StatusMatched, "1003", false},
+		{Query{CPE: "cpe:/a:k3s:k3s:1.24.17+k3s1"}, StatusMatched, "1003", false},
+		{Query{CPE: "cpe:/a:k3s:k3s", Version: "1.24.17+k3s1"}, StatusMatched, "1003", false},
+		{Query{Product: "k3s", Version: "1.24.17+K3s1"}, StatusMatched, "1003", false},
+		{Query{Product: "k3s", Version: "1.24.17+k3s2"}, StatusNone, "", true},
+		{Query{Product: "twin", Version: "1.0-log"}, StatusAmbiguous, "", true},
+		{Query{CPE: "cpe:/a:acme:app:1.0.0 Beta4"}, StatusMatched, "1001", false},
+		{Query{CPE: "cpe:2.3:a:acme:app:1.0.0_p20:*:*:*:*:*:*:*"}, StatusMatched, "1004", false},
+		{Query{CPE: "cpe:2.3:a:acme:app:1.0.0-log:*:*:*:*:*:*:*"}, StatusNone, "", true},
+	} {
+		r := lookup(t, c, tt.q)
+		cut := slices.ContainsFunc(r.Warnings, func(w string) bool { return strings.Contains(w, "was looked up as 1.") })
+		if r.Status != tt.status || ids(r.CVEs) != tt.cves || cut != tt.cut {
+			t.Errorf("%+v: status %s, CVEs %q, warnings %q", tt.q, r.Status, ids(r.CVEs), r.Warnings)
+		}
+	}
+}
+
+func TestPastedAddressIsNotSent(t *testing.T) {
+	f := &fakeNVD{products: []string{`a:atmarkweb:\@web_shoppingcart:1.5`}}
+	c := start(t, f)
+	for _, q := range []Query{
+		{Product: "https://admin:hunter2@10.0.0.5/app", Version: "1.0"},
+		{Product: "admin:hunter2@10.0.0.5/1.0"},
+		{Product: "HTTPS://10.0.0.5/hunter2/1.0"},
+		{Product: "https%3A%2F%2Fadmin%3Ahunter2%4010.0.0.5", Version: "1.0"},
+		{Product: "https%3a%2f%2f10.0.0.5%2fhunter2", Version: "1.0"},
+		{Product: "admin:hunter2%4010.0.0.5", Version: "1.0"},
+		{Product: "nginx", Version: "https://admin:hunter2@10.0.0.5"},
+		{Product: "nginx", Version: "1.18.0 admin:hunter2@10.0.0.5"},
+		{CPE: "https://admin:hunter2@10.0.0.5"},
+		{CPE: "cpe:/a:f5:https://hunter2:1.0"},
+		{CPE: "cpe:/a:f5:nginx", Version: "admin:hunter2@10.0.0.5"},
+		{CPE: "admin:hunter2@10.0.0.5"},
+		{CPE: "cpe:/a:f5:nginx:1.18.0 admin:hunter2@10.0.0.5"},
+		{CPE: "cpe:/a:f5:admin%3ahunter2%3a%4010.0.0.5:1.0"},
+		{CPE: "cpe:/a:admin:hunter2:@10.0.0.5"},
+		{CPE: "cpe:/a:admin:hunter2:1.0:@10.0.0.5"},
+		{Product: "https:%5C%2F%5C%2F10.0.0.5%5C%2Fhunter2", Version: "1.0"},
+		{CPE: "cpe:/a:admin:hunter2@10.0.0.5:1.0"},
+		{CPE: `cpe:2.3:a:f5:https\:\/\/admin\:hunter2\@10.0.0.5:1.0:*:*:*:*:*:*:*`},
+		{CPE: `cpe:2.3:a:f5:https\:\/\/10.0.0.5\/hunter2:1.0:*:*:*:*:*:*:*`},
+		{CPE: "cpe:/a:f5:nginx:1.18.0@hunter2.example.com"},
+		{CPE: "cpe:/a:f5:nginx:1.18.0:admin%3ahunter2@10.0.0.5"},
+		{Product: `https:\/\/10.0.0.5\/hunter2`, Version: "1.0"},
+		{Product: "https%253A%252F%252F10.0.0.5%252Fhunter2", Version: "1.0"},
+		{Product: "//10.0.0.5/hunter2", Version: "1.0"},
+		{CPE: "cpe:/a:admin:hunter2%4010.0.0.5:1.0"},
+		{CPE: `cpe:2.3:a:admin:hunter2\@10.0.0.5:1.0`},
+	} {
+		r, err := c.Lookup(context.Background(), q)
+		if r != nil || !errors.Is(err, ErrInput) || !strings.Contains(err.Error(), "nothing was sent") || strings.Contains(err.Error(), "hunter2") {
+			t.Errorf("%+v: %+v, %v", q, r, err)
+		}
+	}
+	for _, id := range []string{"admin:hunter2@10.0.0.5", "https://10.0.0.5/hunter2"} {
+		if _, err := c.Get(context.Background(), id); !errors.Is(err, ErrInput) || strings.Contains(strings.ToLower(err.Error()), "hunter2") {
+			t.Errorf("%s: %v", id, err)
+		}
+	}
+	if got := f.queries(); len(got) != 0 {
+		t.Errorf("sent %q", got)
+	}
+	// Some products do have an @ in their CPE name.
+	if r := lookup(t, c, Query{CPE: `cpe:2.3:a:atmarkweb:\@web_shoppingcart:1.5`}); r.Matched == nil {
+		t.Errorf("%+v", r)
+	}
+}
+
+// OpenSSH 8.2p1 has CVEs by range, though NVD lists no p1 of it: no warning.
+func TestUnlistedUpdateThatMatches(t *testing.T) {
+	f := &fakeNVD{
+		products: []string{"a:openbsd:openssh:8.2"},
+		cves:     []obj{cve("CVE-2026-1001", "2026-01-01", "cpe:2.3:a:openbsd:openssh:8.2:p1:*:*:*:*:*:*", 5, nil)},
+	}
+	if r := lookup(t, start(t, f), Query{CPE: "cpe:/a:openbsd:openssh:8.2p1"}); r.Status != StatusMatched || len(r.Warnings) != 0 {
+		t.Errorf("%+v", r)
+	}
+	if got := f.queries(); len(got) != 4 {
+		t.Errorf("%d requests of the 5 that NVD allows: %q", len(got), got)
+	}
+}
+
+// NVD's keyword search at times finds nothing at all. That may not read as
+// "nothing is waiting for analysis", nor be kept for an hour.
+func TestSearchThatFindsNothing(t *testing.T) {
+	const php743 = "cpe:2.3:a:php:php:7.4.3:*:*:*:*:*:*:*"
+	for blind, right := range []bool{true, true, false} {
+		f := phpNVD()
+		f.blind = blind
+		c := start(t, f)
+		for try := range 2 {
+			r := lookup(t, c, Query{CPE: php743})
+			said := slices.ContainsFunc(r.Warnings, func(w string) bool { return strings.Contains(w, "its search also says when it fails") })
+			if ok := right || try == 1; r.Status != StatusMatched || *r.Total == 0 || said == ok || (r.NotAnalyzed != nil) != ok || ok && r.NotAnalyzed.Total != 2 {
+				t.Errorf("%d empty replies, lookup %d: %+v", blind, try+1, r)
+			}
+		}
+	}
+}
+
+// Java 8 has hundreds of updates. One that was not read may not be called missing.
+func TestVersionWithManyUpdates(t *testing.T) {
+	f := &fakeNVD{cves: []obj{cve("CVE-2026-1001", "2026-01-01", "cpe:2.3:a:oracle:jdk:1.8.0:update1:*:*:*:*:*:*", 5, nil)}}
+	for i := range versionReleases + 1 {
+		f.products = append(f.products, fmt.Sprintf("a:oracle:jdk:1.8.0:update%d", i))
+	}
+	r := lookup(t, start(t, f), Query{CPE: fmt.Sprintf("cpe:/a:oracle:jdk:1.8.0:update%d", versionReleases)})
+	if r.Status != StatusNone || slices.ContainsFunc(r.Warnings, func(w string) bool { return strings.Contains(w, "product list") }) {
+		t.Errorf("%+v", r)
+	}
+}
+
+// The right product stays the answer when others that mention it have the version.
+func TestUnlistedUpdateByName(t *testing.T) {
+	c := start(t, &fakeNVD{
+		products: []string{"a:openbsd:openssh:8.2:p1", "a:acme:openssh_server:8.2"},
+		cves:     []obj{cve("CVE-2026-1001", "2026-01-01", "cpe:2.3:a:openbsd:openssh:8.2:p1:*:*:*:*:*:*", 5, nil)},
+	})
+	if r := lookup(t, c, Query{Product: "OpenSSH", Version: "8.2p9"}); r.Status != StatusUnlisted || r.Matched == nil || r.Matched.Product != "openbsd:openssh" {
+		t.Errorf("%+v", r)
+	}
+}
+
+// NVD lists IIS as 10.0, and some products as only "8" beside 8.0.1.
+func TestListedShortVersion(t *testing.T) {
+	c := start(t, &fakeNVD{
+		products: []string{"a:acme:app:8", "a:acme:app:8.0.1"},
+		cves:     []obj{cve("CVE-2026-1001", "2026-01-01", "cpe:2.3:a:acme:app:8.0.1:*:*:*:*:*:*:*", 5, nil)},
+	})
+	r := lookup(t, c, Query{CPE: "cpe:/a:acme:app:8"})
+	if r.Status != StatusNone || !slices.ContainsFunc(r.Warnings, func(w string) bool { return strings.Contains(w, "If 8 is only part of the version") }) {
+		t.Errorf("%+v", r)
+	}
+	if r = lookup(t, c, Query{CPE: "cpe:/a:acme:app:8.0.1"}); len(r.Warnings) != 0 {
+		t.Errorf("%+v", r)
+	}
+}
+
 func TestPendingWithoutAProductIsCounted(t *testing.T) {
 	f := &fakeNVD{products: []string{"a:php:php:7.4.3"}, cves: []obj{
+		cve("CVE-2026-1009", "2026-01-01", php743, 5, nil),
 		cve("CVE-2026-1001", "2026-01-01", "", 5, by("n/a", "n/a")["affected"].([]obj)[0]),
 		cve("CVE-2026-1002", "2026-01-01", "", 5, by("n/a", "n/a")),
 		cve("CVE-2026-1003", "2026-01-01", "", 5, by("Acme", "App")),
@@ -1320,6 +1591,7 @@ func TestCacheIsBoundedByCVEs(t *testing.T) {
 func TestEqualLookupsShareRequests(t *testing.T) {
 	f := phpNVD()
 	c := start(t, f)
+	c.apiKey = "key" // without one, lookups take turns
 	var wg sync.WaitGroup
 	for range 8 {
 		wg.Go(func() { lookup(t, c, Query{CPE: php743}) })
@@ -1343,6 +1615,93 @@ func TestEqualLookupsShareRequests(t *testing.T) {
 	})
 	cancel()
 	wg.Wait()
+}
+
+// Without an API key, lookups whose requests mix all wait for the rate limit.
+func TestLookupsTakeTurnsWithoutAKey(t *testing.T) {
+	f := &fakeNVD{}
+	var names []string
+	for i := range 4 {
+		name := fmt.Sprintf("app%d", i)
+		names = append(names, name)
+		f.products = append(f.products, "a:acme:"+name+":1.0")
+		f.cves = append(f.cves, cve(fmt.Sprintf("CVE-2026-100%d", i), "2026-01-01", "cpe:2.3:a:acme:"+name+":1.0:*:*:*:*:*:*:*", 5, nil))
+	}
+	// order is the product of each request, repeats left out.
+	order := func(key string) []string {
+		c := start(t, f)
+		c.apiKey = key
+		var wg sync.WaitGroup
+		for _, name := range names {
+			wg.Go(func() { lookup(t, c, Query{CPE: "cpe:/a:acme:" + name + ":1.0"}) })
+		}
+		wg.Wait()
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		var out []string
+		for _, r := range f.requests {
+			q, _ := url.QueryUnescape(r.URL.RawQuery)
+			out = append(out, q[strings.Index(q, "app"):][:4])
+		}
+		f.requests = nil
+		return slices.Compact(out)
+	}
+	f.fail = func(http.ResponseWriter, *http.Request) bool { time.Sleep(5 * time.Millisecond); return false }
+	if got := order(""); len(got) != len(names) {
+		t.Errorf("requests mixed: %q", got)
+	}
+	if got := order("key"); len(got) == len(names) {
+		t.Errorf("lookups with a key took turns: %q", got)
+	}
+}
+
+func TestWaitingForATurn(t *testing.T) {
+	f := phpNVD()
+	c := start(t, f)
+	c.maxWait = 20 * time.Millisecond
+	full := lookup(t, c, Query{CPE: php743})
+	lookup(t, c, Query{Product: "PHP", Version: "7.4.3"})
+	other := Query{CPE: "cpe:/a:php:php:8.0.0"}
+
+	c.turn <- struct{}{} // another lookup runs
+	if r := lookup(t, c, Query{CPE: php743}); *r.Total != *full.Total || r.NotAnalyzed.Total != full.NotAnalyzed.Total || len(r.Warnings) != len(full.Warnings) {
+		t.Errorf("a kept answer = %+v, want %+v", r, full)
+	}
+	if _, err := c.Lookup(context.Background(), Query{CPE: "cpe:/a:php:php"}); !errors.Is(err, ErrInput) {
+		t.Errorf("bad input waited: %v", err)
+	}
+	if _, err := c.Lookup(context.Background(), other); err == nil || !strings.Contains(err.Error(), "too many lookups are waiting") {
+		t.Errorf("after the longest wait: %v", err)
+	}
+	if _, err := c.Get(context.Background(), "CVE-2026-1001"); err == nil || !strings.Contains(err.Error(), "too many lookups are waiting") {
+		t.Errorf("one CVE did not wait: %v", err)
+	}
+	c.maxWait = time.Hour
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	if _, err := c.Lookup(ctx, other); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("given up while waiting: %v", err)
+	}
+
+	// What is only partly kept is looked up, and not answered in part.
+	c.maxWait = 20 * time.Millisecond
+	kept := maps.Clone(c.cache)
+	for _, part := range []string{"pending ", "version ", "cves "} {
+		c.cache = maps.Clone(kept)
+		maps.DeleteFunc(c.cache, func(key string, _ cached) bool {
+			return strings.HasPrefix(key, part) || strings.HasPrefix(key, "page ")
+		})
+		if r, err := c.Lookup(context.Background(), Query{Product: "PHP", Version: "7.4.3"}); err == nil {
+			t.Errorf("answered without %q: %+v", part, r)
+		}
+	}
+	<-c.turn
+	for range 2 { // each gives its turn back
+		if r := lookup(t, c, other); r.Matched == nil {
+			t.Errorf("%+v", r)
+		}
+		c.cache = map[string]cached{}
+	}
 }
 
 func TestConcurrentLookups(t *testing.T) {

@@ -43,6 +43,11 @@ type Client struct {
 	window     time.Duration
 	retryDelay time.Duration
 
+	// turn holds one lookup at a time without an API key. Lookups that share so
+	// few requests would all run out of time.
+	turn    chan struct{}
+	maxWait time.Duration // for a turn
+
 	mu    sync.Mutex // guards the fields below
 	sent  []time.Time
 	cache map[string]cached
@@ -76,6 +81,8 @@ func New(apiKey string) *Client {
 		// Over NVD's 30 seconds, since it counts from when a request arrives.
 		window:     33 * time.Second,
 		retryDelay: 2 * time.Second,
+		turn:       make(chan struct{}, 1),
+		maxWait:    lookupTimeout,
 		cache:      map[string]cached{},
 		busy:       map[string]chan struct{}{},
 	}
@@ -203,6 +210,44 @@ func (c *Client) try(ctx context.Context, target string, out any) error {
 	return nil
 }
 
+// takeTurn returns once no other lookup runs. The caller must call done after its
+// own.
+func (c *Client) takeTurn(ctx context.Context) (done func(), err error) {
+	if c.apiKey != "" {
+		return func() {}, nil
+	}
+	t := time.NewTimer(c.maxWait)
+	defer t.Stop()
+	select {
+	case c.turn <- struct{}{}:
+		return func() { <-c.turn }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-t.C:
+		return nil, c.rateError("too many lookups are waiting")
+	}
+}
+
+// onlyKept is the key of a context whose lookup must not ask NVD: remember then
+// fails with errNotKept for what it does not have.
+type onlyKept struct{}
+
+var errNotKept = errors.New("not looked up yet")
+
+// inTurn runs ask when it is its turn, or at once when all it needs is kept.
+func inTurn[T any](ctx context.Context, c *Client, ask func(context.Context) (T, error)) (T, error) {
+	v, err := ask(context.WithValue(ctx, onlyKept{}, true))
+	if !errors.Is(err, errNotKept) {
+		return v, err
+	}
+	done, err := c.takeTurn(ctx)
+	if err != nil {
+		return v, err
+	}
+	defer done()
+	return ask(ctx)
+}
+
 // remember returns the value kept for key, or gets it with fetch and keeps it.
 // Callers that want the same key wait for the first one, since NVD allows so few
 // requests. Failures are not kept.
@@ -213,6 +258,10 @@ func remember[T any](ctx context.Context, c *Client, key string, fetch func() (T
 		if hit, ok := c.cache[key]; ok && time.Since(hit.at) < cacheFor {
 			c.mu.Unlock()
 			return hit.value.(T), nil
+		}
+		if ctx.Value(onlyKept{}) != nil {
+			c.mu.Unlock()
+			return none, errNotKept
 		}
 		ended, fetching := c.busy[key]
 		if !fetching {

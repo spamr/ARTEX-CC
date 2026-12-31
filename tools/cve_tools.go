@@ -37,8 +37,9 @@ const (
 // software without vulnerabilities.
 var cveStatusNotes = map[nvd.Status]string{
 	nvd.StatusNone:      "NVD links no CVE to this version. That is not proof that it has none: see warnings and not_analyzed.",
+	nvd.StatusUnlisted:  "NVD does not list this version and links no CVE to it, so there is no count. This does NOT mean that it has no CVEs: it may be too new, or not written as NVD has it. Read warnings, and call again with the version its author gave it, without anything a build or package adds.",
 	nvd.StatusNoCVEs:    "NVD lists this product but has no CVE for any version of it, so it most likely has them under another name. This does NOT mean that the software has no CVEs. Call again with one of the candidates as cpe if it is the same software, or with another name.",
-	nvd.StatusUnknown:   "NVD knows no product by this name, so nothing was looked up. This does NOT mean that the software has no CVEs. Call again with one of the candidates as cpe if it is the same software, or with the name its vendor uses.",
+	nvd.StatusUnknown:   "NVD knows no product by this name, so no CVEs were looked up. This does NOT mean that the software has no CVEs. Call again with one of the candidates as cpe if it is the same software, or with the name its vendor uses.",
 	nvd.StatusAmbiguous: "Several NVD products may be the one you mean, so there is no answer yet. This does NOT mean that the software has no CVEs. Call again with the right one of the candidates as cpe.",
 }
 
@@ -48,10 +49,10 @@ func makeCVELookup(src CVESource) Tool {
 		Category: CategoryEnrichment,
 		Description: "Look up the known CVEs of a software version in the NVD, those known to be exploited first, then by severity. Use it for a version you detected, instead of recalling CVEs from memory. " +
 			"Give cpe alone when a scan reported one (software.cpe in list_assets). Otherwise give product and version, or cve_id for one CVE in full. " +
-			"Read status first: only matched and no_match_for_version answer for the version; product_not_found, product_ambiguous and product_without_cves do not, and return candidates to pass as cpe when there are any. " +
+			"Read status first: only matched and no_match_for_version answer for the version; version_not_listed, product_not_found, product_ambiguous and product_without_cves do not, and return candidates to pass as cpe when there are any. " +
 			"matched names the product that was used, so check that it is yours, and read warnings. not_analyzed lists CVEs, mostly recent, that NVD has not matched to versions yet. " +
 			"Every result is a lead, never a finding. When TCP and UDP share a port, list_assets shows one asset for both, so check which one runs the software before you test it. " +
-			"The product, version, CPE name or CVE id is sent to a third party (services.nvd.nist.gov): never put a host, company or engagement name in them. A lookup can take over 30 seconds because of NVD's rate limit; answers are kept for an hour.",
+			"The product, version, CPE name or CVE id is sent to a third party (services.nvd.nist.gov): never put a host, URL, company or engagement name in them. A lookup can take over 30 seconds because of NVD's rate limit, and without an API key they run one after another, so look up one at a time; answers are kept for an hour.",
 		ReadOnly: true,
 		Schema: obj(map[string]any{
 			"cpe":     str("CPE name of the software, as nmap reports it or as candidates lists it, such as cpe:/a:apache:http_server:2.4.49"),
@@ -108,8 +109,11 @@ func makeCVELookup(src CVESource) Tool {
 			if r.Matched != nil {
 				notes = append(notes, cveLeadNote)
 			}
-			if r.NotAnalyzed != nil && r.NotAnalyzed.Total > 0 {
+			if p := r.NotAnalyzed; p != nil && p.Total > 0 {
 				notes = append(notes, cvePendingNote)
+				if shown := len(p.CVEs); shown > 0 && a.Offset+shown < p.Total {
+					notes = append(notes, fmt.Sprintf("It has %d of %d. Use offset for more.", shown, p.Total))
+				}
 			}
 			return jsonResult(struct {
 				*nvd.Result
