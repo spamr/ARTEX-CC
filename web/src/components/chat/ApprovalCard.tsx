@@ -4,11 +4,13 @@ import { ShieldAlert, ShieldCheck, ShieldQuestion } from 'lucide-react'
 import { toast } from 'sonner'
 import type { ChatApproval } from '../../lib/chat-types'
 import { approvalPollInterval, decideApproval, getApprovals, type Approval } from '../../lib/api/intercept'
+import { inOrder, visibleText } from '../../lib/call-text'
 import { cn } from '../../lib/utils'
 import { Button } from '../ui/button'
+import { ApprovalFiles } from '../ApprovalFiles'
 import { StatusBadge } from '../StatusBadge'
+import { ApprovalRequest } from './ApprovalRequest'
 import { ApprovalTimeLeft } from './ApprovalTimeLeft'
-import { CopyButton } from './CopyButton'
 import { formatDuration, useElapsed } from './duration'
 
 const approvalsKey = ['approvals']
@@ -24,6 +26,10 @@ function outcome(approval: Approval | undefined) {
       if (approval.decided_by === 'timeout') return 'Nobody decided in time, so this call did not run.'
       if (approval.decided_by === 'stopped') return 'The conversation was stopped while this call waited, so it did not run.'
       return 'ARTEX stopped waiting for a decision, for example because it restarted, so this call did not run.'
+    case 'changed':
+      return 'You approved this call, but a file it uses had changed since it was made, so it did not run.'
+    case 'unchecked':
+      return 'You approved this call, but ARTEX could not read its files again, so it did not run.'
     default:
       return 'ARTEX lost track of this request, so check whether the call ran.'
   }
@@ -40,28 +46,6 @@ export function useApprovals(enabled: boolean) {
 
 function Waiting({ since }: { since: string }) {
   return <span className="tabular-nums">Waiting {formatDuration(Math.max(1000, useElapsed(since)))}</span>
-}
-
-export function ApprovalRequest({ input: given }: { input?: Record<string, unknown> | null }) {
-  const input = given ?? {}
-  const command = typeof input.command === 'string' ? input.command : undefined
-  const description = typeof input.description === 'string' ? input.description : undefined
-  const text = command ?? JSON.stringify(input, null, 2)
-  const lines = text.split('\n').length
-  return (
-    <div className="space-y-1.5">
-      {command && description && <p>{description}</p>}
-      <div className="flex items-start gap-1 rounded-md border border-border bg-background">
-        <pre className="max-h-72 min-w-0 flex-1 overflow-auto p-2 font-mono text-xs whitespace-pre-wrap break-all">{text}</pre>
-        <CopyButton text={text} label="Copy the call" className="m-0.5" />
-      </div>
-      {(lines > 16 || text.length > 1500) && (
-        <p className="text-xs font-medium">
-          {lines > 1 ? `${lines} lines` : `${text.length.toLocaleString()} characters`}: scroll to read all of it before you decide.
-        </p>
-      )}
-    </div>
-  )
 }
 
 export function ApprovalCard({ approval, time }: { approval: ChatApproval; time?: string }) {
@@ -133,7 +117,8 @@ export function ApprovalCard({ approval, time }: { approval: ChatApproval; time?
         </span>
       </div>
 
-      <ApprovalRequest input={approval.input} />
+      <ApprovalRequest toolName={approval.tool_name} input={approval.input} dir={approval.dir} />
+      <ApprovalFiles id={approval.id} files={approval.files} unread={approval.files_unread} notes={approval.files_notes} sameName={approval.files_same_name} pending={pending} />
 
       {pending ? (
         <>
@@ -141,7 +126,7 @@ export function ApprovalCard({ approval, time }: { approval: ChatApproval; time?
             {risk?.reasons && risk.reasons.length > 0 && (
               <ul className="list-disc space-y-0.5 pl-4">
                 {risk.reasons.map(r => (
-                  <li key={r}>{r}</li>
+                  <li key={r} className={inOrder}>{visibleText(r)}</li>
                 ))}
               </ul>
             )}

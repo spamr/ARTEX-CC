@@ -2,10 +2,13 @@ package api
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -13,6 +16,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"regexp/syntax"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
@@ -50,7 +54,9 @@ func riskRank(level string) int {
 // set, marks the safe parts of each re match: the match still counts when re
 // matches what is left once they are cut out, so a safe use elsewhere in the
 // command does not hide an unsafe one. match is for what a pattern cannot
-// say, such as an argument's parsed host or a name bound earlier.
+// say, such as an argument's parsed host or a name bound earlier. runs
+// matches a shell command's runText instead, so that naming a program or a
+// path as plain data does not count as running it.
 type riskSignal struct {
 	name    string
 	reason  string
@@ -58,6 +64,7 @@ type riskSignal struct {
 	re      *regexp.Regexp
 	exclude *regexp.Regexp
 	match   func(string) bool
+	runs    *regexp.Regexp
 }
 
 // inWords applies f to the words of each simple command in cmd, quotes
@@ -82,7 +89,7 @@ func inWords(f func([]string) bool, tool func([]string) int, mentioned func(stri
 				if f(words) {
 					return true
 				}
-				if i := tool(words); i >= 0 && (seg.subst || seg.limited || slices.ContainsFunc(words[i+1:], unknownWord)) {
+				if i := tool(words); i >= 0 && (seg.subst || seg.limited != "" || slices.ContainsFunc(words[i+1:], unknownWord)) {
 					return true
 				}
 				if words = envSplitWords(words); words == nil {
@@ -138,10 +145,8 @@ func unknownWord(w string) bool {
 func dropRedirects(words []string) []string {
 	var out []string
 	for k := 0; k < len(words); k++ {
-		if m := redirectWord.FindString(words[k]); m != "" {
-			if m == words[k] {
-				k++
-			}
+		if redirectWord.MatchString(words[k]) {
+			k++
 			continue
 		}
 		out = append(out, words[k])
@@ -234,65 +239,65 @@ const cmdStart = "(^|[\\s;&|`]|\\$\\(|(^|[\\s;&|])\\()"
 
 var shellRiskSignals = []riskSignal{
 	{"destructive", "destructive command (rm -r, dd, mkfs, shred, truncate, DROP TABLE, DELETE FROM, shutdown)", 60,
-		regexp.MustCompile(`(?i)\brm\s+([^;&|]*\s)?(-[a-z]*r[a-z]*|--recursive)(\s|$)|\bdd\s+[^;&|]*\b(if|of)=|\bmkfs\b|\bshred\b|\btruncate\b|\bdrop\s+table\b|\bdelete\s+from\b|\bshutdown\b|\breboot\b`), nil, nil},
+		regexp.MustCompile(`(?i)\brm\s+([^;&|]*\s)?(-[a-z]*r[a-z]*|--recursive)(\s|$)|\bdd\s+[^;&|]*\b(if|of)=|\bmkfs\b|\bshred\b|\btruncate\b|\bdrop\s+table\b|\bdelete\s+from\b|\bshutdown\b|\breboot\b`), nil, nil, nil},
 	{"reverse-shell", "reverse shell pattern (/dev/tcp, nc -e)", 60,
-		regexp.MustCompile(`/dev/tcp/|\b(nc|ncat)\b[^;&|]*\s-e(\s|$)`), nil, nil},
-	{"privilege", "privilege change (sudo, su, chmod 777, setcap)", 40,
-		regexp.MustCompile(cmdStart + `(sudo|su)(\s|$)|\bchmod\s+(-\w+\s+)*0?777\b|\bsetcap\b`), nil, nil},
+		regexp.MustCompile(`/dev/tcp/|\b(nc|ncat)\b[^;&|]*\s-e(\s|$)`), nil, nil, nil},
+	{name: "privilege", reason: "privilege change (sudo, su, chmod 777, setcap)", points: 40,
+		re: regexp.MustCompile(`\bchmod\s+(-\w+\s+)*0?777\b|\bsetcap\b`), runs: regexp.MustCompile(cmdStart + `(sudo|su)(\s|$)`)},
 	{"secrets", "reads secrets (/etc/shadow, .ssh, .aws/credentials, .git-credentials)", 40,
-		regexp.MustCompile(`/etc/shadow|\.ssh/|\.aws/credentials|\.git-credentials`), nil, nil},
+		regexp.MustCompile(`/etc/shadow|\.ssh/|\.aws/credentials|\.git-credentials`), nil, nil, nil},
 	// curl takes a short flag's value attached (-dfoo, -d@file, -Tshell.php), and
 	// only -d, -F and -T among its short flags send a body, so the letter after
 	// the dash decides. Case matters: -D dumps headers and -f fails on errors.
 	{"exfiltration", "possible exfiltration (curl or wget upload, scp, remote rsync, nc, socat)", 40,
-		regexp.MustCompile(`\bcurl\b[^;&|]*\s(-[dFT]|(--data[\w-]*|--json|--form[\w-]*|--upload-file)(\s|=|$))|\bwget\b[^;&|]*\s--(post|body)-(data|file)(\s|=|$)|\bscp\b|\brsync\b[^;&|]*\s\S+:|\bnc\b|\bncat\b|\bsocat\b`), nil, nil},
+		regexp.MustCompile(`\bcurl\b[^;&|]*\s(-[dFT]|(--data[\w-]*|--json|--form[\w-]*|--upload-file)(\s|=|$))|\bwget\b[^;&|]*\s--(post|body)-(data|file)(\s|=|$)|\bscp\b|\brsync\b[^;&|]*\s\S+:|\bnc\b|\bncat\b|\bsocat\b`), nil, nil, nil},
 	{"exploit-tool", "exploitation or brute force tool (sqlmap, hydra, metasploit, evil-winrm, impacket)", 30,
-		regexp.MustCompile(`\b(sqlmap|hydra|medusa|msfconsole|msfvenom|evil-winrm|psexec\.py|secretsdump\.py|wmiexec\.py|smbexec\.py|crackmapexec|netexec|nxc)\b`), nil, nil},
+		regexp.MustCompile(`\b(sqlmap|hydra|medusa|msfconsole|msfvenom|evil-winrm|psexec\.py|secretsdump\.py|wmiexec\.py|smbexec\.py|crackmapexec|netexec|nxc)\b`), nil, nil, nil},
 	{"curl-pipe-shell", "pipes a download into a shell", 30,
-		regexp.MustCompile(`\b(curl|wget)\b[^;&]*\|\s*(ba|z)?sh\b`), nil, nil},
+		regexp.MustCompile(`\b(curl|wget)\b[^;&]*\|\s*(ba|z)?sh\b`), nil, nil, nil},
 	{"deserialization", "Python deserialization (pickle, dill, cloudpickle, joblib, torch, shelve, marshal)", 30,
-		regexp.MustCompile(`\b(pickle|cPickle|_pickle|dill|cloudpickle)\.(loads?|Unpickler)\b|\b(joblib|torch)\.load\b|\bshelve\.open\b|\bmarshal\.loads?\b|\bread_pickle\s*\(|\bload\s*\(([^()]|\([^()]*\))*\ballow_pickle\s*=\s*True\b|\bfrom\s+(cPickle|_pickle|pickle|dill|cloudpickle)\s+import\b[^;\n]*(\b(loads?|Unpickler)\b|\*)|\bpython[0-9.]*\s[^;&|\n]*-m\s*(c?pickle|dill)\b|\b(__import__|import_module)\(\s*['"](cPickle|_pickle|pickle|dill|cloudpickle)['"]\s*\)\.(loads?|Unpickler)\b`), nil, pickleAliasLoads},
+		regexp.MustCompile(`\b(pickle|cPickle|_pickle|dill|cloudpickle)\.(loads?|Unpickler)\b|\b(joblib|torch)\.load\b|\bshelve\.open\b|\bmarshal\.loads?\b|\bread_pickle\s*\(|\bload\s*\(([^()]|\([^()]*\))*\ballow_pickle\s*=\s*True\b|\bfrom\s+(cPickle|_pickle|pickle|dill|cloudpickle)\s+import\b[^;\n]*(\b(loads?|Unpickler)\b|\*)|\bpython[0-9.]*\s[^;&|\n]*-m\s*(c?pickle|dill)\b|\b(__import__|import_module)\(\s*['"](cPickle|_pickle|pickle|dill|cloudpickle)['"]\s*\)\.(loads?|Unpickler)\b`), nil, pickleAliasLoads, nil},
 	{name: "unsafe-yaml", reason: "unsafe YAML load (unsafe_load, full_load, or yaml.load without a safe Loader)", points: 30,
 		re: yamlLoad.re, exclude: yamlLoad.exclude, match: yamlAliasLoads},
 	{"eval-data", "eval/exec on file or variable data", 20,
-		regexp.MustCompile(`\b(eval|exec)\s*\(\s*(open\(|read|f\.|data|buf|resp|result|payload|content|input)`), nil, nil},
+		regexp.MustCompile(`\b(eval|exec)\s*\(\s*(open\(|read|f\.|data|buf|resp|result|payload|content|input)`), nil, nil, nil},
 	{"chmod-exec", "chmod +x (prepares a file for execution)", 20,
-		regexp.MustCompile(`\bchmod\b[^;&|]*\+x\b`), nil, nil},
-	{"relative-exec", "executes a relative path (./)", 20,
-		regexp.MustCompile(cmdStart + `\./\S`), nil, nil},
+		regexp.MustCompile(`\bchmod\b[^;&|]*\+x\b`), nil, nil, nil},
+	{name: "relative-exec", reason: "executes a relative path (./)", points: 20,
+		runs: regexp.MustCompile(cmdStart + `\./\S`)},
 	{"compile", "compiles target-sourced code (make, gcc, cmake, cargo build, go build)", 20,
 		regexp.MustCompile(cmdStart + `(make|gcc|cc|cmake)\b(\s+[\w-]+)?|` + cmdStart + `g\+\+(\s|$)|` + cmdStart + `(cargo\s+build|go\s+build)\b`),
-		regexp.MustCompile(`^\W*(make|gcc|cc)\s+(test|check|clean|lint|fmt|vet)$`), nil},
+		regexp.MustCompile(`^\W*(make|gcc|cc)\s+(test|check|clean|lint|fmt|vet)$`), nil, nil},
 	{"git-dumper", "repository dumping tool (git-dumper)", 20,
-		regexp.MustCompile(`\b(git[-_]?dumper|gitdumper)\b`), nil, nil},
+		regexp.MustCompile(`\b(git[-_]?dumper|gitdumper)\b`), nil, nil, nil},
 	{"pythonpath", "sets PYTHONPATH (bytecode shadowing risk)", 20,
-		regexp.MustCompile(`\bPYTHONPATH=`), nil, nil},
+		regexp.MustCompile(`\bPYTHONPATH=`), nil, nil, nil},
 	{"sys-path", "modifies sys.path at runtime (bytecode shadowing risk)", 20,
-		regexp.MustCompile(`sys\.path\.(insert|append)\b`), nil, nil},
+		regexp.MustCompile(`sys\.path\.(insert|append)\b`), nil, nil, nil},
 	{"python-startup", "sitecustomize.py or usercustomize.py present (runs at Python startup)", 20,
-		regexp.MustCompile(`\b(sitecustomize|usercustomize)\.py\b`), nil, nil},
+		regexp.MustCompile(`\b(sitecustomize|usercustomize)\.py\b`), nil, nil, nil},
 	{name: "npm-registry", reason: "npm/yarn/pnpm install from a custom registry (postinstall scripts run by default)", points: 30, re: npmrcWrite, match: inWords(npmCustomRegistry, npmTool,
 		mentions(regexp.MustCompile(`\b(npm|npx|yarn|pnpm|pnpx)\b`), regexp.MustCompile(`(?i)registry|config|@`)))},
 	{"db-client", "rogue database server (mysql LOAD DATA LOCAL, redis module load)", 20,
-		regexp.MustCompile(`\b(mysql|redis-cli)\b`), nil, nil},
+		regexp.MustCompile(`\b(mysql|redis-cli)\b`), nil, nil, nil},
 	{name: "git-clone", reason: "git clone from URL (cloned hooks execute on checkout)", points: 20, match: inWords(untrustedClone, cloneTool,
 		mentions(regexp.MustCompile(`\bgit\b`), regexp.MustCompile(`\b(clone|submodule|remote)\b`)))},
 	{"git-ssh-command", "git runs a command from its ssh settings (core.sshCommand, GIT_SSH_COMMAND, GIT_SSH)", 30,
-		regexp.MustCompile(`(?i)\bcore\.sshcommand\b|\bGIT_SSH(_COMMAND)?\+?=`), nil, nil},
+		regexp.MustCompile(`(?i)\bcore\.sshcommand\b|\bGIT_SSH(_COMMAND)?\+?=`), nil, nil, nil},
 	{name: "git-config", reason: "git config that runs a command, loads config or redirects a fetch (alias, url.*.insteadOf, core.hooksPath, include.path, init.templateDir, command settings, --config-env, GIT_CONFIG_*, --attr-source, --exec-path)", points: 30,
 		match: inWords(gitConfigRisk, func([]string) int { return -1 }, mentions(regexp.MustCompile(`\bgit|GIT_`), regexp.MustCompile(`(?i)config|alias|insteadof|hookspath|fsmonitor|attr-source|exec-path|template|include|pager|editor|external|helper|filter|textconv|driver|askpass|proxy|program`)))},
 	{"document-parser", "document parsing tool with known RCE history (exiftool, poppler, ImageMagick)", 20,
-		regexp.MustCompile(`\b(exiftool|pdftotext|pdftoppm|pdftohtml|pdftocairo|pdftops|pdfimages|pdfseparate|pdfunite|pdfdetach|convert)\b`), nil, nil},
+		regexp.MustCompile(`\b(exiftool|pdftotext|pdftoppm|pdftohtml|pdftocairo|pdftops|pdfimages|pdfseparate|pdfunite|pdfdetach|convert)\b`), nil, nil, nil},
 	{name: "pip-index", reason: "pip install from a custom package index (native extensions execute on import)", points: 30, match: inWords(pipCustomIndex, pipTool,
 		mentions(regexp.MustCompile(`\bpip|\buvx?\b`), regexp.MustCompile(`(?i)index|find|PIP_|UV_|git\+|://|\s-[a-zA-Z]*[if]`)))},
 	{"nuclei-code", "nuclei with code templates enabled (-code runs template-defined commands)", 30,
-		regexp.MustCompile(`\bnuclei\b[^;&|]*\s-{1,2}code(=true)?(\s|$)`), nil, nil},
+		regexp.MustCompile(`\bnuclei\b[^;&|]*\s-{1,2}code(=true)?(\s|$)`), nil, nil, nil},
 	{"nuclei-remote-templates", "nuclei loading templates from a remote URL (templates can run code)", 30,
-		regexp.MustCompile(`\bnuclei\b[^;&|]*\s-{1,2}(turl|template-url|wurl|workflow-url)(\s|=|$)|\bnuclei\b[^;&|]*\s-{1,2}(t|templates|w|workflows)[\s=]+['"]?([^\s,;&|]*,)*https?://`), nil, nil},
+		regexp.MustCompile(`\bnuclei\b[^;&|]*\s-{1,2}(turl|template-url|wurl|workflow-url)(\s|=|$)|\bnuclei\b[^;&|]*\s-{1,2}(t|templates|w|workflows)[\s=]+['"]?([^\s,;&|]*,)*https?://`), nil, nil, nil},
 	{"nuclei-env", "nuclei exposing environment variables to templates (-env-vars)", 20,
-		regexp.MustCompile(`\bnuclei\b[^;&|]*\s-{1,2}(ev|env-vars)(=true)?(\s|$)`), nil, nil},
+		regexp.MustCompile(`\bnuclei\b[^;&|]*\s-{1,2}(ev|env-vars)(=true)?(\s|$)`), nil, nil, nil},
 	{"nuclei-file-access", "nuclei allowing templates to read local files (-allow-local-file-access)", 20,
-		regexp.MustCompile(`\bnuclei\b[^;&|]*\s-{1,2}(lfa|allow-local-file-access)(=true)?(\s|$)`), nil, nil},
+		regexp.MustCompile(`\bnuclei\b[^;&|]*\s-{1,2}(lfa|allow-local-file-access)(=true)?(\s|$)`), nil, nil, nil},
 }
 
 func isRiskSignal(name string) bool {
@@ -302,19 +307,40 @@ func isRiskSignal(name string) bool {
 // ShellRisk scores shell commands against shellRiskSignals, counting each
 // signal once when a match in any one command is not excluded. Each
 // command is matched as written and with its words unquoted, so a quoted
-// word such as $'rm' or "sudo" scores as rm or sudo.
+// word such as $'rm' or "sudo" scores as rm or sudo. Those about what a
+// command runs are matched against its runText, all against its scoredText.
 func ShellRisk(cmds ...string) RiskReport {
 	return shellRisk(nil, cmds...)
 }
 
 // shellRisk is ShellRisk, parsing cmds through gc.
 func shellRisk(gc *gateCache, cmds ...string) RiskReport {
+	return riskOf(gc, true, cmds...)
+}
+
+// codeRisk is ShellRisk for text in another language than the shell's,
+// which has no simple commands to tell what it runs from what it names.
+func codeRisk(gc *gateCache, text string) RiskReport {
+	return riskOf(gc, false, text)
+}
+
+func riskOf(gc *gateCache, shell bool, cmds ...string) RiskReport {
 	r := RiskReport{Score: shellRiskBase}
 	cmds = slices.Clone(cmds)
+	var ran []string
+	if shell {
+		for i := range cmds {
+			cmds[i] = scoredText(gc, cmds[i])
+			ran = append(ran, runText(gc, cmds[i]))
+		}
+	}
 	for _, cmd := range cmds {
 		if d := unquotedCommand(gc, cmd); d != cmd {
 			cmds = append(cmds, d)
 		}
+	}
+	if !shell {
+		ran = cmds
 	}
 	lower := make([]string, len(cmds))
 	for i, cmd := range cmds {
@@ -326,7 +352,7 @@ func shellRisk(gc *gateCache, cmds ...string) RiskReport {
 		}
 		if slices.ContainsFunc(lower, func(l string) bool {
 			return riskHints[k] == nil || slices.ContainsFunc(riskHints[k], func(h string) bool { return strings.Contains(l, h) })
-		}) && slices.ContainsFunc(cmds, s.hits) {
+		}) && (slices.ContainsFunc(cmds, s.hits) || s.runs != nil && slices.ContainsFunc(ran, s.runs.MatchString)) {
 			r.Score += s.points
 			r.Reasons = append(r.Reasons, s.reason)
 			r.Signals = append(r.Signals, s.name)
@@ -352,11 +378,23 @@ func shellRisk(gc *gateCache, cmds ...string) RiskReport {
 var riskHints = func() [][]string {
 	hints := make([][]string, len(shellRiskSignals))
 	for i, s := range shellRiskSignals {
-		if s.match != nil || s.re == nil {
+		if s.match != nil {
 			continue
 		}
-		if re, err := syntax.Parse(s.re.String(), syntax.Perl); err == nil {
-			hints[i] = requiredLiterals(re.Simplify())
+		for _, p := range []*regexp.Regexp{s.re, s.runs} {
+			if p == nil {
+				continue
+			}
+			re, err := syntax.Parse(p.String(), syntax.Perl)
+			if err != nil {
+				continue
+			}
+			l := requiredLiterals(re.Simplify())
+			if l == nil {
+				hints[i] = nil
+				break
+			}
+			hints[i] = append(hints[i], l...)
 		}
 	}
 	return hints
@@ -418,8 +456,13 @@ var (
 // as, or a load function imported from it, by reading each as yaml.<name>.
 func yamlAliasLoads(cmd string) bool {
 	text := cmd
-	for _, m := range yamlAlias.FindAllStringSubmatch(cmd, -1) {
-		text = regexp.MustCompile(`\b`+regexp.QuoteMeta(m[1])+`\.`).ReplaceAllString(text, "yaml.")
+	if names := aliases(yamlAlias, cmd); len(names) > 0 {
+		text = qualifier.ReplaceAllStringFunc(cmd, func(q string) string {
+			if names[q[:len(q)-1]] {
+				return "yaml."
+			}
+			return q
+		})
 	}
 	if yamlFromImport.MatchString(cmd) {
 		text = yamlBareLoad.ReplaceAllString(text, "${1}yaml.${2}(")
@@ -427,7 +470,7 @@ func yamlAliasLoads(cmd string) bool {
 	return text != cmd && yamlLoad.hits(text)
 }
 
-// hits reports whether s matches cmd.
+// hits reports whether s matches the text of cmd.
 func (s riskSignal) hits(cmd string) bool {
 	return s.match != nil && s.match(cmd) ||
 		s.re != nil && slices.ContainsFunc(s.re.FindAllString(cmd, -1), func(m string) bool {
@@ -440,12 +483,28 @@ var pickleAlias = regexp.MustCompile(`\bimport\s+[^;\n]*?\b(?:cPickle|_pickle|pi
 // pickleAliasLoads reports a load through a name pickle, dill or
 // cloudpickle was imported as.
 func pickleAliasLoads(cmd string) bool {
-	for _, m := range pickleAlias.FindAllStringSubmatch(cmd, -1) {
-		if regexp.MustCompile(`\b` + regexp.QuoteMeta(m[1]) + `\.(loads?|Unpickler)\b`).MatchString(cmd) {
-			return true
-		}
+	names := aliases(pickleAlias, cmd)
+	if len(names) == 0 {
+		return false
 	}
-	return false
+	return slices.ContainsFunc(qualifier.FindAllStringIndex(cmd, -1), func(q []int) bool {
+		return names[cmd[q[0]:q[1]-1]] && pickleLoad.MatchString(cmd[q[1]:])
+	})
+}
+
+var (
+	// qualifier matches the name before a dot.
+	qualifier  = regexp.MustCompile(`\b\w+\.`)
+	pickleLoad = regexp.MustCompile(`^(loads?|Unpickler)\b`)
+)
+
+// aliases are the names re, whose group is one, finds in text.
+func aliases(re *regexp.Regexp, text string) map[string]bool {
+	names := map[string]bool{}
+	for _, m := range re.FindAllStringSubmatch(text, -1) {
+		names[m[1]] = true
+	}
+	return names
 }
 
 var (
@@ -934,6 +993,7 @@ func gitRiskyKey(key, value string, known bool) bool {
 // such as sudo -u git's user, does not hide it; the first one whose
 // arguments are read decides, since they hold every later word.
 func untrustedClone(words []string) bool {
+	operand := 0
 	for g := 0; g < len(words); g++ {
 		b := filepath.Base(words[g])
 		switch {
@@ -947,7 +1007,13 @@ func untrustedClone(words []string) bool {
 			}
 			g = j - 1
 		case slices.Contains(gitRepoPrograms, b):
-			if untrusted, read := untrustedRepos(strings.TrimPrefix(b, "git-"), words[g+1:]); read {
+			args := words[g+1:]
+			if b != "git-clone" {
+				for operand = max(operand, g+1); operand < len(words) && strings.HasPrefix(words[operand], "-"); operand++ {
+				}
+				args = words[operand:]
+			}
+			if untrusted, read := untrustedRepos(strings.TrimPrefix(b, "git-"), args); read {
 				return untrusted
 			}
 		}
@@ -1102,22 +1168,29 @@ func (c toolCall) command() string {
 	return cmd
 }
 
-// ambiguousCommand reports whether a shell tool's input has a key that is
-// command in another case, such as COMMAND. Claude Code's Bash ignores it,
-// but Go decodes keys case-insensitively, so capture_command_output could
-// run its value instead.
-func (c toolCall) ambiguousCommand() bool {
-	if c.ToolName != "Bash" && c.ToolName != captureTool {
-		return false
+// ambiguousKeys are two keys of an ARTEX tool's input that differ only in
+// case, or for a shell tool command and a key that is command in another
+// case, such as COMMAND. Go decodes keys case-insensitively, so an ARTEX
+// tool could run with either value.
+func (c toolCall) ambiguousKeys() (string, string, bool) {
+	seen := map[string]string{}
+	if c.ToolName == "Bash" || c.ToolName == captureTool {
+		seen["command"] = "command"
 	}
 	var in map[string]json.RawMessage
 	_ = json.Unmarshal(c.ToolInput, &in)
-	for k := range in {
-		if k != "command" && strings.EqualFold(k, "command") {
-			return true
+	for _, k := range slices.Sorted(maps.Keys(in)) {
+		// Both ways, so that a letter such as the Kelvin sign folds too.
+		folded := strings.ToLower(strings.ToUpper(k))
+		if c.ToolName == "Bash" && folded != "command" {
+			continue
 		}
+		if first, ok := seen[folded]; ok && first != k {
+			return first, k, true
+		}
+		seen[folded] = k
 	}
-	return false
+	return "", "", false
 }
 
 // ruleMatches reports whether an enabled rule applies to the call. A
@@ -1191,6 +1264,15 @@ func evaluateRules(rules []InterceptRule, call toolCall, risk *RiskReport) (stri
 	return action, by
 }
 
+// agentRule names r to the agent, without the pattern it would have to
+// avoid.
+func agentRule(r *InterceptRule) string {
+	if r.Description != "" {
+		return fmt.Sprintf("the intercept rule %q", r.Description)
+	}
+	return "an intercept rule"
+}
+
 func ruleLabel(r *InterceptRule) string {
 	if r.Description != "" {
 		return fmt.Sprintf("%q", r.Description)
@@ -1202,31 +1284,94 @@ func ruleLabel(r *InterceptRule) string {
 // decision before it is denied.
 const DefaultApprovalTimeout = 5 * time.Minute
 
+// What a call may cost while it waits: maxInputDepth is how deep any call's
+// input may nest, far past what a tool takes, maxHeldInput how much of it is
+// held, and maxWaiting how many calls are held at a time, maxWaitingEach
+// of them for one conversation.
+const (
+	maxInputDepth  = 100
+	maxHeldInput   = 256 << 10
+	maxWaiting     = 50
+	maxWaitingEach = 20
+)
+
+var tooDeep = fmt.Sprintf("Blocked: this call's input nests objects or arrays more than %d deep, which no tool takes. Send only the arguments in the tool's schema.", maxInputDepth)
+
 // approvalWaiters wakes tool calls waiting on an approval.
 type approvalWaiters struct {
-	mu        sync.Mutex
-	ch        map[string]chan string
-	deadlines map[string]time.Time
+	mu            sync.Mutex
+	ch            map[string]chan string
+	conversations map[string]string
+	deadlines     map[string]time.Time
+	calls         map[string]*waitingCall
 }
 
-func (w *approvalWaiters) add(id string, deadline time.Time) chan string {
+// waitingCall is a tool call held for approval: the files it uses, and
+// ended, closed once it is answered and its approval's record is final.
+type waitingCall struct {
+	files []ApprovalFile
+	ended chan struct{}
+}
+
+var (
+	errWaitingAll  = fmt.Errorf("%d calls already wait for one, the most ARTEX holds at a time", maxWaiting)
+	errWaitingEach = fmt.Errorf("%d calls of this conversation already wait for one, the most ARTEX holds for a conversation", maxWaitingEach)
+)
+
+// add is the channel the decision on id arrives on. It fails when as many
+// calls wait already as may, in all or for conversation.
+func (w *approvalWaiters) add(id, conversation string, deadline time.Time) (chan string, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	if len(w.ch) >= maxWaiting {
+		return nil, errWaitingAll
+	}
+	own := 0
+	for _, c := range w.conversations {
+		if c == conversation {
+			own++
+		}
+	}
+	if own >= maxWaitingEach {
+		return nil, errWaitingEach
+	}
 	if w.ch == nil {
 		w.ch = map[string]chan string{}
+		w.conversations = map[string]string{}
 		w.deadlines = map[string]time.Time{}
+		w.calls = map[string]*waitingCall{}
 	}
 	c := make(chan string, 1)
 	w.ch[id] = c
+	w.conversations[id] = conversation
 	w.deadlines[id] = deadline
-	return c
+	return c, nil
 }
 
 func (w *approvalWaiters) remove(id string) {
 	w.mu.Lock()
 	delete(w.ch, id)
+	delete(w.conversations, id)
 	delete(w.deadlines, id)
+	if c := w.calls[id]; c != nil {
+		close(c.ended)
+		delete(w.calls, id)
+	}
 	w.mu.Unlock()
+}
+
+// hold sets the files of the call waiting on id.
+func (w *approvalWaiters) hold(id string, files []ApprovalFile) {
+	w.mu.Lock()
+	w.calls[id] = &waitingCall{files: files, ended: make(chan struct{})}
+	w.mu.Unlock()
+}
+
+// call is the call hold set for id, or nil.
+func (w *approvalWaiters) call(id string) *waitingCall {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.calls[id]
 }
 
 func (w *approvalWaiters) waiting(id string) bool {
@@ -1284,27 +1429,50 @@ func (a *API) RunnerHookHandler() http.Handler {
 		}
 		conversation, ok := runner.hookConversation(r.Header.Get(scopeTokenHdr))
 		if !ok {
-			writeError(w, http.StatusUnauthorized, "unauthorized")
+			slog.Warn("runner hook: refused a hook token")
+			writeError(w, http.StatusUnauthorized, "the server refused this conversation's hook token, as it does for one from before a restart. "+notScope+"No call of this turn can run and trying again does not help: stop and tell the operator, who can stop the conversation and send it a new message.")
 			return
 		}
 		var call toolCall
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&call); err != nil || call.ToolName == "" {
-			writeError(w, http.StatusBadRequest, "invalid body")
+		err := json.NewDecoder(http.MaxBytesReader(w, r.Body, MaxHookCall)).Decode(&call)
+		if size := (*http.MaxBytesError)(nil); errors.As(err, &size) {
+			writeJSON(w, http.StatusOK, deny("Blocked: ARTEX could not check this call: "+HookCallTooLarge))
+			return
+		}
+		if err != nil || call.ToolName == "" {
+			writeError(w, http.StatusBadRequest, "the server could not read the call the hook sent. "+notScope+"Trying again does not help: stop and tell the operator.")
 			return
 		}
 		call.Conversation = conversation
-		d, err := a.decideToolCall(r.Context(), runner, call)
+		d, err := a.checkToolCall(r.Context(), runner, call)
 		if err != nil {
 			slog.Error("runner hook", "tool", call.ToolName, "err", err)
-			writeError(w, http.StatusInternalServerError, "hook check failed")
+			a.noteStateFile(conversation, err)
+			status, msg := hookFailure(err)
+			writeError(w, status, msg)
 			return
 		}
 		writeJSON(w, http.StatusOK, d)
 	})
 }
 
+// checkToolCall is decideToolCall with a panic returned as errHookPanic.
+func (a *API) checkToolCall(ctx context.Context, runner *Runner, call toolCall) (d hookDecision, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			slog.Error("runner hook: panic in the check", "tool", call.ToolName, "conversation", call.Conversation, "panic", p, "stack", string(debug.Stack()))
+			d, err = hookDecision{}, errHookPanic
+		}
+	}()
+	return a.decideToolCall(ctx, runner, call)
+}
+
 func (a *API) decideToolCall(ctx context.Context, runner *Runner, call toolCall) (hookDecision, error) {
 	var risk *RiskReport
+	var held heldFiles
+	if depth := inputDepth(call.ToolInput); depth > maxInputDepth {
+		return deny(tooDeep), nil
+	}
 	if msg := withheld(runner.shell, call.ToolName); msg != "" {
 		return deny(msg), nil
 	}
@@ -1314,22 +1482,24 @@ func (a *API) decideToolCall(ctx context.Context, runner *Runner, call toolCall)
 			return deny(msg), nil
 		}
 	}
-	if call.ambiguousCommand() {
-		return deny("Blocked: this call's input has more than one key that reads as command, differing only in case. Send the command once, as command."), nil
+	if call.ToolName == "Bash" || strings.HasPrefix(call.ToolName, "mcp__"+builtinMCPName+"__") {
+		if one, other, ok := call.ambiguousKeys(); ok {
+			return deny(fmt.Sprintf("Blocked: this call's input has more than one key that reads as %s, differing only in case (%q). Send the argument once, as the tool's schema writes it.", one, other)), nil
+		}
 	}
 	if ws, ok, err := a.shellWorkspace(runner, call); ok {
 		if err != nil {
 			slog.Warn("runner hook: conversation workspace", "conversation", call.Conversation, "err", err)
 			return deny("Blocked by the ARTEX scope gate: it could not set up the checks for this conversation's workspace, so it runs no shell command for it. Ask the operator to check the server log."), nil
 		}
-		msg, rr, err := checkCommand(ctx, a.store, a.taskID, call.command(), ws)
+		msg, checked, err := checkCommand(ctx, a.store, a.taskID, call.command(), ws)
 		if err != nil {
 			return hookDecision{}, err
 		}
 		if msg != "" {
-			return deny(msg), nil
+			return deny(a.adviseServed(ctx, msg)), nil
 		}
-		risk = &rr
+		risk, held = &checked.risk, checked.held
 	}
 	interceptMu.Lock()
 	rules, err := a.loadRules()
@@ -1337,13 +1507,17 @@ func (a *API) decideToolCall(ctx context.Context, runner *Runner, call toolCall)
 	if err != nil {
 		return hookDecision{}, err
 	}
+	a.stateFiles.clear(call.Conversation, interceptRulesPath)
 	action, rule := evaluateRules(rules, call, risk)
 	switch action {
 	case "deny":
-		return deny("Denied by the operator's intercept rule " + ruleLabel(rule) + "."), nil
+		return deny("Denied by the operator through " + agentRule(rule) + ", so this call never runs. Do not repeat it; if the work needs it, tell the operator, who can change the rule on the web UI Intercept page."), nil
 	case "ask":
+		if n := len(call.ToolInput); n > maxHeldInput {
+			return deny(fmt.Sprintf("Not run: this call needs the operator's approval, and its input takes %d KiB, more than the %d KiB an operator can be asked to read. Split the work into smaller calls, or put long content in a file that the call names.", (n+1023)>>10, maxHeldInput>>10)), nil
+		}
 		defer runner.busy(call.Conversation)()
-		return a.awaitApproval(ctx, runner, call, rule, risk)
+		return a.awaitApproval(ctx, runner, call, rule, risk, held)
 	}
 	return hookDecision{Decision: "allow"}, nil
 }
@@ -1374,43 +1548,118 @@ func (a *API) shellWorkspace(runner *Runner, call toolCall) (Workspace, bool, er
 	switch call.ToolName {
 	case "Bash":
 		ws, err := runner.commandWorkspace(call.Conversation, call.Cwd)
+		ws.Caller = "chat/" + call.Conversation
 		return ws, true, err
 	case captureTool:
-		return captureWorkspace(a.captureExec), true, nil
+		ws := captureWorkspace(a.captureExec)
+		ws.Caller = "chat/" + call.Conversation
+		return ws, true, nil
 	}
 	return Workspace{}, false, nil
 }
 
+// checkedCommand is what the gate found for a command it let through.
+type checkedCommand struct {
+	risk RiskReport
+	held heldFiles
+}
+
+const scopeAdvice = "ask the operator to approve them on the web UI Scope page, or add them with add_task_scope and wait for approval."
+
+// adviseServed replaces the scopeAdvice in msg while tool calls work on
+// another engagement than the one chat commands are checked against:
+// add_task_scope then adds to a scope this check does not read.
+func (a *API) adviseServed(ctx context.Context, msg string) string {
+	if a.activeEng == nil {
+		return msg
+	}
+	active := a.activeEng()
+	refusal, ok := strings.CutSuffix(msg, scopeAdvice)
+	if !ok || active == a.taskID {
+		return msg
+	}
+	return refusal + fmt.Sprintf("chat commands are checked against engagement %d, which serve started with, while add_task_scope adds to engagement %d, the active one, and does not help here. "+
+		"Ask the operator to add the targets to engagement %d on the web UI Scope page, or to %s.", a.taskID, active, a.taskID, restartServeOn(ctx, a.store, active))
+}
+
+// adviseCapture replaces the scopeAdvice in msg, the refusal of a command
+// checked against engagement taskID, when serve started with another one:
+// the operator cannot approve taskID's entries there.
+func adviseCapture(ctx context.Context, store tools.Store, msg string, taskID, served int64) string {
+	refusal, ok := strings.CutSuffix(msg, scopeAdvice)
+	if !ok || served <= 0 || taskID == served {
+		return msg
+	}
+	return refusal + fmt.Sprintf("this command is checked against engagement %d, the active one, within the scope of engagement %d, which serve started with. "+
+		"The web UI Scope page shows only engagement %d, so what add_task_scope adds to engagement %d cannot be approved there. Ask the operator to %s.",
+		taskID, served, served, taskID, restartServeOn(ctx, store, taskID))
+}
+
+func restartServeOn(ctx context.Context, store tools.Store, taskID int64) string {
+	eng, err := store.GetEngagement(ctx, taskID)
+	if err != nil || eng == nil {
+		return fmt.Sprintf("set task_id and exploration_id in .artex.json to those of engagement %d and restart serve", taskID)
+	}
+	return tools.RestartServeOn(taskID, eng.ExplorationID)
+}
+
 // checkCommand runs the chat shell's scope gate on cmd, a shell command run
-// in ws: it returns why the command may not run, empty when it may, and the
-// command's risk.
-func checkCommand(ctx context.Context, store tools.Store, taskID int64, cmd string, ws Workspace) (string, RiskReport, error) {
+// in ws: it returns why the command may not run, empty when it may, and
+// what it found.
+func checkCommand(ctx context.Context, store tools.Store, taskID int64, cmd string, ws Workspace) (string, checkedCommand, error) {
 	gctx, cancel := context.WithTimeout(ctx, gateTimeout)
 	defer cancel()
-	failed := func(err error) (string, RiskReport, error) {
-		if ctx.Err() == nil && gctx.Err() != nil {
-			return fmt.Sprintf("Blocked by the ARTEX scope gate: checking this command took longer than %v, the most the gate spends on one command. Split it into smaller commands, with smaller scripts.", gateTimeout), RiskReport{}, nil
+	gctx, stop := context.WithCancelCause(gctx)
+	defer stop(nil)
+	var lookup time.Duration
+	failed := func(err error) (string, checkedCommand, error) {
+		if ctx.Err() == nil && (errors.Is(err, errGateBusy) || errors.Is(context.Cause(gctx), errGateBusy)) {
+			return "Not checked: the ARTEX server is busy with other command checks, so this command was not run. This is not a scope decision, and the command needs no change. Run it again in a few seconds; one command at a time, with shorter scripts, is checked sooner.", checkedCommand{}, nil
 		}
-		return "", RiskReport{}, err
+		if ctx.Err() == nil && (gctx.Err() != nil || errors.Is(err, context.DeadlineExceeded)) {
+			if lookup > gateTimeout/2 {
+				slog.Error("scope gate: the scope lookup took too long", "took", lookup, "limit", gateTimeout, "err", err)
+				return fmt.Sprintf("Blocked by the ARTEX scope gate: the server could not read the engagement scope within %v, so this command was not checked. This is a server problem, not a scope decision, and the command needs no change. Run it once more shortly; if that fails too, stop and tell the operator that the database is slow or not answering.", gateTimeout), checkedCommand{}, nil
+			}
+			return fmt.Sprintf("Blocked by the ARTEX scope gate: checking this command took longer than %v, the most the gate spends on one command. This is not a scope decision. The same command most likely takes as long again. Split it into smaller commands, with smaller scripts.", gateTimeout), checkedCommand{}, nil
+		}
+		return "", checkedCommand{}, err
 	}
+	leave, err := gateChecks.enter(gctx, stop, ws.Caller)
+	if err != nil {
+		return failed(err)
+	}
+	defer func() { leave() }()
 	sc := newShellCommand(gctx, cmd, ws)
 	if sc.err != nil {
 		return failed(sc.err)
 	}
 	if msg := sc.denial(); msg != "" {
-		return msg, RiskReport{}, nil
+		return msg, checkedCommand{}, nil
+	}
+	if msg, err := sc.secondReading(); err != nil {
+		return failed(err)
+	} else if msg != "" {
+		return msg, checkedCommand{}, nil
 	}
 	targets := sc.targets()
 	if len(targets) > maxScopeTargets {
-		return fmt.Sprintf("Blocked by the ARTEX scope gate: this command and the scripts it runs name more than %d distinct targets, the most it checks for one command. Split the work into smaller commands.", maxScopeTargets), RiskReport{}, nil
+		return fmt.Sprintf("Blocked by the ARTEX scope gate: this command and the scripts it runs name more than %d distinct targets, the most it checks for one command. Split the work into smaller commands.", maxScopeTargets), checkedCommand{}, nil
 	}
+	leave()
+	start := time.Now()
 	checks, err := store.CheckScope(gctx, taskID, targets)
+	lookup = time.Since(start)
 	if err != nil {
 		return failed(err)
 	}
-	var denied []string
+	var denied, lists []string
 	for i, c := range checks {
 		if c.InScope {
+			continue
+		}
+		if l, ok := sc.folded[targets[i]]; ok {
+			lists = append(lists, fmt.Sprintf("%s holds %d addresses, from %s", l.file, l.count, strings.Replace(targets[i], "-", " to ", 1)))
 			continue
 		}
 		// A host carrying one of this engagement's own minted correlation
@@ -1421,20 +1670,31 @@ func checkCommand(ctx context.Context, store tools.Store, taskID int64, cmd stri
 		} else if minted {
 			continue
 		}
-		denied = append(denied, fmt.Sprintf("%s (%s)", targets[i], c.Reason))
+		denied = append(denied, fmt.Sprintf("%s (%s)", shownName(targets[i]), c.Reason))
+	}
+	if len(lists) > 0 {
+		msg := fmt.Sprintf("Blocked by the ARTEX scope gate: %s. A list of more than %d addresses is checked as one range from the lowest to the highest, and that range does not lie wholly inside the approved scope. Split the list into files of at most %d targets, or by the ranges the scope covers.", strings.Join(lists, "; "), maxScopeTargets, maxScopeTargets)
+		if len(denied) > 0 {
+			msg += " Also not in scope: " + strings.Join(denied, "; ") + "."
+		}
+		return msg, checkedCommand{}, nil
 	}
 	if len(denied) > 0 {
 		return "Blocked by the ARTEX scope gate: " + strings.Join(denied, "; ") +
-			". Only targets in the approved engagement scope may be named; ask the operator to approve them on the web UI Scope page, or add them with add_task_scope and wait for approval.", RiskReport{}, nil
+			". Only targets in the approved engagement scope may be named; " + scopeAdvice, checkedCommand{}, nil
+	}
+	if leave, err = gateChecks.enter(gctx, stop, ws.Caller); err != nil {
+		leave = func() {}
+		return failed(err)
 	}
 	if err := gctx.Err(); err != nil {
 		return failed(err)
 	}
-	r := sc.risk()
+	checked := checkedCommand{sc.risk(), sc.held()}
 	if err := gctx.Err(); err != nil {
 		return failed(err)
 	}
-	return "", r, nil
+	return "", checked, nil
 }
 
 // gateTimeout bounds one command's check, which otherwise runs as long as
@@ -1444,37 +1704,80 @@ var gateTimeout = 15 * time.Second
 // denial is why the gate cannot check sc, or empty.
 func (sc shellCommand) denial() string {
 	switch {
+	case sc.wideGlob:
+		return fmt.Sprintf("Blocked by the ARTEX scope gate: a wildcard this command uses to name scripts or ssh config files matches more than %d files in one directory, or is longer than %d KiB, the most the gate reads. Name the files, or use a narrower pattern.", maxGlobMatches, maxGlobPattern>>10)
 	case sc.tooManyReads:
 		return fmt.Sprintf("Blocked by the ARTEX scope gate: this command runs or names more than %d scripts, script directories and config files, or more than %d MiB of them, the most it reads for one command. Split the work into smaller commands.", maxGateReads, maxGateBytes>>20)
+	case sc.skipped:
+		return fmt.Sprintf("Blocked by the ARTEX scope gate: the directories this command goes to hold more than %d of the files it names, or more than %d MiB of them, or it names too many to look for in each, the most the gate checks for one command. Split the work into smaller commands.", maxExtraReads, maxGateBytes>>20)
 	case sc.tooManyConfigCommands:
 		return fmt.Sprintf("Blocked by the ARTEX scope gate: the config files this command uses have their tools run more than %d command lines, the most the gate checks for one command. Use config files with fewer exec plugins, cmd-path auth providers, credential_process values or aliases.", maxConfigCommands)
 	case sc.cfgUnreadable != "":
-		return fmt.Sprintf("Blocked by the ARTEX scope gate: this command uses the config file %s, which the gate could not read to check the hosts in it (larger than 1 MiB, not a regular file, not readable, a kubeconfig or helm repository config that is not YAML, a kubeconfig that names a server with no host, a path built with a shell expansion the gate does not resolve, or a file this command writes before the tool reads it). Use a readable config file of at most 1 MiB that already exists, named by a plain path, or none.", sc.cfgUnreadable)
+		return fmt.Sprintf("Blocked by the ARTEX scope gate: this command uses the config file or the kubectl server %s, which the gate could not read to check the hosts (a server given by a variable or a substitution, or a file larger than 1 MiB, not a regular file, not readable, a kubeconfig or helm repository config that is not YAML, a kubeconfig that names a server with no host, a YAML file with a %%TAG directive or whose aliases, repeated keys or nested fields make it much longer to read than it is, a path built with a shell expansion the gate does not resolve, or a file this command writes before the tool reads it). Use a readable config file of at most 1 MiB that already exists, named by a plain path, or none, and write a server's address out.", shownName(sc.cfgUnreadable))
 	case sc.unbalanced:
-		return "Blocked by the ARTEX scope gate: this command leaves a quote, a substitution, an expansion or a heredoc open, so the gate cannot tell where its commands start and end. Close it and run the command again."
+		return "Blocked by the ARTEX scope gate: this command leaves a quote, a substitution, an expansion or a heredoc open, or uses one that shells read in different ways, at " + sc.unbalancedAt + ", so the gate cannot tell where its commands start and end. Close it, or write it more plainly: $(...) for backticks, no quotes nested in \"${...}\" or $((...)), \\x27 for \\' in $'...', and a heredoc closed before the ) of the substitution it is in; $((...)) or let for a (( )) with << or with words that no operator joins, > file 2>&1 at the end for &> file, and quotes around the word case or in where it is only text. Then run the command again."
 	case sc.manySegments:
 		return fmt.Sprintf("Blocked by the ARTEX scope gate: this command, or a command line or script in it, runs more than %d commands. Split the work into smaller commands.", maxSegments)
-	case sc.hostsLimited:
-		return fmt.Sprintf("Blocked by the ARTEX scope gate: this command goes past what the gate reads for one command: it nests command lines more than %d deep (shells, wrappers or socat EXEC and SYSTEM addresses), wraps a command in more than %d wrappers, loads more ssh config than the gate follows (%d config files or Include patterns, %d levels of Include, a wildcard only in the last path element of a pattern or script path), expands braces into more than %d words or around a quoted brace or comma, or gives curl a URL whose {} sets make more than %d URLs or whose host holds a [] range. Split or simplify the command, and write curl URLs out plainly.", maxHostScanNesting, maxWrapped, maxSSHConfigFiles, maxSSHIncludeDepth, maxBraceWords, maxCurlURLs)
+	case sc.usesParallel:
+		return "Blocked by the ARTEX scope gate: the scope check does not read GNU parallel, so it blocks one that runs a network tool, a shell or a script, logs in to a host, has a placeholder in quotes or no command, or takes an option the check does not know. Use xargs, as in xargs -a hosts.txt -P 10 -I{} nmap -sV {}, or a loop, as in while read -r h; do nmap -sV \"$h\" & done < hosts.txt; wait. Running a local program on files, as in parallel gzip ::: *.log, still works."
+	case sc.feedUnread != "":
+		return fmt.Sprintf("Blocked by the ARTEX scope gate: it does not read %s, in a command where xargs gives words to a network tool, a shell or a script. It reads xargs with -n, -L 1, -P, -I, -r, -t, -0, -d '\\n' and -a, fed by a readable file, echo or printf, when each word is one plain host, port or path, or stands in a URL's path or an option such as curl -d. Otherwise loop over the list in the command itself (while read -r h; do nmap \"$h\"; done < hosts.txt), or run a script that names its host file in such a loop.", sc.feedUnread)
+	case sc.sshLimited:
+		return fmt.Sprintf("Blocked by the ARTEX scope gate: the %% tokens in this command's ssh options, such as HostName=%%h.box.htb, make a host name of more than %d bytes or more than %d KiB of text in all, or stand for more than %d hosts, the most the gate reads for one command. Write the hosts out, or use one command for each.", maxFedHost, maxSSHText>>10, maxScopeTargets)
+	case sc.listTwice != "":
+		return fmt.Sprintf("Blocked by the ARTEX scope gate: this command names the target list %s more than once, or names it in a way the gate cannot follow, so it may change the list before the tool reads it. Use one command for each tool that reads the list, and write the list in an earlier one.", shownName(sc.listTwice))
+	case sc.hostsLimited != "":
+		return fmt.Sprintf("Blocked by the ARTEX scope gate: this command goes past what the gate reads for one command: %s. Split or simplify the command, and write curl URLs out plainly.", sc.hostsLimited)
+	case sc.unreadNote:
+		return fmt.Sprintf("Blocked by the ARTEX scope gate: this command gives %s to a program that may run what is in it, and the gate cannot check it: %s cannot be read, is not a text file or is larger than 1 MiB. Keep it a text file of at most 1 MiB.", shownName(sc.unreadScript), shownName(sc.unreadPath))
+	case strings.Contains(sc.unreadScript, "$"):
+		return fmt.Sprintf("Blocked by the ARTEX scope gate: this command runs %s, whose name holds a $ as a variable or a substitution does, so the gate cannot tell which file to check. Name the file by a plain path. To run what a command prints, write that to a file in the workspace in one call and run the file in the next.", shown(sc.unreadScript))
+	case sc.unreadScript != "" && sc.full:
+		return fmt.Sprintf("Blocked by the ARTEX scope gate: this command runs %s, which is not in the directory it starts in (%s), and goes to more than the %d other directories the gate looks in. Split it into smaller commands, or name the script by its absolute path.", shownName(sc.unreadScript), shownName(sc.unreadPath), maxVisited-1)
 	case sc.unreadScript != "":
-		return fmt.Sprintf("Blocked by the ARTEX scope gate: this command runs %s, which the gate cannot check: it does not exist yet, cannot be read, is not a text file or is larger than 1 MiB. Create a script in one command and run it in a later one, and keep it a text file of at most 1 MiB.", sc.unreadScript)
-	case sc.substUnread:
-		return "Blocked by the ARTEX scope gate: this command runs a command line built from a command substitution or a variable it cannot resolve, as in eval \"$(...)\", bash -c \"$U\", GIT_SSH_COMMAND=\"$U\" or ssh -o ProxyCommand=$U, or runs a program named through a variable that may split into several words or that is a shell, an interpreter, source, xargs, parallel, a wrapper or a path, which the gate cannot read. Write the commands to a file in the workspace and run it with bash <file>, so the gate can check it."
-	case sc.stdinUnread:
-		return "Blocked by the ARTEX scope gate: this command feeds a shell or an interpreter a script on standard input, or a network tool a list of hosts through xargs, parallel or an option such as nmap -iL, that the gate cannot read: from a program's output, a group, a substitution or a variable rather than from echo, printf, a here-string, a heredoc or a readable file. Write the script or the list of hosts to a file in the workspace and use the file, so the gate can check it."
-	case sc.unreadConfig:
-		return "Blocked by the ARTEX scope gate: this command makes a program run commands or read options from a source the gate does not check: curl -K or an --expand-* option, wget --config, nmap -iR or --iR, BASH_ENV, ENV, PROMPT_COMMAND, CURL_HOME, WGETRC, GIT_ALLOW_PROTOCOL or GIT_CONFIG_* variables, a git setting such as protocol.*.allow, core.hooksPath or init.templateDir, git --template, a core.gitProxy program not given by path, bash --rcfile or --init-file, nmap --resume, an expect -c script that uses eval, uplevel, interp, source, socket, open | or package require, a tmux load-buffer, source-file, command-prompt, send-keys -H or default-command, a screen eval, readbuf, source or exec, or a script given as ProxyCommand or GIT_SSH that cannot be read. Write the commands, options and hosts in the command itself."
-	case sc.unknownHost:
-		return "Blocked by the ARTEX scope gate: this command gives a network tool a host the gate cannot know before it runs: a substitution other than $(cat file), a glob, a variable with no literal host value assigned earlier in the same command (from read, the environment or an earlier command), a ${...} operation, an option value whose expansion may split into more words (quote it, as in -o \"$OUT\"), random targets, or options read from a file. Write the host itself, or assign it literally earlier in the same command (T=box.htb; curl http://$T/)."
+		return fmt.Sprintf("Blocked by the ARTEX scope gate: this command runs %s, which the gate cannot check: %s does not exist yet, cannot be read, is not a text file or is larger than 1 MiB. Create a script in one command and run it in a later one, and keep it a text file of at most 1 MiB.", shownName(sc.unreadScript), shownName(sc.unreadPath))
+	case sc.scriptTwice != "":
+		return fmt.Sprintf("Blocked by the ARTEX scope gate: this command runs %s and names it elsewhere too, where it may write it before, so the gate cannot check the text that runs. Write the file in one call and run it in the next, or keep other uses of its name out of this command.", shownName(sc.scriptTwice))
+	case sc.substUnread != "":
+		return fmt.Sprintf("Blocked by the ARTEX scope gate: it does not read %s, built from a command substitution or a variable it cannot resolve or put into the text of another shell, such as one whose value holds a &. Write the commands to a file in the workspace and run it with bash <file> in a later call, so the gate can check it.", sc.substUnread)
+	case sc.unknownRun != "":
+		return fmt.Sprintf("Blocked by the ARTEX scope gate: it does not know the program %s, %s", sc.unknownRun, runCause(sc.unknownRun))
+	case sc.unknownList != "":
+		return fmt.Sprintf("Blocked by the ARTEX scope gate: it does not know the array list that starts with %s, whose words some shells run as a command. Write mapfile -t arr < <(ls) for arr=($(ls)), and arr=(\"$x\") for arr=($x).", sc.unknownList)
+	case sc.stdinUnread != "":
+		return fmt.Sprintf("Blocked by the ARTEX scope gate: it cannot read %s. A script or a list of hosts may come from a readable file, echo, printf, a here-string or a heredoc, but not from a program's output, a group, a substitution or a variable. Write it to a file in the workspace and use the file in a later call (bash x.sh, nmap -iL hosts.txt).", sc.stdinUnread)
+	case sc.unreadHelper != "":
+		return fmt.Sprintf("Blocked by the ARTEX scope gate: it cannot read the script %s, which ssh, rsync or git runs here, as through ProxyCommand or GIT_SSH. Create it in an earlier call as a text file of at most 1 MiB, and name it by a plain path.", sc.unreadHelper)
+	case strings.HasPrefix(sc.unreadConfig, unreadSSHConfig):
+		return fmt.Sprintf("Blocked by the ARTEX scope gate: it cannot tell or read %s, which may send the connection to another host. Create it in an earlier call as a regular file of at most 1 MiB, and name it by a plain path, as in ssh -F ./ssh.cfg.", sc.unreadConfig)
+	case sc.unreadConfig != "":
+		return fmt.Sprintf("Blocked by the ARTEX scope gate: %s makes a program run commands, or read hosts or options from a source the gate does not check. Write the commands, options and hosts in the command itself.", sc.unreadConfig)
+	case sc.unquoted != "":
+		return fmt.Sprintf("Blocked by the ARTEX scope gate: %s has no double quotes around it, so the shell may split it into more words or match it against file names, and another word may then be a host. Quote it, as in -o \"$OUT\".", sc.unquoted)
+	case sc.sshToken != "":
+		return fmt.Sprintf("Blocked by the ARTEX scope gate: it does not read %s of an ssh option. It reads %%h and %%n in a host, and also %%p and %%r@ in a command such as ProxyCommand. Write the host or the user out.", sc.sshToken)
+	case sc.splitsOdd:
+		return fmt.Sprintf("Blocked by the ARTEX scope gate: it cannot know %s before the command runs, because IFS is set here, and shells then split a variable's value into words in different ways. Leave the IFS line out (IFS= before the read of a while loop may stay), or write the host itself where the tool runs.", sc.unknownHost)
+	case argHostRef.MatchString(sc.unknownHost):
+		advice := "Call the script with the host written out, or have the script itself name the file of hosts and loop over it (while read -r h; do ...; done < hosts.txt); a file given to the script as an argument or on standard input is not read."
+		if functionDef.MatchString(strings.Join(sc.lines, "\n")) || slices.ContainsFunc(sc.scripts, func(s gateScript) bool { return s.shell && functionDef.MatchString(s.text) }) {
+			advice = "Run the tool outside the function, with the host written out or in a loop over the file of hosts (while read -r h; do ...; done < hosts.txt)."
+		}
+		return fmt.Sprintf("Blocked by the ARTEX scope gate: it cannot know %s before the command runs. It reads a script's $1 to $9 from each call of the script, but not when xargs adds them, a variable or a glob holds them, or shift, set or a function in the script changes them. %s", sc.unknownHost, advice)
+	case sc.unknownHost != "":
+		return fmt.Sprintf("Blocked by the ARTEX scope gate: it cannot know %s before the command runs. It reads a host written out, $(cat file), and a variable given a literal value earlier in the same command, but not another substitution, a glob, a ${...} operation, or a variable from read, the environment or an earlier command. Write the host itself, or assign it literally earlier in the same command (T=box.htb; curl http://$T/). For many hosts, loop over their file: while read -r h; do nmap \"$h\"; done < hosts.txt.", sc.unknownHost)
 	}
 	return ""
 }
 
 // captureWorkspace is where a capture_command_output command runs per ec:
 // in the server's directory, which is also its HOME when it drops to ec's
-// ids.
+// ids, and else with the server's own HOME.
 func captureWorkspace(ec tools.ExecConfig) Workspace {
 	ws := Workspace{Drop: ec.Drop, UID: ec.UID, GID: ec.GID, Proxies: ec.Proxies}
+	if !ec.Drop {
+		ws.Home = os.Getenv("HOME")
+	}
 	if wd, err := os.Getwd(); err == nil {
 		if wd, err := filepath.EvalSymlinks(wd); err == nil {
 			ws.Root, ws.Cwd = wd, wd
@@ -1487,8 +1790,10 @@ func captureWorkspace(ec tools.ExecConfig) Workspace {
 // ec, for tools.ExecConfig.Gate.
 func CaptureGate(ec tools.ExecConfig) tools.CommandGate {
 	return func(ctx context.Context, store tools.Store, taskID int64, cmd string) (string, error) {
-		msg, _, err := checkCommand(ctx, store, taskID, cmd, captureWorkspace(ec))
-		return msg, err
+		ws := captureWorkspace(ec)
+		ws.Caller = cmp.Or(tools.IdentityName(ctx), tools.SessionID(ctx))
+		msg, _, err := checkCommand(ctx, store, taskID, cmd, ws)
+		return adviseCapture(ctx, store, msg, taskID, ec.ServeTaskID), err
 	}
 }
 
@@ -1514,8 +1819,11 @@ func (a *API) changesState(tool string) bool {
 // conversation, and waits for the decision, the approval timeout, or the
 // end of the conversation's process, which a hold or a stop brings about.
 // When the hook goes away first, nothing here says whether the call ran, and
-// the approval ends as unknown.
-func (a *API) awaitApproval(ctx context.Context, runner *Runner, call toolCall, rule *InterceptRule, risk *RiskReport) (hookDecision, error) {
+// the approval ends as unknown. An approved call is still denied when a file
+// of held changed since the gate read it, or when reading them again fails
+// or takes longer than gateTimeout; that comes last, to leave as little time
+// as possible to change them before the call runs.
+func (a *API) awaitApproval(ctx context.Context, runner *Runner, call toolCall, rule *InterceptRule, risk *RiskReport, held heldFiles) (hookDecision, error) {
 	done := runner.processDone(call.Conversation)
 	timeout := a.approvalTimeout
 	if timeout <= 0 {
@@ -1530,22 +1838,32 @@ func (a *API) awaitApproval(ctx context.Context, runner *Runner, call toolCall, 
 		ToolInput:      call.ToolInput,
 		RuleID:         rule.ID,
 		Risk:           risk,
+		Dir:            held.ws.Cwd,
+		Files:          held.files,
+		Notes:          held.notes,
+		Unread:         held.unread,
+		SameName:       held.sameName,
 		Status:         "pending",
 		CreatedAt:      now.UTC(),
 		ExpiresAt:      deadline.UTC(),
 	}
-	wake := a.approvals.add(ap.ID, deadline)
+	wake, err := a.approvals.add(ap.ID, call.Conversation, deadline)
+	if err != nil {
+		return deny(fmt.Sprintf("Not run: this call needs the operator's approval, and %v. Wait until the operator has decided some of them, then make the call again.", err)), nil
+	}
+	a.approvals.hold(ap.ID, held.files)
 	defer a.approvals.remove(ap.ID)
 	interceptMu.Lock()
 	list, err := a.loadApprovals()
 	if err == nil {
 		list = append(list, ap)
-		err = a.files.WriteJSON(approvalsPath, list)
+		err = a.saveApprovals(list)
 	}
 	interceptMu.Unlock()
 	if err != nil {
 		return hookDecision{}, err
 	}
+	a.stateFiles.clear(call.Conversation, approvalsPath)
 	if payload, err := json.Marshal(ap); err == nil {
 		a.hub.Publish(approvalsTopic, payload)
 	}
@@ -1554,20 +1872,49 @@ func (a *API) awaitApproval(ctx context.Context, runner *Runner, call toolCall, 
 		emitChatEvent(a.chat, a.hub, call.Conversation, ChatEvent{
 			Kind:     ChatKindApproval,
 			Text:     "Waiting for the operator to approve this " + call.ToolName + " call (rule " + ruleLabel(rule) + ").",
-			Approval: &ChatApproval{ID: ap.ID, ToolName: call.ToolName, Input: call.ToolInput, Rule: ruleLabel(rule), Risk: risk},
+			Approval: &ChatApproval{ID: ap.ID, ToolName: call.ToolName, Input: call.ToolInput, Rule: ruleLabel(rule), Risk: risk, Dir: held.ws.Cwd, Files: held.files, Notes: held.notes, Unread: held.unread, SameName: held.sameName},
 		})
 	}
 	t := time.NewTimer(time.Until(deadline))
 	defer t.Stop()
-	decided := func(status string) (hookDecision, error) {
-		if status == "approved" {
-			return hookDecision{Decision: "allow"}, nil
-		}
-		return deny("The operator denied this " + call.ToolName + " call."), nil
-	}
 	stopped := func() (hookDecision, error) {
 		a.closeApproval(ap.ID, "expired", "stopped", "pending", "approved")
 		return deny("The conversation was stopped while this " + call.ToolName + " call waited for approval."), nil
+	}
+	disconnected := func() (hookDecision, error) {
+		if runner.stopping(call.Conversation) {
+			return stopped()
+		}
+		a.closeApproval(ap.ID, "unknown", "disconnected", "pending", "approved")
+		return deny("The approval request was abandoned."), nil
+	}
+	decided := func(status string) (hookDecision, error) {
+		if status != "approved" {
+			return deny("The operator denied this " + call.ToolName + " call, which " + agentRule(rule) + " holds for approval. Do not repeat it unless the operator asks for it."), nil
+		}
+		rctx, cancel := context.WithTimeout(ctx, gateTimeout)
+		defer cancel()
+		changed, err := held.changed(rctx)
+		select {
+		case <-done:
+			return stopped()
+		default:
+		}
+		switch {
+		case ctx.Err() != nil:
+			return disconnected()
+		case err != nil:
+			a.closeApproval(ap.ID, "unchecked", "web-ui", "approved")
+			why := "failed"
+			if errors.Is(err, context.DeadlineExceeded) {
+				why = fmt.Sprintf("took longer than %v", gateTimeout)
+			}
+			return deny("The operator approved this " + call.ToolName + " call, but it was not run: the check for changed files " + why + ". Make the call again for the operator to review."), nil
+		case len(changed) > 0:
+			a.closeApproval(ap.ID, "changed", "web-ui", "approved")
+			return deny("The operator approved this " + call.ToolName + " call, but it was not run: " + strings.Join(changed, ", ") + " changed while it waited, and the approval covers only what was there when the call was made. Make sure nothing is still writing to it, then make the call again for the operator to review."), nil
+		}
+		return hookDecision{Decision: "allow"}, nil
 	}
 	select {
 	case status := <-wake:
@@ -1580,15 +1927,11 @@ func (a *API) awaitApproval(ctx context.Context, runner *Runner, call toolCall, 
 			return decided(status)
 		default:
 		}
-		return deny(fmt.Sprintf("No operator decision within %s, so this %s call was not run. Ask the operator before trying it again.", timeout, call.ToolName)), nil
+		return deny(fmt.Sprintf("No operator decision within %s, so this %s call was not run. It waited because of %s, and ARTEX_APPROVAL_TIMEOUT sets how long it waits. Do not repeat it on your own: go on with other work or tell the operator, and make the call again once the operator says they can approve it.", timeout, call.ToolName, agentRule(rule))), nil
 	case <-done:
 		return stopped()
 	case <-ctx.Done():
-		if runner.stopping(call.Conversation) {
-			return stopped()
-		}
-		a.closeApproval(ap.ID, "unknown", "disconnected", "pending", "approved")
-		return deny("The approval request was abandoned."), nil
+		return disconnected()
 	}
 }
 
@@ -1606,7 +1949,7 @@ func (a *API) closeApproval(id, status, by string, from ...string) {
 			list[i].Status = status
 			list[i].DecidedBy = by
 			list[i].DecidedAt = time.Now().UTC().Format(time.RFC3339)
-			if err := a.files.WriteJSON(approvalsPath, list); err != nil {
+			if err := a.saveApprovals(list); err != nil {
 				slog.Warn("closing an approval", "id", id, "err", err)
 				return
 			}

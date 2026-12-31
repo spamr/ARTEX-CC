@@ -66,6 +66,58 @@ func TestPreToolUseHook(t *testing.T) {
 	}
 }
 
+func TestPreToolUseHookSaysWhetherToTryAgain(t *testing.T) {
+	asked := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked++
+		switch r.URL.Path {
+		case "/reason":
+			w.WriteHeader(http.StatusInternalServerError)
+			_ = json.NewEncoder(w).Encode(map[string]string{"error": "the reason from the server."})
+		case "/empty":
+			_, _ = w.Write([]byte("{}"))
+		case "/none":
+			w.WriteHeader(http.StatusNotFound)
+		default:
+			_ = json.NewEncoder(w).Encode(map[string]string{"decision": "allow"})
+		}
+	}))
+	defer srv.Close()
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(tokenFile, []byte("tok"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	event := func(size int) string {
+		return `{"tool_name":"Bash","tool_input":{"command":"` + strings.Repeat("a", size) + `"}}`
+	}
+	envelope := len(`{"cwd":"","tool_input":{"command":""},"tool_name":"Bash"}`)
+	const again, stop = "Try again shortly; if it fails again, stop", "Trying again does not help"
+	for _, c := range []struct {
+		name, event, url, token string
+		code, asked             int
+		want                    string
+	}{
+		{"at the limit", event(api.MaxHookCall - envelope), srv.URL, tokenFile, 0, 1, ""},
+		{"over the limit", event(api.MaxHookCall - envelope + 1), srv.URL, tokenFile, 2, 0, "larger than 1 MiB"},
+		{"far over the limit", event(5 * api.MaxHookCall), srv.URL, tokenFile, 2, 0, "larger than 1 MiB"},
+		{"a reason", event(1), srv.URL + "/reason", tokenFile, 2, 1, "could not check this Bash call: the reason from the server."},
+		{"no reason", event(1), srv.URL + "/none", tokenFile, 2, 1, stop},
+		{"no decision", event(1), srv.URL + "/empty", tokenFile, 2, 1, again},
+		{"server down", event(1), "http://127.0.0.1:1/", tokenFile, 2, 0, again},
+		{"no token", event(1), srv.URL, tokenFile + "x", 2, 0, stop},
+		{"no event", "not json", srv.URL, tokenFile, 2, 0, stop},
+	} {
+		asked = 0
+		var stderr bytes.Buffer
+		code := runPreToolUseHook(strings.NewReader(c.event), &stderr, c.url, c.token)
+		if msg := stderr.String(); code != c.code || asked != c.asked || !strings.Contains(msg, c.want) || c.want != again && strings.Contains(msg, "Try again shortly") {
+			t.Errorf("%s: %d %q, %d requests", c.name, code, msg, asked)
+		} else if code == 2 && c.name != "a reason" && !strings.Contains(msg, "not a scope decision") {
+			t.Errorf("%s: %q does not say that it is no scope decision", c.name, msg)
+		}
+	}
+}
+
 func TestPreToolUseHookGivesUpOnTheServer(t *testing.T) {
 	stuck := make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-stuck }))

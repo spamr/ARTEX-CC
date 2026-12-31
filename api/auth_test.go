@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -228,6 +229,43 @@ func TestAuthInitSetupToken(t *testing.T) {
 	}
 	if w := authDo(h, "POST", "/api/auth/init", `{"password":"another one","setup_token":"`+token+`"}`); w.Code != http.StatusForbidden {
 		t.Fatalf("reused token: %d", w.Code)
+	}
+}
+
+func TestAuthInitNeedsLoginRequired(t *testing.T) {
+	dir := t.TempDir()
+	pending, err := New(nil, nil, 1, 1, WithDataDir(dir), WithAuthRequired(true)).IssueSetupToken()
+	if err != nil || pending == "" {
+		t.Fatalf("setup token %q: %v", pending, err)
+	}
+	open := New(nil, nil, 1, 1, WithDataDir(dir))
+	for _, body := range []string{
+		`{"password":"correct horse"}`,
+		`{"password":"correct horse","setup_token":"` + pending + `"}`,
+	} {
+		w := authDo(open.Handler(), "POST", "/api/auth/init", body)
+		if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "--auth") {
+			t.Errorf("init with login off: %d %s, want 409 naming --auth", w.Code, w.Body)
+		}
+		if len(w.Result().Cookies()) != 0 {
+			t.Error("init with login off set a cookie")
+		}
+		if _, err := os.Stat(filepath.Join(dir, authFile)); !os.IsNotExist(err) {
+			t.Errorf("init with login off wrote %s: %v", authFile, err)
+		}
+	}
+	if token, err := open.IssueSetupToken(); err != nil || token != "" {
+		t.Fatalf("setup token with login off %q: %v", token, err)
+	}
+
+	locked := New(nil, nil, 1, 1, WithDataDir(dir), WithAuthRequired(true))
+	h := locked.Handler()
+	w := authDo(h, "POST", "/api/auth/init", initBody(t, locked, "correct horse"))
+	if w.Code != http.StatusOK {
+		t.Fatalf("init once login is required: %d %s", w.Code, w.Body)
+	}
+	if w := authDo(h, "GET", "/api/agents", "", sessionFrom(t, w)); w.Code != http.StatusOK {
+		t.Fatalf("session: %d %s", w.Code, w.Body)
 	}
 }
 
@@ -634,5 +672,43 @@ func TestLogoutClosesEventStream(t *testing.T) {
 		cancel()
 		<-done
 		t.Fatal("event stream outlived logout")
+	}
+}
+
+type countingReader struct {
+	r io.Reader
+	n int
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n += n
+	return n, err
+}
+
+func TestAuthBodiesAreSmall(t *testing.T) {
+	a := New(nil, nil, 1, 1, WithDataDir(t.TempDir()), WithAuthRequired(true))
+	h := a.Handler()
+	for _, path := range []string{"/api/auth/init", "/api/auth/login"} {
+		body := &countingReader{r: strings.NewReader(`{"password":"` + strings.Repeat("A", 1<<20-100) + `"}`)}
+		r := httptest.NewRequest("POST", "http://localhost:9400"+path, body)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != http.StatusBadRequest || body.n > 8<<10 {
+			t.Errorf("%s: %d after reading %d bytes, want 400 within 8 KiB", path, w.Code, body.n)
+		}
+	}
+}
+
+func TestJSONBodiesAreCapped(t *testing.T) {
+	h := New(nil, nil, 1, 1, WithDataDir(t.TempDir())).Handler()
+	for _, path := range []string{"/api/constraints", "/api/findings/1/dismiss"} {
+		body := &countingReader{r: strings.NewReader(`{"text":"` + strings.Repeat("A", 4<<20))}
+		r := httptest.NewRequest("POST", "http://localhost:9400"+path, body)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != http.StatusBadRequest || body.n > 2<<20 {
+			t.Errorf("%s: %d after reading %d bytes, want 400 within 2 MiB", path, w.Code, body.n)
+		}
 	}
 }

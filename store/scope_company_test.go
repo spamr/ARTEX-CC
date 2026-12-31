@@ -44,7 +44,7 @@ func assertInScope(t *testing.T, s *Store, taskID int64, target string, want boo
 
 func TestIsInScopeTaskCompanyEntry(t *testing.T) {
 	t.Parallel()
-	s := testDB(t)
+	s := wholeCallStore(testDB(t))
 	ctx := context.Background()
 	taskID, _ := testEngagement(t, s, "scope-company-entry")
 	name := fmt.Sprintf("scope-company-entry-%d", taskID)
@@ -87,7 +87,7 @@ func TestIsInScopeTaskCompanyEntryWithoutScopeFailsClosed(t *testing.T) {
 
 func TestIsInScopeTaskCompanyID(t *testing.T) {
 	t.Parallel()
-	s := testDB(t)
+	s := wholeCallStore(testDB(t))
 	ctx := context.Background()
 	companyID := addScopedCompany(t, s, fmt.Sprintf("scope-task-company-%d", time.Now().UnixNano()), "task-company.example")
 	task, err := s.CreateTask(ctx, "scope task company", "desc", "goal", &companyID)
@@ -118,7 +118,7 @@ func TestIsInScopeTaskCompanyIDWithoutScopeFailsClosed(t *testing.T) {
 
 func TestListScopeRulesExpandsCompanyEntries(t *testing.T) {
 	t.Parallel()
-	s := testDB(t)
+	s := wholeCallStore(testDB(t))
 	ctx := context.Background()
 	taskID, _ := testEngagement(t, s, "scope-rules-company")
 	name := fmt.Sprintf("scope-rules-company-%d", taskID)

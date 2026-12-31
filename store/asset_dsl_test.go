@@ -92,6 +92,19 @@ func TestTokenize(t *testing.T) {
 			"and or",
 			[]token{{tokenAnd, "AND"}, {tokenOr, "OR"}, {tokenEOF, ""}},
 		},
+		{
+			"! without =",
+			"! status! /#!/login a!=b !=",
+			[]token{
+				{tokenWord, "!"}, {tokenWord, "status!"}, {tokenWord, "/#!/login"},
+				{tokenWord, "a"}, {tokenOp, "!="}, {tokenWord, "b"}, {tokenOp, "!="}, {tokenEOF, ""},
+			},
+		},
+		{
+			"| alone",
+			"| a|b",
+			[]token{{tokenWord, "|"}, {tokenWord, "a|b"}, {tokenEOF, ""}},
+		},
 	}
 
 	for _, tt := range tests {

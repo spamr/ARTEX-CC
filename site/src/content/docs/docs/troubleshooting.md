@@ -113,6 +113,8 @@ Under Podman, use `podman compose exec` instead. Or search the logs with `docker
 
 The setup token only exists until a web UI password is set. If the `data` volume (or `--data` directory) already has one, for example from an earlier install or run, every start prints `Log in: with the password chosen at first login` instead. Log in on `/login` with that password. If you do not have it, reset it as in [Forgot the web UI password](#forgot-the-web-ui-password) to get a new setup token. A fresh volume always starts with a setup token.
 
+If nobody you trust chose that password, someone else on the host may have set it while `serve --web` ran without login, which versions 0.7.0 to 0.15.1 allowed. Reset it the same way, which also ends every session, then review the global system prompt, Intercept rules, agents, skills, scope, and the Claude accounts with the default one, since the reset does not undo changes made while the UI was open.
+
 ## `docker logs artex` finds no container
 
 The compose project is named `artex-cc`, so the container is `artex-cc-artex-1`, not `artex`. Use `docker compose logs artex` from the checkout, or `docker logs artex-cc-artex-1`.
@@ -150,6 +152,18 @@ When the error comes from `ip6tables-restore` while `iptables-restore` worked, t
 
 `serve` runs as root but without `CAP_SETPCAP`, as under a runtime that drops it while keeping the rest, so it cannot take capabilities out of the bounding set of chat agents' commands and `capture_command_output`. They still run as unprivileged uids, but a setuid or file-capability program could hand them any capability `serve` holds. With `ARTEX_EXEC_EGRESS` off, `serve` warns and runs them with the full bounding set; with it on, `serve` refuses to start, since `CAP_NET_ADMIN` regained that way would undo the restriction. Grant the capability back (`cap_add: [SETPCAP]`, or remove it from `cap_drop`); Docker's default set includes it.
 
+## `serve` refuses to start: `a command could not start under no_new_privs and the socket filter`
+
+With [executor egress](/docs/web-ui/#executor-egress) on, `serve` runs a command that does nothing the way it runs agents' commands, and stops when that fails, since the firewall cannot hold commands without the filter. The error ends with the step that failed. `there is no socket filter for ...` means another processor architecture than amd64 or arm64. `installing the socket filter: ...` means the kernel has no seccomp filters (`CONFIG_SECCOMP_FILTER`) or the container runtime forbids them. Fix that, or set `ARTEX_EXEC_EGRESS=off`, which lifts the egress restriction as well.
+
+## An agent's program fails with `Address family not supported by protocol`, `Socket type not supported`, `Protocol not supported` or `Function not implemented`
+
+With executor egress on, agents' commands can open only the kinds of socket the firewall can check, and cannot run 32-bit programs, which may also just crash (`Trace/breakpoint trap`, `Segmentation fault`). The [list](/docs/web-ui/#executor-egress) is in the web UI docs. Build a 64-bit version of a 32-bit program, and leave out options such as `curl --mptcp`.
+
+## The `artex` container restarts while many agents run commands
+
+`docker-compose.yml` limits the container to 8,192 processes and threads (`pids_limit`), and each conversation may have 1,024. When about seven conversations use all of theirs at once, `serve` cannot start a thread, stops, and Docker restarts it. Raise `pids_limit` if you run that many large scans at the same time.
+
 ## `serve` refuses to start: `capture_command_output cannot use the base executor uid`
 
 When `serve` runs as root on Linux, `capture_command_output` runs its commands as the base executor uid (`ARTEX_EXEC_UID`, default `10001`) and, when the last one running ends, kills every process running as that uid that it can signal, in its pid namespace and those below it, so a command's background children cannot outlive it for long, even in namespaces of their own. A child that left the command's process group survives until then, while another capture is still running. `serve` therefore claims the uid at startup and refuses to start when something else might be using it:
@@ -167,7 +181,7 @@ In Docker, [executor egress](/docs/web-ui/#executor-egress) is `scope` by defaul
 
 ## The proxy answers `403` with `ARTEX recording proxy refused`
 
-The recording proxy does not relay to destinations internal to ARTEX: the database `ARTEX_PG` names, the server's own listen ports on its own addresses, and link-local and cloud metadata addresses such as `169.254.169.254` and `fd00:ec2::254`. A link-local target that is really in scope goes through once its IP or a CIDR is in the scope; the database and the server's own listeners never do. An Anthropic API gateway at a link-local address goes through once `ANTHROPIC_BASE_URL` or `ARTEX_ANTHROPIC_HOSTS` names it. Each refusal writes an `egress.proxy_refused` alert to `agent.jsonl`, at most one a minute for the same reason, address and client. See [Executor egress](/docs/web-ui/#executor-egress).
+The recording proxy does not relay to destinations internal to ARTEX: the database `ARTEX_PG` names, the server's own listen ports on loopback and its own addresses, and link-local and cloud metadata addresses such as `169.254.169.254` and `100.100.100.200` ([full list](/docs/web-ui/#cloud-metadata-addresses)). A target at such an address that is really in scope goes through once its IP or a CIDR is in the scope; the database and the server's own listeners never do. To test a service on the same host, give it a port that `serve` does not listen on. A browser or tool that uses the recording proxy for every host must exempt `localhost` to open the web UI. An Anthropic API gateway at a link-local address goes through once `ANTHROPIC_BASE_URL` or `ARTEX_ANTHROPIC_HOSTS` names it. Each refusal writes an `egress.proxy_refused` alert to `agent.jsonl`, at most one a minute for the same reason, address and client. See [Executor egress](/docs/web-ui/#executor-egress).
 
 A `502` with `ARTEX recording proxy could not resolve` means the proxy could not look up the name to check it, so it did not connect. Check DNS on the `serve` host.
 
@@ -272,6 +286,8 @@ A request that arrives on a loopback address must carry a `Host` of `localhost`,
 ## Web UI writes get `403` with `cross-origin request refused`
 
 A browser write (POST, PUT, PATCH, DELETE) must come from an `Origin` that matches the request's `Host` or is listed with `--allowed-host`, and must not carry `Sec-Fetch-Site: cross-site` or `same-site`. A reverse proxy that rewrites `Host` to `localhost` makes every write from the public name fail this check, while page loads keep working. Start `serve` with `--allowed-host` set to the name in the browser's address bar, or have the proxy forward the original `Host` and list it. See [Behind a reverse proxy](/docs/web-ui/#behind-a-reverse-proxy).
+
+A read (GET) gets the same `403` when it carries `Sec-Fetch-Site: cross-site` or `same-site`, which a browser sends when a page of another site, or a login page in front of ARTEX, leads to an `/api/` address. Open the address from the web UI or the address bar. Links to the pages of the web UI work from anywhere.
 
 ## `serve` refuses to start: `serve runs as root on Linux, so capture_command_output runs commands on this host as executor users`
 

@@ -27,8 +27,9 @@ type Refusals struct {
 	// Database is the host:port of each database server ARTEX uses, refused
 	// on every address its host resolves to.
 	Database []string
-	// OwnPorts are this server's listen ports, refused on the host's own
-	// addresses other than loopback.
+	// OwnPorts are this server's listen ports, refused on loopback and the
+	// host's own addresses, also when the scope names them: the server's own
+	// tools dial from this host and need no login where it is off.
 	OwnPorts []int
 	// InScope reports whether an address is in an IP or CIDR scope rule, the
 	// only way a link-local or cloud metadata address is let through. Nil
@@ -49,9 +50,26 @@ var refusedText = map[string]string{
 	RefusedLinkLocal:   "it is a link-local or cloud metadata address and no IP or CIDR scope rule names it",
 }
 
-// awsMetadataV6 is the IPv6 address of the AWS instance metadata service,
-// which is not link-local.
-var awsMetadataV6 = netip.MustParseAddr("fd00:ec2::254")
+// cloudMetadata are the addresses outside the link-local ranges at which clouds
+// serve instance metadata and credentials to their own machines.
+var cloudMetadata = map[netip.Addr]bool{
+	netip.MustParseAddr("fd00:ec2::254"):      true, // AWS
+	netip.MustParseAddr("fd00:ec2::23"):       true, // AWS, EKS Pod Identity
+	netip.MustParseAddr("fd20:ce::254"):       true, // Google Cloud
+	netip.MustParseAddr("168.63.129.16"):      true, // Azure, WireServer
+	netip.MustParseAddr("100.100.100.200"):    true, // Alibaba Cloud
+	netip.MustParseAddr("192.0.0.192"):        true, // Oracle Cloud, Compute Classic
+	netip.MustParseAddr("fd00:c1::a9fe:a9fe"): true, // Oracle Cloud
+	netip.MustParseAddr("fd00:a9fe:a9fe::1"):  true, // Akamai (Linode)
+	netip.MustParseAddr("fd00:42::42"):        true, // Scaleway
+	netip.MustParseAddr("100.80.80.80"):       true, // UCloud
+}
+
+// LinkLocalOrMetadata reports whether a, without a zone, is a link-local
+// address or one at which a cloud serves instance metadata.
+func LinkLocalOrMetadata(a netip.Addr) bool {
+	return a.IsLinkLocalUnicast() || cloudMetadata[a]
+}
 
 // refusalLookupTimeout bounds a name lookup the refusal check makes.
 const refusalLookupTimeout = 5 * time.Second
@@ -90,7 +108,7 @@ func (t *Traffic) refusal(ctx context.Context, host string, port int) (why strin
 // link-local address through for an Anthropic host the operator named.
 func (r *Refusals) refused(ctx context.Context, a netip.Addr, port int, gateway bool) string {
 	a = a.Unmap().WithZone("")
-	if (a.IsLinkLocalUnicast() || a == awsMetadataV6) && !gateway && (r.InScope == nil || !r.InScope(ctx, a)) {
+	if LinkLocalOrMetadata(a) && !gateway && (r.InScope == nil || !r.InScope(ctx, a)) {
 		return RefusedLinkLocal
 	}
 	for _, db := range r.Database {
@@ -98,14 +116,26 @@ func (r *Refusals) refused(ctx context.Context, a netip.Addr, port int, gateway 
 		if err != nil || p != strconv.Itoa(port) {
 			continue
 		}
-		if addrs, _ := resolveHost(ctx, host); slices.Contains(addrs, a) {
+		if addrs, _ := resolveHost(ctx, host); slices.ContainsFunc(addrs, func(db netip.Addr) bool { return sameServer(a, db) }) {
 			return RefusedDatabase
 		}
 	}
-	if slices.Contains(r.OwnPorts, port) && OwnAddress(a) {
+	if slices.Contains(r.OwnPorts, port) && (a.IsLoopback() || OwnAddress(a)) {
 		return RefusedOwnListener
 	}
 	return ""
+}
+
+// sameServer reports whether a connection to a reaches a server at db, on the
+// same port. The unspecified address reaches the host itself, on loopback.
+func sameServer(a, db netip.Addr) bool {
+	switch {
+	case a.IsUnspecified():
+		return db.IsLoopback() || OwnAddress(db)
+	case db.IsUnspecified():
+		return a.IsLoopback() || OwnAddress(a)
+	}
+	return a == db
 }
 
 // RefusedError is a connection refused because of where it leads.
@@ -155,6 +185,23 @@ func (t *Traffic) dialChecked(ctx context.Context, network, addr string) (net.Co
 	return d.DialContext(ctx, network, addr)
 }
 
+// ProbeControl is Control with the refusals in force now, for the probes the
+// server's tools make without the proxy. It alerts on a refusal, as the proxy
+// does.
+func (t *Traffic) ProbeControl(ctx context.Context, network, address string, c syscall.RawConn) error {
+	r := t.refusals.Load()
+	if r == nil {
+		return nil
+	}
+	err := r.Control(ctx, network, address, c)
+	var refused *RefusedError
+	if errors.As(err, &refused) {
+		addr := refused.Addr.Addr().Unmap()
+		t.alertRefusedBy("enrichment probe", addr.String(), int(refused.Addr.Port()), addr, refused.Reason, Attribution{})
+	}
+	return err
+}
+
 // attributionKey carries a request's Attribution in its context to
 // dialChecked.
 type attributionKey struct{}
@@ -168,12 +215,11 @@ func (t *Traffic) carryAttribution(f *mproxy.Flow) {
 }
 
 // guardSeparateClient makes go-mitmproxy's separate client dial through
-// dialChecked. That client sends a plain-HTTP request naming another host
-// than its client connection's upstream connection, and a request a rewrite
-// sent elsewhere; it dials by name and fires no ServerConnected, so nothing
-// else checks where it connects. The library exposes no dialer, so this
-// reaches its unexported attacker.client, tied to the pinned go-mitmproxy:
-// TestSeparateClientGuarded is the upgrade guard.
+// dialChecked. That client sends the requests otherUpstream picks and those a
+// rewrite sent elsewhere; it dials by name and fires no ServerConnected, so
+// nothing else checks where it connects. The library exposes no dialer, so
+// this reaches its unexported attacker.client, tied to the pinned
+// go-mitmproxy: TestSeparateClientGuarded is the upgrade guard.
 func (t *Traffic) guardSeparateClient(p *mproxy.Proxy) error {
 	a := reflect.ValueOf(p).Elem().FieldByName("attacker")
 	if !a.IsValid() || a.Kind() != reflect.Pointer || a.IsNil() {
@@ -351,11 +397,16 @@ func (l *refusalLimiter) allow(k refusalKey, now time.Time) (bool, int) {
 	return true, n
 }
 
-// alertRefused writes an egress.proxy_refused alert to the agent stream,
+// alertRefused is alertRefusedBy for the recording proxy.
+func (t *Traffic) alertRefused(host string, port int, addr netip.Addr, why string, attr Attribution) {
+	t.alertRefusedBy("recording proxy", host, port, addr, why, attr)
+}
+
+// alertRefusedBy writes an egress.proxy_refused alert to the agent stream,
 // with the client's attribution, at most once per refusedAlertEvery for the
 // same reason, address and attribution; the next one counts the refusals
 // held back in artex.egress.occurrences.
-func (t *Traffic) alertRefused(host string, port int, addr netip.Addr, why string, attr Attribution) {
+func (t *Traffic) alertRefusedBy(by, host string, port int, addr netip.Addr, why string, attr Attribution) {
 	target := net.JoinHostPort(host, strconv.Itoa(port))
 	trust := "none"
 	if attr.TagValid != nil && *attr.TagValid {
@@ -365,7 +416,7 @@ func (t *Traffic) alertRefused(host string, port int, addr netip.Addr, why strin
 	if !ok {
 		return
 	}
-	slog.Warn("recording proxy refused an internal destination", "target", target, "address", addr, "reason", why, "identity", attr.Identity, "client", attr.ClientAddr, "occurrences", n)
+	slog.Warn(by+" refused an internal destination", "target", target, "address", addr, "reason", why, "identity", attr.Identity, "client", attr.ClientAddr, "occurrences", n)
 	ref := t.auditor.Load()
 	if ref == nil {
 		return
@@ -383,7 +434,7 @@ func (t *Traffic) alertRefused(host string, port int, addr netip.Addr, why strin
 	a := audit.Alert{
 		Rule:     audit.Rule{Name: "egress.proxy_refused", Description: "Recording proxy refused a destination internal to ARTEX", Category: "egress"},
 		Severity: audit.AlertHigh,
-		Reason:   "recording proxy refused " + target + ": " + refusedText[why],
+		Reason:   by + " refused " + target + ": " + refusedText[why],
 		NoDedup:  true,
 		Attrs:    attrs,
 	}

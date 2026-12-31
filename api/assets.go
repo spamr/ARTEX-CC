@@ -2,6 +2,7 @@ package api
 
 import (
 	"database/sql"
+	"errors"
 	"net/http"
 	"strconv"
 	"time"
@@ -24,6 +25,10 @@ func (a *API) handleAssets(w http.ResponseWriter, r *http.Request) {
 		Offset: parseIntParam(r, "offset", 0),
 	}
 	assets, total, err := a.store.ListAssets(r.Context(), filter)
+	if errors.Is(err, tools.ErrFilterTooLarge) {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return

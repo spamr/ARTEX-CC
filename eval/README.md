@@ -348,13 +348,23 @@ A fallback with scope `local` moves only one request beside the session, such as
 a subagent's, and the session stays on its model. It is logged and listed, but it
 is not a mismatch.
 
-## Auto-mode allow rule
+## Running it from Claude Code
 
-The project's `.claude/settings.json` includes an allow rule for
-`Bash(claude --print --dangerously-skip-permissions:*)`. The eval runner spawns
-`claude --print --dangerously-skip-permissions` as a subprocess; without this
-rule, Claude Code's auto-mode classifier blocks it as "Undermining Oversight".
-The rule is scoped to that exact command prefix.
+Start the runner from a terminal. It starts `claude` itself, so no permission
+rule of a Claude Code session applies to its instances, and the repository's
+`.claude/settings.json` has none for it.
+
+If a Claude Code session is to start it, the session asks first, and in auto
+mode it may refuse. To allow it, add the command you run, in full, to
+`.claude/settings.local.json`, which git ignores:
+
+```json
+{"permissions": {"allow": ["Bash(go run ../eval/cmd/eval-runner --dry-run scenarios/vulnapp-full.yml)"]}}
+```
+
+Do not end the rule in a wildcard, and do not allow `claude` itself: `--claude`
+of the runner and `--settings` of `claude` each name something to run, so either
+rule would let the session run any command without asking.
 
 ## Flags
 

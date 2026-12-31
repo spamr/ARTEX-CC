@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -57,7 +58,7 @@ func fakeClaudeLogin(args []string) int {
 	}
 	port := ln.Addr().(*net.TCPAddr).Port
 	redirect := "http://localhost:" + strconv.Itoa(port) + "/callback"
-	authorize := "https://claude.example/oauth/authorize?code=true&code_challenge=c&redirect_uri=" + url.QueryEscape(redirect) + "&state=" + fakeLoginState
+	authorize := os.Getenv("FAKE_CLAUDE_ORIGIN") + "/oauth/authorize?code=true&code_challenge=c&redirect_uri=" + url.QueryEscape(redirect) + "&state=" + fakeLoginState
 	if err := exec.Command(os.Getenv("BROWSER"), authorize).Run(); err != nil {
 		return 1
 	}
@@ -84,7 +85,7 @@ func fakeClaudeLoginBin(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return writeFakeClaude(t, "ARTEX_FAKE_CLAUDE_LOGIN=1 exec '"+exe+"' \"$@\"\n")
+	return writeFakeClaude(t, "ARTEX_FAKE_CLAUDE_LOGIN=1 FAKE_CLAUDE_ORIGIN=${FAKE_CLAUDE_ORIGIN:-https://claude.com} exec '"+exe+"' \"$@\"\n")
 }
 
 func newTestLoginRunner(t *testing.T, relay bool) (*ClaudeLoginRunner, *ClaudeAccounts) {
@@ -248,13 +249,12 @@ func TestClaudeLoginToken(t *testing.T) {
 
 func TestClaudeLoginSidecarForwarding(t *testing.T) {
 	r, _ := newTestLoginRunner(t, false)
-	sidecar := httptest.NewServer(ClaudeLoginHandler(r, "right-token"))
-	t.Cleanup(sidecar.Close)
+	socket := serveClaudeLoginSocket(t, ClaudeLoginHandler(r, "right-token"))
 
-	if _, err := NewClaudeLoginClient(sidecar.URL, "wrong-token").Status(context.Background()); err == nil || !strings.Contains(err.Error(), "unauthorized") {
+	if _, err := NewClaudeLoginClient(socket, "wrong-token").Status(context.Background()); err == nil || !strings.Contains(err.Error(), "unauthorized") {
 		t.Errorf("wrong token = %v", err)
 	}
-	c := NewClaudeLoginClient(sidecar.URL, "right-token")
+	c := NewClaudeLoginClient(socket, "right-token")
 	if _, err := c.Start(context.Background(), ClaudeLoginRequest{}); err == nil || !strings.Contains(err.Error(), "label") {
 		t.Errorf("invalid start = %v", err)
 	}
@@ -273,8 +273,101 @@ func TestClaudeLoginSidecarForwarding(t *testing.T) {
 		t.Errorf("cancel = %+v, %v", st, err)
 	}
 
-	unreachable := NewClaudeLoginClient("http://127.0.0.1:1", "t")
+	unreachable := NewClaudeLoginClient(filepath.Join(t.TempDir(), "none"), "t")
 	if _, err := unreachable.Status(context.Background()); err == nil || !strings.Contains(err.Error(), "not reachable") {
 		t.Errorf("unreachable = %v", err)
+	}
+}
+
+func serveClaudeLoginSocket(t *testing.T, h http.Handler) string {
+	t.Helper()
+	// Not t.TempDir, whose path can be too long for a socket.
+	dir, err := os.MkdirTemp("", "artex") //nolint:usetesting
+	if err != nil {
+		t.Fatal(err)
+	}
+	socket := filepath.Join(dir, "s")
+	ln, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewUnstartedServer(h)
+	srv.Listener.Close()
+	srv.Listener = ln
+	srv.Start()
+	t.Cleanup(func() {
+		srv.Close()
+		os.RemoveAll(dir) //nolint:errcheck
+	})
+	return socket
+}
+
+var badSignInURLs = []string{
+	"javascript:alert(1)//https://claude.com/?redirect_uri=http://localhost:1/",
+	"JaVaScRiPt:alert(1)",
+	"data:text/html,<script>alert(1)</script>",
+	"http://claude.com/oauth/authorize",
+	"https://claude.ai.evil.test/",
+	"https://claude.ai@evil.test/",
+	"https://user@claude.ai/",
+	"https://CLAUDE.AI.EVIL.TEST/",
+	"https://evil.test/claude.com",
+	"https://claude.com:8443/",
+	`https://evil.test\\@claude.com/`,
+	"//claude.com/",
+	" https://claude.com/",
+	"claude.com",
+}
+
+func TestCheckSignInURL(t *testing.T) {
+	for _, bad := range badSignInURLs {
+		if checkSignInURL(bad) == nil {
+			t.Errorf("accepted %q", bad)
+		}
+	}
+	for _, good := range []string{
+		"https://claude.com/cai/oauth/authorize?code=true&login_method=sso",
+		"https://platform.claude.com/oauth/authorize?code=true",
+		"HTTPS://Claude.AI/oauth/authorize",
+	} {
+		if err := checkSignInURL(good); err != nil {
+			t.Errorf("%q: %v", good, err)
+		}
+	}
+}
+
+func TestClaudeLoginRunnerRefusesOtherSignInHosts(t *testing.T) {
+	t.Setenv("FAKE_CLAUDE_ORIGIN", "https://claude.com.evil.test")
+	r, _ := newTestLoginRunner(t, false)
+	if _, err := r.Start(context.Background(), ClaudeLoginRequest{Label: "Work"}); err != nil {
+		t.Fatal(err)
+	}
+	if st := waitLoginState(t, r, ClaudeLoginFailed); st.URL != "" || !strings.Contains(st.Error, "not one of Anthropic's") {
+		t.Errorf("status = %+v", st)
+	}
+}
+
+func TestClaudeLoginClientChecksAnswers(t *testing.T) {
+	var answer string
+	status := http.StatusOK
+	socket := serveClaudeLoginSocket(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/elsewhere" {
+			t.Error("followed a redirect")
+		}
+		w.Header().Set("Location", "/elsewhere")
+		w.WriteHeader(status)
+		w.Write([]byte(answer)) //nolint:errcheck
+	}))
+	c := NewClaudeLoginClient(socket, "t")
+	for _, bad := range badSignInURLs {
+		data, _ := json.Marshal(ClaudeLoginStatus{ID: "x", State: ClaudeLoginWaiting, URL: bad})
+		answer = string(data)
+		if st, err := c.Status(context.Background()); err == nil || st.URL != "" || st.State != "" {
+			t.Errorf("%q: %+v, %v", bad, st, err)
+		}
+	}
+	status, answer = http.StatusTemporaryRedirect, "{}"
+	if _, err := c.Status(context.Background()); err == nil {
+		t.Error("a redirect was accepted")
 	}
 }

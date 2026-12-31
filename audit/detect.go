@@ -300,7 +300,7 @@ func (st *alertState) addHost(seed maphash.Seed, host string) {
 	}
 	st.hosts[h] = struct{}{}
 	if len(st.sample) < sampleHosts {
-		st.sample = append(st.sample, host)
+		st.sample = append(st.sample, CutHost(host))
 	}
 }
 

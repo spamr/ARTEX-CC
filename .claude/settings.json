@@ -4,8 +4,7 @@
       "Bash(go build ./...)",
       "Bash(go test ./...)",
       "Bash(go vet ./...)",
-      "Bash(go mod tidy)",
-      "Bash(claude --print --dangerously-skip-permissions:*)"
+      "Bash(go mod tidy)"
     ]
   }
 }

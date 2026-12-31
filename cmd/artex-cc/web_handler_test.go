@@ -15,8 +15,12 @@ import (
 
 func TestWebHandler(t *testing.T) {
 	mcp := bearerAuth("s3cret", mcpserver.New(tools.NewRegistry()).StreamableHTTP())
-	restAPI := api.New(nil, nil, 1, 1, api.WithDataDir(t.TempDir())).Handler()
-	srv := httptest.NewServer(webHandler(mcp, restAPI, http.NotFoundHandler()))
+	restAPI := api.New(nil, nil, 1, 1, api.WithDataDir(t.TempDir()), api.WithAuthRequired(true))
+	setupToken, err := restAPI.IssueSetupToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(webHandler(mcp, restAPI.Handler(), http.NotFoundHandler()))
 	t.Cleanup(srv.Close)
 	addr := strings.TrimPrefix(srv.URL, "http://")
 
@@ -25,7 +29,7 @@ func TestWebHandler(t *testing.T) {
 	}
 
 	post := func(origin, fetchSite string) *http.Response {
-		req, _ := http.NewRequest("POST", srv.URL+"/api/auth/init", strings.NewReader(`{"password":"correct horse battery"}`))
+		req, _ := http.NewRequest("POST", srv.URL+"/api/auth/init", strings.NewReader(`{"password":"correct horse battery","setup_token":"`+setupToken+`"}`))
 		req.Header.Set("Content-Type", "text/plain")
 		if origin != "" {
 			req.Header.Set("Origin", origin)
@@ -43,8 +47,22 @@ func TestWebHandler(t *testing.T) {
 	if resp := post("http://localhost:1", "same-site"); resp.StatusCode != http.StatusForbidden {
 		t.Errorf("cross-origin api write: %d", resp.StatusCode)
 	}
-	if resp := post(srv.URL, "same-origin"); resp.StatusCode == http.StatusForbidden {
-		t.Errorf("same-origin api write refused")
+	if resp := post(srv.URL, "same-origin"); resp.StatusCode != http.StatusOK {
+		t.Errorf("same-origin api write: %d", resp.StatusCode)
+	}
+
+	// Links from other sites into the UI work, its API is out of their reach.
+	for path, want := range map[string]int{"/": 200, "/findings?id=3": 200, "/mcp": 401, "/api/auth/status": 403} {
+		req, _ := http.NewRequest("GET", srv.URL+path, nil)
+		req.Header.Set("Sec-Fetch-Site", "cross-site")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != want {
+			t.Errorf("cross-site GET %s: %d, want %d", path, resp.StatusCode, want)
+		}
 	}
 
 	for _, path := range []string{"/", "/api/auth/status", "/mcp"} {

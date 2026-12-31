@@ -64,3 +64,28 @@ func TestDeleteEngagementGuardFollowsSwitch(t *testing.T) {
 		t.Errorf("store deleted %v, want only engagement 3", st.deleted)
 	}
 }
+
+type ownExplorationStore struct{ deleteGuardStore }
+
+func (*ownExplorationStore) GetEngagement(_ context.Context, id int64) (*tools.EngagementDetail, error) {
+	return &tools.EngagementDetail{EngagementSummary: tools.EngagementSummary{ID: id, ExplorationID: 100 + id, Goal: "goal"}}, nil
+}
+
+func TestSwitchResultNamesTheServedEngagement(t *testing.T) {
+	t.Parallel()
+	st := &ownExplorationStore{}
+	reg := tools.NewRegistry()
+	tools.RegisterAll(reg, st, 1, 1)
+	srv := New(reg, WithEngagement(st, 1, 1))
+	for id, away := range map[string]bool{"2": true, "1": false} {
+		got, isErr := callTextArgs(t, srv, "switch_engagement", `{"task_id":`+id+`}`)
+		if isErr {
+			t.Fatalf("switch_engagement: %s", got)
+		}
+		for _, want := range []string{"serve started with engagement 1,", "entries of engagement 2 that wait for approval are not listed", "set task_id to 2 and exploration_id to 102 in .artex.json and restart serve", "agent_scope_auto_approve and end_time in that file then apply to engagement 2"} {
+			if strings.Contains(got, want) != away {
+				t.Errorf("switch to %s = %q, want %q in it: %v", id, got, want, away)
+			}
+		}
+	}
+}

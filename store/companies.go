@@ -89,11 +89,12 @@ func (s *Store) GetOrCreateCompany(ctx context.Context, name, logo string) (int6
 	return id, err
 }
 
-// AddCompanyScope records an agent's scope lines for a company. While the
-// company is part of an enforced task scope, its new domain, IP and CIDR
-// lines are pending until the operator approves them, or enforced and marked
-// auto_approved when only the engagement that opted in to agent scope
-// auto-approve enforces the company.
+// AddCompanyScope records an agent's scope lines for a company. While a task's
+// scope names the company, and always without SetFirstScopeCallWhole, its new
+// domain, IP and CIDR lines are pending until the operator approves them, or
+// enforced and marked auto_approved when only the engagement that opted in to
+// agent scope auto-approve names the company. pending counts the lines that
+// wait, those already waiting included.
 func (s *Store) AddCompanyScope(ctx context.Context, companyID int64, lines []string, reason string) (added, pending, invalid int, errors []string, err error) {
 	tx, err := s.BeginTx(ctx, nil)
 	if err != nil {
@@ -150,7 +151,18 @@ func (s *Store) AddCompanyScope(ctx context.Context, companyID int64, lines []st
 			return added, pending, invalid, errors, insertErr
 		}
 		added++
-		if n, _ := res.RowsAffected(); n > 0 && hold && parsed.Kind != "keyword" {
+		if parsed.Kind == "keyword" {
+			continue
+		}
+		waits := hold
+		if n, _ := res.RowsAffected(); n == 0 {
+			if err := tx.QueryRowContext(ctx,
+				`SELECT pending FROM company_scope WHERE company_id = $1 AND (domain = $2 OR net = $3::cidr)`,
+				companyID, nilIfEmpty(parsed.Domain), nilIfEmpty(parsed.Net)).Scan(&waits); err != nil {
+				return added, pending, invalid, errors, err
+			}
+		}
+		if waits {
 			pending++
 		}
 	}
@@ -162,10 +174,10 @@ func classifyScopeLine(line string) string {
 	if _, _, err := net.ParseCIDR(line); err == nil {
 		return "cidr"
 	}
-	if net.ParseIP(line) != nil {
+	if ipRuleNet(line) != "" {
 		return "ip"
 	}
-	if !strings.ContainsAny(line, " \t") && strings.Contains(line, ".") {
+	if !strings.ContainsAny(line, " \t") && (strings.Contains(line, ".") || strings.Contains(line, "://")) {
 		return "domain"
 	}
 	return "keyword"
@@ -198,23 +210,18 @@ func ParseScopeLine(kind, value string) (*ScopeRule, error) {
 	r := &ScopeRule{Kind: kind, Raw: value}
 	switch kind {
 	case "domain":
-		d := strings.ToLower(strings.TrimSuffix(value, "."))
-		if base := strings.TrimPrefix(d, "*."); base == "" || strings.ContainsAny(base, " \t/*") {
-			return nil, fmt.Errorf("invalid domain: %s", value)
+		d := domainRuleHost(value)
+		if d == "" {
+			return nil, fmt.Errorf("invalid domain: %s (give a domain such as example.com, a wildcard such as *.example.com, or a URL)", value)
 		}
 		if err := checkDomainRule(d); err != nil {
 			return nil, err
 		}
 		r.Domain = d
 	case "ip":
-		ip := net.ParseIP(value)
-		if ip == nil {
+		r.Net = ipRuleNet(value)
+		if r.Net == "" {
 			return nil, fmt.Errorf("invalid IP: %s", value)
-		}
-		if ip.To4() != nil {
-			r.Net = value + "/32"
-		} else {
-			r.Net = value + "/128"
 		}
 	case "cidr":
 		p, err := netip.ParsePrefix(value)

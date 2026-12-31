@@ -102,9 +102,9 @@ export interface ClaudeLoginStatus {
 
 export interface ClaudeLoginInfo {
   // local: the server runs claude itself; sidecar: the Docker claude-login
-  // service does; unavailable: neither, for the reason given.
+  // service does; unavailable: the platform supports neither.
   mode: 'local' | 'sidecar' | 'unavailable'
-  reason?: 'container' | 'unsupported'
+  reason?: 'unsupported'
   error?: string
   login: ClaudeLoginStatus
 }
@@ -113,6 +113,17 @@ export const claudeLoginKey = ['claude-login'] as const
 
 // The ports the claude-login service publishes for claude's callback.
 export const CALLBACK_PORTS = '54545-54554'
+
+// Keep in step with claudeSignInHosts in api/claude_login.go.
+const SIGN_IN_HOSTS = ['claude.com', 'claude.ai', 'platform.claude.com', 'console.anthropic.com', 'claude.fedstart.com']
+
+// A sign-in address becomes the location of a tab this page opened, where a
+// javascript: address would run as this page.
+export function signInURL(raw: string | undefined): string | undefined {
+  if (!raw || !URL.canParse(raw)) return undefined
+  const u = new URL(raw)
+  return u.protocol === 'https:' && !u.username && !u.password && SIGN_IN_HOSTS.includes(u.host) ? u.href : undefined
+}
 
 export function getClaudeLogin() {
   return request<ClaudeLoginInfo>('/api/claude/login')

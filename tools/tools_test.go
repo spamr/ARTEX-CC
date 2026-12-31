@@ -187,6 +187,14 @@ func (m *mockStore) DeleteScopeEntry(_ context.Context, _ int64, _ string, _ int
 	return nil
 }
 
+func (m *mockStore) AddTaskScopes(_ context.Context, _ int64, entries []ScopeInput, _, _ string) ([]ScopeResult, error) {
+	out := make([]ScopeResult, len(entries))
+	for i, e := range entries {
+		out[i].Rule = e.Value
+	}
+	return out, nil
+}
+
 func (m *mockStore) AddTaskScope(_ context.Context, _ int64, _, _, _, _ string) (bool, error) {
 	return false, nil
 }

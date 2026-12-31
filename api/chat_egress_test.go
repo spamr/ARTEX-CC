@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/SREsAreHumanToo/ARTEX-CC/audit"
+	"github.com/SREsAreHumanToo/ARTEX-CC/internal/hostname"
 	"github.com/SREsAreHumanToo/ARTEX-CC/tools"
 )
 
@@ -59,6 +60,7 @@ COMMIT
 	}
 	want6 := `*filter
 :ARTEX-EXEC - [0:0]
+-A ARTEX-EXEC -m addrtype ! --src-type LOCAL -j DROP
 -A ARTEX-EXEC -o lo -j RETURN
 -A ARTEX-EXEC -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN
 -A ARTEX-EXEC -d 2001:db8::53/128 -p udp --dport 53 -j RETURN
@@ -102,11 +104,12 @@ func TestEgressRulesClosedPorts(t *testing.T) {
 	closed := closedPorts{all: []uint16{5432}, base: []uint16{9400}, baseUID: 10001}
 	for _, tc := range []struct {
 		v6     bool
+		forged string
 		reject string
-	}{{false, "icmp-admin-prohibited"}, {true, "icmp6-adm-prohibited"}} {
+	}{{false, "", "icmp-admin-prohibited"}, {true, "-A ARTEX-EXEC -m addrtype ! --src-type LOCAL -j DROP\n", "icmp6-adm-prohibited"}} {
 		want := `*filter
 :ARTEX-EXEC - [0:0]
--A ARTEX-EXEC -p tcp --dport 5432 -m addrtype --dst-type LOCAL -j REJECT --reject-with tcp-reset
+` + tc.forged + `-A ARTEX-EXEC -p tcp --dport 5432 -m addrtype --dst-type LOCAL -j REJECT --reject-with tcp-reset
 -A ARTEX-EXEC -p tcp --dport 9400 -m owner --uid-owner 10001 -m addrtype --dst-type LOCAL -j REJECT --reject-with tcp-reset
 -A ARTEX-EXEC -o lo -j RETURN
 -A ARTEX-EXEC -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN
@@ -1278,5 +1281,17 @@ func TestExecFirewallThrottlesStaleRemovalWarnings(t *testing.T) {
 	}
 	if _, err := ff.Update(nil); err != nil || len(ff.warnings) != 4 {
 		t.Errorf("%d warnings after the minute, %v", len(ff.warnings), err)
+	}
+}
+
+func TestScopeEgressLooksUpTheNameChecked(t *testing.T) {
+	var asked []string
+	rules := []tools.ScopeRule{{Kind: "root_domain", Value: "Bücher.example."}, {Kind: "subdomain", Value: "*.İstanbul.example"}, {Kind: "root_domain", Value: "my_app.example"}}
+	NewScopeEgress(true, nil).Allow(context.Background(), rules, func(_ context.Context, name string) ([]netip.Addr, error) {
+		asked = append(asked, name)
+		return nil, nil
+	})
+	if want := []string{"xn--bcher-kva.example", hostname.ASCII("İstanbul.example"), "my_app.example"}; !slices.Equal(asked, want) {
+		t.Errorf("looked up %q, want %q", asked, want)
 	}
 }

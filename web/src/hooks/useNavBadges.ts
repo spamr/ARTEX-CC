@@ -37,7 +37,7 @@ export function useNavBadges(): Record<string, NavBadge | undefined> {
       description: `${engagement.findings_total} recorded${urgent ? ', some critical or high' : ''}`,
     }
   }
-  const pendingScope = scopeError ? 0 : (scopeEntries?.filter((e) => e.pending).length ?? 0)
+  const pendingScope = scopeError ? 0 : (scopeEntries?.filter((e) => e.pending && !e.with_company).length ?? 0)
   if (pendingScope > 0) {
     badges.scope = { count: pendingScope, urgent: true, description: `${pendingScope} awaiting approval` }
   }

@@ -2,6 +2,7 @@ package tools
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -135,5 +136,43 @@ func TestRunDroppedNoNewPrivs(t *testing.T) {
 		if got := strings.Join(strings.Fields(out.String()), " "); got != want {
 			t.Errorf("noNewPrivs %v: got %q, want %q", nnp, got, want)
 		}
+	}
+}
+
+// TestRunDroppedReportsFailedStart checks that a command the drop helper
+// could not run is an error of its own, not a command's exit status 126.
+func TestRunDroppedReportsFailedStart(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("needs root to drop to another uid")
+	}
+	err := runDropped(exec.CommandContext(t.Context(), "/nonexistent"), 65534, 65534, true)
+	if !errors.Is(err, errNotStarted) || !strings.Contains(err.Error(), "no such file") {
+		t.Errorf("runDropped of a missing program = %v, want errNotStarted with the reason", err)
+	}
+	err = runDropped(exec.CommandContext(t.Context(), "/bin/sh", "-c", strings.Repeat("x", 140000)), 65534, 65534, true)
+	if err == nil || err.Error() != "fork/exec /bin/sh: argument list too long" {
+		t.Errorf("runDropped of a long command = %v, want an error naming the shell", err)
+	}
+	err = runDropped(exec.CommandContext(t.Context(), "sh", "-c", "exit 126"), 65534, 65534, true)
+	if err == nil || errors.Is(err, errNotStarted) {
+		t.Errorf("runDropped of exit 126 = %v, want its exit status", err)
+	}
+}
+
+// TestRunDroppedIdentity checks what a dropped command is left with.
+func TestRunDroppedIdentity(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("needs root to drop to another uid")
+	}
+	cmd := exec.CommandContext(t.Context(), "sh", "-c", "grep -E '^(Uid|Gid|Groups|Cap(Inh|Prm|Eff|Bnd|Amb)):' /proc/self/status; echo $A; env | grep -c SECRET")
+	cmd.Env = []string{"PATH=/usr/bin:/bin", "A=1"}
+	t.Setenv("SECRET", "x")
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	_ = runDropped(cmd, 65534, 65533, true)
+	want := "Uid: 65534 65534 65534 65534 Gid: 65533 65533 65533 65533 Groups: " +
+		"CapInh: 0000000000000000 CapPrm: 0000000000000000 CapEff: 0000000000000000 CapBnd: 0000000000002000 CapAmb: 0000000000000000 1 0"
+	if got := strings.Join(strings.Fields(out.String()), " "); got != want {
+		t.Errorf("got  %s\nwant %s", got, want)
 	}
 }

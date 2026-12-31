@@ -102,3 +102,12 @@ describe('DetailDrawer reopen', () => {
     expect(screen.getByText(/Superseded: intent #7 was reopened/)).toBeInTheDocument()
   })
 })
+
+describe('DetailDrawer values', () => {
+  it('indents ordinary values and writes deep ones on one line', () => {
+    const deep = '['.repeat(1000) + ']'.repeat(1000)
+    renderDrawer({ id: 1, kind: 'fact', state: 'open', payload: { small: { a: [1] }, deep: JSON.parse(deep) } })
+    expect(screen.getByText('small').nextElementSibling!.textContent).toBe(JSON.stringify({ a: [1] }, null, 2))
+    expect(screen.getByText('deep').nextElementSibling!.textContent).toBe(deep)
+  })
+})

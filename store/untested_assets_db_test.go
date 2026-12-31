@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/SREsAreHumanToo/ARTEX-CC/internal/hostname"
 	"github.com/SREsAreHumanToo/ARTEX-CC/tools"
 )
 
@@ -39,7 +40,7 @@ func recordAssets(t *testing.T, s *Store, taskID int64, items ...tools.AssetInpu
 
 func TestListUntestedAssetsByScopeKind(t *testing.T) {
 	t.Parallel()
-	s := testDB(t)
+	s := wholeCallStore(testDB(t))
 	ctx := context.Background()
 
 	base := fmt.Sprintf("untested%d.example", time.Now().UnixNano())
@@ -130,7 +131,7 @@ func TestListUntestedAssetsHostForms(t *testing.T) {
 	n := time.Now().UnixNano()
 	domain := fmt.Sprintf("forms%d.example", n)
 	unicode := fmt.Sprintf("bücher%d.example", n)
-	punycode := asciiHost(unicode)
+	punycode := hostname.ASCII(unicode)
 	if punycode == unicode {
 		t.Fatalf("no punycode form of %q", unicode)
 	}
@@ -207,6 +208,26 @@ func TestListUntestedAssetsIgnoresUnenforcedScope(t *testing.T) {
 	}
 	if got := untestedLabels(t, s, taskID, ""); !slices.Equal(got, []string{in, held}) {
 		t.Errorf("after approval: got %q, want %q and %q", got, in, held)
+	}
+}
+
+// An asset whose only host cannot be read is listed only where every host is
+// in scope, as check_scope answers for it.
+func TestListUntestedAssetsUnreadableURL(t *testing.T) {
+	t.Parallel()
+	s := testDB(t)
+	taskID, _ := testEngagement(t, s, "untested unreadable")
+	base := fmt.Sprintf("unreadable%d.example", taskID)
+	in, unreadable := "https://"+base+"/", fmt.Sprintf("/login/%d", taskID)
+	recordAssets(t, s, taskID,
+		tools.AssetInput{Type: AssetService, URL: in},
+		tools.AssetInput{Type: AssetService, URL: unreadable})
+	if got := untestedLabels(t, s, taskID, ""); !slices.Equal(got, []string{unreadable, in}) {
+		t.Errorf("without scope entries: got %q, want both", got)
+	}
+	addScope(t, s, taskID, "root_domain", base, "manual")
+	if got := untestedLabels(t, s, taskID, ""); !slices.Equal(got, []string{in}) {
+		t.Errorf("got %q, want only %q", got, in)
 	}
 }
 

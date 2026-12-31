@@ -32,6 +32,7 @@ func TestRequestheadersSeparatesPlainHTTPHostChange(t *testing.T) {
 		{"same host, other case", http.MethodGet, "http://A.Example/x", "a.example:80", false, false},
 		{"first request, nothing dialed", http.MethodGet, "http://b.example/x", "", false, false},
 		{"inside a TLS tunnel", http.MethodGet, "https://b.example/x", "a.example:443", true, false},
+		{"http:// URL inside a TLS tunnel", http.MethodGet, "http://b.example/x", "a.example:443", true, true},
 		{"CONNECT", http.MethodConnect, "//b.example:443", "a.example:80", false, false},
 	} {
 		u, err := url.Parse(c.rawURL)

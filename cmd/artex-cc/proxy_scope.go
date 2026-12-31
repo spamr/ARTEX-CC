@@ -40,7 +40,10 @@ func (p *proxyScope) refresh(ctx context.Context) error {
 	}
 	open := sc.Open()
 	p.set(func(host string) traffic.ScopeCheck {
-		if task() != id {
+		if active := task(); active != id {
+			if top := sc.Ceiling(); top != nil && !top.Check(host).InScope {
+				return traffic.ScopeCheck{Near: top.Near(host), Engagement: active}
+			}
 			return traffic.ScopeCheck{Stale: true}
 		}
 		c := sc.Check(host)

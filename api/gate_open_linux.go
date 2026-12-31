@@ -2,7 +2,9 @@ package api
 
 import (
 	"errors"
+	"os"
 	"runtime"
+	"strconv"
 
 	"golang.org/x/sys/unix"
 )
@@ -36,4 +38,16 @@ func asExecutor(uid, gid int, fn func() error) error {
 		ch <- fn()
 	}()
 	return <-ch
+}
+
+// realPath is path with its symlinks resolved, by the kernel, which stops
+// after 40 and takes milliseconds where filepath.EvalSymlinks takes seconds
+// for links through deep directories.
+func realPath(path string) (string, error) {
+	fd, err := unix.Open(path, unix.O_PATH|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return "", err
+	}
+	defer unix.Close(fd) //nolint:errcheck // opened only for its name
+	return os.Readlink("/proc/self/fd/" + strconv.Itoa(fd))
 }

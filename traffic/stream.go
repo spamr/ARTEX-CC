@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/url"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -35,17 +36,21 @@ const (
 	// maxStreamInline is the inline threshold for message payloads: anything
 	// longer spills to the blob store, so a page of 200 rows stays bounded.
 	maxStreamInline = streamPreview
+	// maxStreamName is how much of an event's name, and of its id, is recorded
+	// and shown.
+	maxStreamName = 1024
 )
 
 // streamState tracks one live stream. mu serializes the two WebSocket forwarding
 // goroutines, which both fire WebSocketMessage on the same flow.
 type streamState struct {
-	mu       sync.Mutex
-	id       string // exchange id; "" when the stream could not be recorded
-	kind     string // "websocket" | "sse"
-	consumed int    // library messages/events already handled
-	seq      int64
-	stored   int
+	mu     sync.Mutex
+	id     string     // exchange id; "" when the stream is not recorded or has ended
+	kind   string     // "websocket" | "sse"
+	tap    *sseTap    // SSE only
+	parser *sseParser // SSE only
+	seq    int64
+	stored int
 	// storedBytes counts what the kept messages occupy: the payload after
 	// truncation, plus the inline preview spill keeps for a spilled payload.
 	storedBytes  int64
@@ -69,70 +74,109 @@ type streamRow struct {
 	payload   []byte // kept bytes (after maxStreamPayload truncation)
 	truncated bool
 	ctype     string // content type handed to spill for the binary check
+	lost      bool   // only size is known: counted as dropped
 }
 
 func (s *sink) WebSocketStart(f *mproxy.Flow) {
+	endHandshake(f.ConnContext)
+	s.limitWebSocket(f)
 	if !s.t.anthropicOwns(f) {
 		s.startStream(f, "websocket")
 	}
 }
 
+// SSEStart rewrites the head of a target's event stream and starts its
+// recorder, which ends with the flow: go-mitmproxy stops reading without a hook
+// when the client leaves.
 func (s *sink) SSEStart(f *mproxy.Flow) {
-	if !s.t.anthropicOwns(f) {
-		s.startStream(f, "sse")
+	if s.t.anthropicOwns(f) {
+		return
+	}
+	st, start := s.prepareStream(f, "sse")
+	st.tap, st.parser = newSSETap(&s.t.recorders), newSSEParser(maxStreamPayload, false)
+	if !s.t.goRecord(f, st.tap, func() { cutClient(f) }, func() { s.recordSSE(f, st, start) }, func() { s.abandonStream(f) }) {
+		s.takeStream(f)
+		cutClient(f)
+	}
+}
+
+// cutClient closes the connection of f's client, which ends the flow.
+func cutClient(f *mproxy.Flow) {
+	if cc := f.ConnContext; cc != nil && cc.ClientConn != nil && cc.ClientConn.Conn != nil {
+		_ = cc.ClientConn.Conn.Close()
 	}
 }
 
 func (s *sink) WebSocketMessage(f *mproxy.Flow) {
 	st := s.stream(f)
-	if st == nil || f.WebSocket == nil {
-		return
+	if st != nil {
+		st.mu.Lock()
+		defer st.mu.Unlock()
 	}
-	st.mu.Lock()
-	defer st.mu.Unlock()
-	s.t.persistStream(st, wsMessagesSince(f.WebSocket, st))
-}
-
-func (s *sink) SSEMessage(f *mproxy.Flow) {
-	st := s.stream(f)
-	if st == nil || f.SSE == nil {
-		return
+	msgs := takeMessages(f.WebSocket)
+	s.countMessages(f, msgs)
+	if st != nil {
+		s.t.persistStream(st, messageRows(msgs, st))
 	}
-	st.mu.Lock()
-	defer st.mu.Unlock()
-	s.t.persistStream(st, sseEventsSince(f.SSE, st))
 }
 
 func (s *sink) WebSocketEnd(f *mproxy.Flow) {
-	v, ok := s.streams.LoadAndDelete(f)
-	if !ok {
+	msgs, lost := takeMessages(f.WebSocket), s.lostMessages(f)
+	st := s.takeStream(f)
+	if st == nil {
 		return
 	}
-	st := v.(*streamState)
 	st.mu.Lock()
 	defer st.mu.Unlock()
-	if f.WebSocket != nil {
-		s.t.persistStream(st, wsMessagesSince(f.WebSocket, st))
+	for _, r := range lost {
+		if r.direction == "c2s" {
+			st.reqBytes += int64(r.size)
+		} else {
+			st.respBytes += int64(r.size)
+		}
 	}
-	s.t.finishStream(st)
+	s.t.persistStream(st, append(messageRows(msgs, st), lost...))
+	s.t.endStream(st)
 }
 
-func (s *sink) SSEEnd(f *mproxy.Flow) {
-	if s.t.anthropicOwns(f) {
-		s.t.finishAnthropicSSE(f)
-		return
+func (s *sink) recordSSE(f *mproxy.Flow, st *streamState, start func()) {
+	start()
+	keep := func(events []sseEvent, size int) {
+		st.mu.Lock()
+		defer st.mu.Unlock()
+		rows, late := eventRows(events, st), s.t.recorders.late()
+		for i := range rows {
+			rows[i].lost = late
+		}
+		if !s.t.persistStream(st, rows) || late {
+			s.t.recorders.lost.Add(int64(size))
+		}
 	}
-	v, ok := s.streams.LoadAndDelete(f)
-	if !ok {
-		return
-	}
-	st := v.(*streamState)
+	st.tap.record(f.Done(), nil, func(p []byte) { keep(st.parser.feed(p), len(p)) })
+	keep(st.parser.finish(), 0)
+	s.takeStream(f)
 	st.mu.Lock()
 	defer st.mu.Unlock()
-	if f.SSE != nil {
-		s.t.persistStream(st, sseEventsSince(f.SSE, st))
+	s.t.endStream(st)
+}
+
+// abandonStream drops f's stream after a panic, so that nothing keeps it.
+func (s *sink) abandonStream(f *mproxy.Flow) {
+	if st := s.takeStream(f); st != nil {
+		s.t.wmu.Lock()
+		defer s.t.wmu.Unlock()
+		delete(s.t.live, st.id)
 	}
-	s.t.finishStream(st)
+}
+
+// takeStream returns the state of f's stream to the one caller that ends it,
+// and nil to any other.
+func (s *sink) takeStream(f *mproxy.Flow) *streamState {
+	v, ok := s.streams.LoadAndDelete(f)
+	if !ok {
+		return nil
+	}
+	return v.(*streamState)
 }
 
 func (s *sink) stream(f *mproxy.Flow) *streamState {
@@ -143,36 +187,44 @@ func (s *sink) stream(f *mproxy.Flow) *streamState {
 	return v.(*streamState)
 }
 
-// startStream registers the flow before recording its exchange, so a message
-// hook racing the start waits on st.mu instead of being dropped.
 func (s *sink) startStream(f *mproxy.Flow, kind string) {
-	st := &streamState{kind: kind}
-	st.mu.Lock()
-	defer st.mu.Unlock()
+	_, start := s.prepareStream(f, kind)
+	start()
+}
+
+// prepareStream registers f's stream and applies the rewrite rules to its head.
+// start records the exchange; it writes to the store and changes nothing the
+// client gets.
+func (s *sink) prepareStream(f *mproxy.Flow, kind string) (st *streamState, start func()) {
+	st = &streamState{kind: kind}
 	s.streams.Store(f, st)
 	if f.Request == nil || f.Request.URL == nil || (kind == "sse" && f.Response == nil) {
-		return
+		return st, func() {}
 	}
 	rq, rs, lines, res := s.rewriteStream(f, kind)
 	rq.attr = s.t.attributionOf(f)
 	rq.egress = egressOf(f)
-	id, err := s.t.recordStreamStart(rq, rs, kind, lines)
 	s.applyStreamResponse(f, res)
-	if err != nil {
-		var re *recordError
-		errors.As(err, &re)
-		if rewritten, ruleIDs := appliedRules(lines); rewritten {
-			slog.Error("failed to record rewritten stream", "kind", kind, "host", f.Request.URL.Hostname(), "step", re.step, "rules", ruleIDs)
+	return st, func() {
+		st.mu.Lock()
+		defer st.mu.Unlock()
+		id, err := s.t.recordStreamStart(rq, rs, kind, lines)
+		if err != nil {
+			var re *recordError
+			errors.As(err, &re)
+			if rewritten, ruleIDs := appliedRules(lines); rewritten {
+				slog.Error("failed to record rewritten stream", "kind", kind, "host", f.Request.URL.Hostname(), "step", re.step, "rules", ruleIDs)
+				return
+			}
+			slog.Error("failed to record stream", "kind", kind, "host", f.Request.URL.Hostname(), "url", redactedURL(f.Request.URL), "step", re.step, "err", re.err)
 			return
 		}
-		slog.Error("failed to record stream", "kind", kind, "host", f.Request.URL.Hostname(), "url", redactedURL(f.Request.URL), "step", re.step, "err", re.err)
-		return
+		st.id = id
+		if kind == "sse" {
+			st.reqBytes = int64(len(rq.body))
+		}
+		s.t.emitStreamStart(id, rq, rs, kind, f.StartTime)
 	}
-	st.id = id
-	if kind == "sse" {
-		st.reqBytes = int64(len(rq.body))
-	}
-	s.t.emitStreamStart(id, rq, rs, kind, f.StartTime)
 }
 
 // recordError names the step of a recording that failed. Its text is the step
@@ -186,11 +238,11 @@ func (e *recordError) Error() string { return e.step + ": " + e.err.Error() }
 func (e *recordError) Unwrap() error { return e.err }
 
 // libMutex returns the unexported mu sync.Mutex that go-mitmproxy holds while it
-// appends to WebSocketData.Messages / SSEData.Events. The library exposes no
-// accessor, and the two WebSocket goroutines append concurrently, so reading the
-// slice without that lock is a data race. Reaching a private field ties this to
-// the pinned go-mitmproxy v1.9.2: TestLibMutexFound is the upgrade guard. Nil
-// when the field is absent, and then nothing is read (see lockLib).
+// appends to WebSocketData.Messages. The library exposes no accessor, and the
+// two WebSocket goroutines append concurrently, so touching the slice without
+// that lock is a data race. Reaching a private field ties this to the pinned
+// go-mitmproxy: TestLibMutexFound is the upgrade guard. Nil when the field is
+// absent, and then nothing is read (see lockLib).
 func libMutex(v any) *sync.Mutex {
 	rv := reflect.ValueOf(v)
 	if rv.Kind() != reflect.Pointer || rv.IsNil() {
@@ -219,26 +271,26 @@ func lockLib(v any) (unlock func(), ok bool) {
 	return mu.Unlock, true
 }
 
-// wsMessagesSince returns every WebSocket message appended since the last call,
-// in the library's order, so each is handled exactly once whichever goroutine's
-// hook gets there first. The library slice itself is never modified.
-func wsMessagesSince(ws *mproxy.WebSocketData, st *streamState) []streamRow {
+// takeMessages returns the WebSocket messages the library added since the last
+// call, in its order, and clears them from the flow, which would otherwise hold
+// every message of the connection until it closes.
+func takeMessages(ws *mproxy.WebSocketData) []*mproxy.WebSocketMessage {
+	if ws == nil {
+		return nil
+	}
 	unlock, ok := lockLib(ws)
 	if !ok {
 		return nil
 	}
+	defer unlock()
 	msgs := ws.Messages
-	if st.consumed > len(msgs) {
-		st.consumed = len(msgs)
-	}
-	fresh := append([]*mproxy.WebSocketMessage(nil), msgs[st.consumed:]...)
-	st.consumed = len(msgs)
-	unlock()
-	rows := make([]streamRow, 0, len(fresh))
-	for _, m := range fresh {
-		if m == nil {
-			continue
-		}
+	ws.Messages = nil
+	return msgs
+}
+
+func messageRows(msgs []*mproxy.WebSocketMessage, st *streamState) []streamRow {
+	rows := make([]streamRow, 0, len(msgs))
+	for _, m := range msgs {
 		dir, ctype := "s2c", "text/plain; charset=utf-8"
 		if m.FromClient {
 			dir = "c2s"
@@ -254,27 +306,12 @@ func wsMessagesSince(ws *mproxy.WebSocketData, st *streamState) []streamRow {
 	return rows
 }
 
-// sseEventsSince is wsMessagesSince for Server-Sent Events.
-func sseEventsSince(sse *mproxy.SSEData, st *streamState) []streamRow {
-	unlock, ok := lockLib(sse)
-	if !ok {
-		return nil
-	}
-	events := sse.Events
-	if st.consumed > len(events) {
-		st.consumed = len(events)
-	}
-	fresh := append([]*mproxy.SSEEvent(nil), events[st.consumed:]...)
-	st.consumed = len(events)
-	unlock()
-	rows := make([]streamRow, 0, len(fresh))
-	for _, e := range fresh {
-		if e == nil {
-			continue
-		}
-		st.respBytes += int64(len(e.Raw))
-		rows = append(rows, streamRow{ts: e.Time.Unix(), direction: "s2c", event: e.Event, eventID: e.ID,
-			retry: e.Retry, size: len(e.Data), payload: []byte(e.Data), ctype: "text/event-stream"})
+func eventRows(events []sseEvent, st *streamState) []streamRow {
+	rows := make([]streamRow, 0, len(events))
+	for _, e := range events {
+		st.respBytes += int64(e.size)
+		rows = append(rows, streamRow{ts: e.at.Unix(), direction: "s2c", event: e.event, eventID: e.id,
+			retry: e.retry, size: e.dataSize, payload: e.data, truncated: e.truncated, ctype: "text/event-stream"})
 	}
 	return rows
 }
@@ -344,7 +381,7 @@ func (t *Traffic) recordStreamStart(rq requestView, rs responseView, kind string
 	}
 	who, tagValid, client := attributionArgs(rq.attr)
 	res, err := tx.Exec(`INSERT OR REPLACE INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path,identity,tag_valid,client_addr)
-VALUES(?,?,?,?,?,?,?,?,?,?,'',?,?,?)`, id, now.Unix(), host, method, tmpl, display, status, ct, len(rq.body), 0, who, tagValid, client)
+VALUES(?,?,?,?,?,?,?,?,?,?,'',?,?,?)`, id, now.Unix(), host, method, tmpl, display, status, storedField(ct), len(rq.body), 0, who, tagValid, client)
 	if err != nil {
 		return "", &recordError{"writing index", err}
 	}
@@ -380,10 +417,12 @@ VALUES(?,?,?,?,?,NULL,NULL)`, id, reqHead, reqB.inline, nullIfEmpty(reqB.hash), 
 // persistStream applies the per-message and per-exchange limits to rows and
 // writes what is kept. The first message past a per-exchange limit stores one
 // 'meta' row instead; nothing is stored after it. Caller holds st.mu. Errors are
-// logged: a recording failure never interrupts the stream.
-func (t *Traffic) persistStream(st *streamState, rows []streamRow) {
+// logged: a recording failure never interrupts the stream. It reports false when
+// a write failed while serve stops, which leaves no time to try again: its
+// messages then count as dropped.
+func (t *Traffic) persistStream(st *streamState, rows []streamRow) bool {
 	if st.id == "" || len(rows) == 0 {
-		return
+		return true
 	}
 	keep := make([]streamRow, 0, len(rows))
 	addMeta := false
@@ -393,7 +432,7 @@ func (t *Traffic) persistStream(st *streamState, rows []streamRow) {
 			r.truncated = true
 		}
 		cost := streamStoredCost(r)
-		if st.dropped || st.stored >= maxStreamMessages || st.storedBytes+cost > maxStreamBytes {
+		if r.lost || st.dropped || st.stored >= maxStreamMessages || st.storedBytes+cost > maxStreamBytes {
 			if !st.dropped {
 				st.dropped = true
 				addMeta = true
@@ -411,77 +450,109 @@ func (t *Traffic) persistStream(st *streamState, rows []streamRow) {
 		meta = streamMetaPayload(st)
 	}
 	if len(keep) == 0 && meta == nil {
-		return
+		return true
 	}
+	seq := st.seq
+	err := t.writeMessages(st, keep, meta)
+	if err != nil && t.recorders.finishing() {
+		for _, r := range keep {
+			st.droppedMsgs++
+			st.droppedBytes += int64(r.size)
+		}
+		st.stored -= len(keep)
+		if !st.dropped || addMeta {
+			st.dropped = true
+			if err := t.writeMessages(st, nil, streamMetaPayload(st)); err != nil {
+				slog.Error("failed to record stream limit marker", "exchange_id", st.id, "err", err)
+			}
+		}
+		return false
+	}
+	if err != nil && len(keep) > 1 {
+		// One at a time, so that a message that cannot be written takes no
+		// other with it.
+		st.seq = seq
+		for _, r := range keep {
+			if err := t.writeMessages(st, []streamRow{r}, nil); err != nil {
+				slog.Error("failed to record stream message", "exchange_id", st.id, "seq", st.seq, "err", err)
+			}
+		}
+		err = nil
+		if meta != nil {
+			err = t.writeMessages(st, nil, meta)
+		}
+	}
+	if err != nil {
+		slog.Error("failed to record stream messages", "exchange_id", st.id, "messages", len(keep), "err", err)
+	}
+	return true
+}
 
+// writeMessages stores rows and, when meta is set, the limit marker in one
+// transaction, or nothing. Caller holds st.mu.
+func (t *Traffic) writeMessages(st *streamState, rows []streamRow, meta []byte) error {
 	t.wmu.Lock()
 	defer t.wmu.Unlock()
 	if found, err := t.Exists(st.id); err == nil && !found {
-		slog.Warn("stream was deleted while open; its further messages are not recorded", "exchange_id", st.id)
-		delete(t.live, st.id)
-		st.id = ""
-		return
+		if st.id != "" {
+			slog.Warn("stream was deleted while open; its further messages are not recorded", "exchange_id", st.id)
+			delete(t.live, st.id)
+			st.id = ""
+		}
+		return nil
 	}
 	// Sequence numbers and blob writes come first, as in record(): blob writes are
 	// filesystem work and must not sit inside the SQLite transaction. Holding wmu
 	// keeps gcBlobs from collecting a blob before its reference is committed.
-	type preparedRow struct {
-		streamRow
-		seq  int64
-		body storedBody
-	}
-	prepared := make([]preparedRow, 0, len(keep))
-	for _, r := range keep {
+	first := st.seq + 1
+	bodies := make([]storedBody, len(rows))
+	for i, r := range rows {
 		st.seq++
-		prepared = append(prepared, preparedRow{streamRow: r, seq: st.seq, body: t.spillAt(r.payload, r.ctype, maxStreamInline)})
+		bodies[i] = t.spillAt(r.payload, r.ctype, maxStreamInline)
 	}
-	var metaSeq int64
 	if meta != nil {
 		st.seq++
-		metaSeq = st.seq
 	}
 
 	tx, err := t.db.Begin()
 	if err != nil {
-		slog.Error("failed to record stream messages", "exchange_id", st.id, "step", "begin tx", "err", err)
-		return
+		return fmt.Errorf("beginning transaction: %w", err)
 	}
 	defer tx.Rollback() //nolint:errcheck // no-op once committed
-	for _, p := range prepared {
-		inline := p.body.inline
+	for i, r := range rows {
+		seq, body := first+int64(i), bodies[i]
+		inline := body.inline
 		if inline == nil {
 			inline = []byte{}
 		}
 		if _, err := tx.Exec(`INSERT INTO stream_messages(exchange_id,seq,ts,direction,kind,event,event_id,retry,size,payload,payload_blob,truncated)
-VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`, st.id, p.seq, p.ts, p.direction, p.kind, p.event, p.eventID, p.retry, p.size,
-			inline, nullIfEmpty(p.body.hash), boolInt(p.truncated)); err != nil {
-			slog.Error("failed to record stream message", "seq", p.seq, "exchange_id", st.id, "err", err)
-			return
+VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`, st.id, seq, r.ts, r.direction, r.kind, r.event, r.eventID, r.retry, r.size,
+			inline, nullIfEmpty(body.hash), boolInt(r.truncated)); err != nil {
+			return fmt.Errorf("writing message %d: %w", seq, err)
 		}
-		if p.body.hash != "" {
-			if _, err := tx.Exec(`INSERT OR IGNORE INTO blob_refs(hash,exchange_id) VALUES(?,?)`, p.body.hash, st.id); err != nil {
-				slog.Error("failed to register stream message blob ref", "seq", p.seq, "exchange_id", st.id, "err", err)
-				return
+		if body.hash != "" {
+			if _, err := tx.Exec(`INSERT OR IGNORE INTO blob_refs(hash,exchange_id) VALUES(?,?)`, body.hash, st.id); err != nil {
+				return fmt.Errorf("registering the blob of message %d: %w", seq, err)
 			}
 		}
 	}
 	if meta != nil {
 		if _, err := tx.Exec(`INSERT INTO stream_messages(exchange_id,seq,ts,direction,kind,size,payload)
-VALUES(?,?,?,'meta',0,?,?)`, st.id, metaSeq, time.Now().Unix(), len(meta), meta); err != nil {
-			slog.Error("failed to record stream limit marker", "exchange_id", st.id, "err", err)
-			return
+VALUES(?,?,?,'meta',0,?,?)`, st.id, st.seq, time.Now().Unix(), len(meta), meta); err != nil {
+			return fmt.Errorf("writing the limit marker: %w", err)
 		}
 	}
 	if err := tx.Commit(); err != nil {
-		slog.Error("failed to record stream messages", "exchange_id", st.id, "step", "commit", "err", err)
+		return fmt.Errorf("committing: %w", err)
 	}
+	return nil
 }
 
 // streamStoredCost is what keeping r adds to the index and blob store: the
-// payload, plus the inline preview spillAt keeps when the payload spills (a text
+// event's name and id, the payload, plus the inline preview spillAt keeps when the payload spills (a text
 // prefix of at most blobPreview, or a one-line tag for binary).
 func streamStoredCost(r streamRow) int64 {
-	n := int64(len(r.payload))
+	n := int64(len(r.event) + len(r.eventID) + len(r.payload))
 	if len(r.payload) <= maxStreamInline {
 		return n
 	}
@@ -523,6 +594,13 @@ func (t *Traffic) finishStream(st *streamState) {
 	}
 }
 
+// endStream finishes st and keeps anything later from being stored. Caller
+// holds st.mu.
+func (t *Traffic) endStream(st *streamState) {
+	t.finishStream(st)
+	st.id = ""
+}
+
 // StreamMessage is one recorded WebSocket message or SSE event.
 type StreamMessage struct {
 	Seq       int64  `json:"seq"`
@@ -546,7 +624,9 @@ type StreamMessage struct {
 // StreamMessages returns one page of an exchange's stream messages in order.
 // limit is 1..200 (default 50) and offset >= 0. Every payload comes back as at
 // most streamPreview (4 KiB); a longer one lives in the blob store and the row
-// carries its hash for the rest (traffic_blob, GET /api/traffic/blob).
+// carries its hash for the rest (traffic_blob, GET /api/traffic/blob). An
+// event's name and id come back as at most maxStreamName, also from a store an
+// earlier version wrote, which kept them whole.
 func (t *Traffic) StreamMessages(exchangeID string, offset, limit int) ([]StreamMessage, int, error) {
 	return t.StreamMessagesByDirection(exchangeID, "", offset, limit)
 }
@@ -610,7 +690,8 @@ func (t *Traffic) StreamMessagePageByDirection(exchangeID, direction string, off
 		Scan(&page.Total, &page.MessageTotal); err != nil {
 		return StreamMessagePage{}, err
 	}
-	rows, err := t.db.Query(`SELECT seq,ts,direction,kind,event,event_id,retry,size,payload,payload_blob,truncated
+	name := strconv.Itoa(maxStreamName + 1)
+	rows, err := t.db.Query(`SELECT seq,ts,direction,kind,substr(event,1,`+name+`),substr(event_id,1,`+name+`),retry,size,payload,payload_blob,truncated
 FROM stream_messages WHERE exchange_id=?`+cond+` ORDER BY seq LIMIT ? OFFSET ?`, append(args, limit, offset)...)
 	if err != nil {
 		return StreamMessagePage{}, err
@@ -625,7 +706,8 @@ FROM stream_messages WHERE exchange_id=?`+cond+` ORDER BY seq LIMIT ? OFFSET ?`,
 		if err := rows.Scan(&m.Seq, &m.TS, &m.Direction, &m.Kind, &m.Event, &m.EventID, &m.Retry, &m.Size, &payload, &blob, &truncated); err != nil {
 			return StreamMessagePage{}, err
 		}
-		m.Truncated = truncated != 0
+		m.Truncated = truncated != 0 || len(m.Event) > maxStreamName || len(m.EventID) > maxStreamName
+		m.Event, m.EventID = truncateUTF8([]byte(m.Event), maxStreamName), truncateUTF8([]byte(m.EventID), maxStreamName)
 		m.Blob = blob.String
 		switch {
 		case m.Direction == "meta":
@@ -659,7 +741,7 @@ FROM stream_messages WHERE exchange_id=?`+cond+` ORDER BY seq LIMIT ? OFFSET ?`,
 // is a WebSocket or SSE exchange ("" for an ordinary exchange).
 func (t *Traffic) StreamInfo(exchangeID string) (count int, kind string, err error) {
 	var ct sql.NullString
-	err = t.db.QueryRow(`SELECT content_type FROM exchanges WHERE id=?`, exchangeID).Scan(&ct)
+	err = t.db.QueryRow(`SELECT `+listColumn("content_type")+` FROM exchanges WHERE id=?`, exchangeID).Scan(&ct)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return 0, "", err
 	}

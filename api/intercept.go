@@ -50,6 +50,11 @@ type Approval struct {
 	ToolInput      json.RawMessage `json:"tool_input"`
 	RuleID         string          `json:"rule_id"`
 	Risk           *RiskReport     `json:"risk,omitempty"`
+	Dir            string          `json:"dir,omitempty"`
+	Files          []ApprovalFile  `json:"files,omitempty"`
+	Notes          []string        `json:"files_notes,omitempty"`
+	Unread         []string        `json:"files_unread,omitempty"`
+	SameName       bool            `json:"files_same_name,omitempty"`
 	Status         string          `json:"status"`
 	DecidedBy      string          `json:"decided_by"`
 	DecidedAt      string          `json:"decided_at"`
@@ -67,6 +72,7 @@ func (a *API) registerInterceptRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("PATCH /api/intercept/rules/{id}", a.handleUpdateRule)
 	mux.HandleFunc("DELETE /api/intercept/rules/{id}", a.handleDeleteRule)
 	mux.HandleFunc("GET /api/approvals", a.handleListApprovals)
+	mux.HandleFunc("GET /api/approvals/{id}/files", a.handleApprovalFiles)
 	mux.HandleFunc("POST /api/approvals/{id}/decide", a.handleDecideApproval)
 }
 
@@ -129,7 +135,7 @@ func (a *API) loadRules() ([]InterceptRule, error) {
 	if errors.Is(err, os.ErrNotExist) {
 		rules = seedRules()
 		if err := a.files.WriteJSON(interceptRulesPath, rules); err != nil {
-			return nil, err
+			return nil, &stateFileError{interceptRulesPath, "write", err}
 		}
 		var seeds appliedSeeds
 		for _, m := range seedMigrations {
@@ -139,7 +145,7 @@ func (a *API) loadRules() ([]InterceptRule, error) {
 		return rules, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", interceptRulesPath, err)
+		return nil, &stateFileError{interceptRulesPath, "read", err}
 	}
 	if rules == nil {
 		rules = []InterceptRule{}
@@ -195,7 +201,7 @@ func (a *API) loadRules() ([]InterceptRule, error) {
 	}
 	if migrated {
 		if err := a.files.WriteJSON(interceptRulesPath, rules); err != nil {
-			return nil, err
+			return nil, &stateFileError{interceptRulesPath, "write", err}
 		}
 	}
 	if seeded {
@@ -382,15 +388,6 @@ func (a *API) handleDeleteRule(w http.ResponseWriter, r *http.Request) {
 	writeError(w, http.StatusNotFound, "rule not found")
 }
 
-func (a *API) loadApprovals() ([]Approval, error) {
-	var list []Approval
-	err := a.files.ReadJSON(approvalsPath, &list)
-	if errors.Is(err, os.ErrNotExist) || (err == nil && list == nil) {
-		return []Approval{}, nil
-	}
-	return list, err
-}
-
 func (a *API) handleListApprovals(w http.ResponseWriter, r *http.Request) {
 	interceptMu.Lock()
 	defer interceptMu.Unlock()
@@ -449,10 +446,8 @@ func (a *API) handleDecideApproval(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	for i := range list {
-		if list[i].ID != id {
-			continue
-		}
+	byID := func(ap Approval) bool { return ap.ID == id }
+	if i := slices.IndexFunc(list, byID); i >= 0 {
 		if list[i].Status != "pending" {
 			writeError(w, http.StatusConflict, "approval already decided")
 			return
@@ -464,14 +459,28 @@ func (a *API) handleDecideApproval(w http.ResponseWriter, r *http.Request) {
 		list[i].Status = status
 		list[i].DecidedBy = "web-ui"
 		list[i].DecidedAt = time.Now().UTC().Format(time.RFC3339)
-		if err := a.files.WriteJSON(approvalsPath, list); err != nil {
+		if err := a.saveApprovals(list); err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
 		if payload, err := json.Marshal(list[i]); err == nil {
 			a.hub.Publish(approvalsTopic, payload)
 		}
+		call := a.approvals.call(id)
 		a.approvals.notify(id, status)
+		if call != nil {
+			// The call may still be refused, which it records before it ends.
+			interceptMu.Unlock()
+			<-call.ended
+			interceptMu.Lock()
+			if list, err = a.loadApprovals(); err == nil {
+				i = slices.IndexFunc(list, byID)
+			}
+			if err != nil || i < 0 {
+				writeError(w, http.StatusInternalServerError, "the decision was recorded, but its outcome could not be read")
+				return
+			}
+		}
 		writeJSON(w, http.StatusOK, list[i])
 		return
 	}

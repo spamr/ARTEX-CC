@@ -2,6 +2,7 @@ package traffic
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
@@ -640,7 +641,7 @@ func (t *Traffic) insertHARExchange(ex parsedHARExchange) (bool, error) {
 
 	res, err := tx.Exec(`INSERT OR IGNORE INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path)
 VALUES(?,?,?,?,?,?,?,?,?,?,'')`,
-		ex.id, ex.ts, ex.host, ex.method, ex.urlTemplate, ex.rawURL, ex.status, ex.respCT, len(ex.reqBody), len(ex.respBody))
+		ex.id, ex.ts, ex.host, ex.method, ex.urlTemplate, ex.rawURL, ex.status, storedField(ex.respCT), len(ex.reqBody), len(ex.respBody))
 	if err != nil {
 		return false, fmt.Errorf("writing index: %w", err)
 	}
@@ -700,7 +701,16 @@ func (t *Traffic) ExportHAR(f PageQuery, opts HARExportOptions) (HAR, HARExportM
 		creatorVer = "dev"
 	}
 
-	where, args := t.pageWhere(f)
+	if err := checkSearchLen(f.Host, f.Path, f.Identity, f.Query, f.Body); err != nil {
+		return HAR{}, HARExportMeta{}, err
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	t.awaitIndex(ctx, f.Body)
+	where, args, err := t.pageWhere(ctx, f)
+	if err != nil {
+		return HAR{}, HARExportMeta{}, err
+	}
 	var totalMatched int
 	if err := t.db.QueryRow(`SELECT COUNT(*) FROM exchanges`+where, args...).Scan(&totalMatched); err != nil {
 		return HAR{}, HARExportMeta{}, err
@@ -709,16 +719,14 @@ func (t *Traffic) ExportHAR(f PageQuery, opts HARExportOptions) (HAR, HARExportM
 	type exRow struct {
 		id          string
 		ts          int64
-		host        string
 		method      string
-		rawURL      string
 		status      int
 		contentType string
 		legacyPath  string
 	}
 
 	// Fetch at most MaxEntries+1 rows so we know whether the entry cap fired.
-	sel := `SELECT id,ts,host,method,url,status,content_type,path FROM exchanges` +
+	sel := `SELECT id,ts,` + listColumn("method") + `,status,` + listColumn("content_type") + `,path FROM exchanges` +
 		where + ` ORDER BY ts ASC, id ASC LIMIT ?`
 	qargs := append(append([]any{}, args...), opts.MaxEntries+1)
 	rows, err := t.db.Query(sel, qargs...)
@@ -728,10 +736,11 @@ func (t *Traffic) ExportHAR(f PageQuery, opts HARExportOptions) (HAR, HARExportM
 	var matched []exRow
 	for rows.Next() {
 		var r exRow
-		if err := rows.Scan(&r.id, &r.ts, &r.host, &r.method, &r.rawURL, &r.status, &r.contentType, &r.legacyPath); err != nil {
+		if err := rows.Scan(&r.id, &r.ts, &r.method, &r.status, &r.contentType, &r.legacyPath); err != nil {
 			rows.Close()
 			return HAR{}, HARExportMeta{}, err
 		}
+		r.contentType, _ = cutField(r.contentType) // SQLite counts some malformed text as one character
 		matched = append(matched, r)
 	}
 	if err := rows.Err(); err != nil {
@@ -756,7 +765,11 @@ func (t *Traffic) ExportHAR(f PageQuery, opts HARExportOptions) (HAR, HARExportM
 		if err != nil {
 			return HAR{}, HARExportMeta{}, err
 		}
-		entryRawBytes := int64(len(reqHead) + len(reqBytes) + len(respHead) + len(respBytes))
+		var rawURL string
+		if err := t.db.QueryRow(`SELECT url FROM exchanges WHERE id=?`, r.id).Scan(&rawURL); err != nil {
+			return HAR{}, HARExportMeta{}, err
+		}
+		entryRawBytes := int64(len(rawURL) + len(reqHead) + len(reqBytes) + len(respHead) + len(respBytes))
 		if meta.TotalBytes+entryRawBytes > opts.MaxTotalBytes {
 			meta.Truncated = true
 			meta.TruncatedReason = "max_bytes"
@@ -766,9 +779,17 @@ func (t *Traffic) ExportHAR(f PageQuery, opts HARExportOptions) (HAR, HARExportM
 		reqProto, reqHeaders := parseStoredRequestHead(reqHead)
 		respProto, respStatusText, respHeaders := parseStoredResponseHead(respHead)
 
+		r.method, _ = cutField(r.method)
+		if mime, cut := cutField(r.contentType); cut {
+			// The headers have it whole when the target sent it.
+			r.contentType = mime
+			if ct := findHeaderValue(respHeaders, "Content-Type"); ct != "" {
+				r.contentType = ct
+			}
+		}
 		harReq := HARRequest{
 			Method:      r.method,
-			URL:         redactURLUserinfo(r.rawURL),
+			URL:         redactURLUserinfo(rawURL),
 			HTTPVersion: reqProto,
 			Cookies:     []HARCookie{},
 			Headers:     reqHeaders,

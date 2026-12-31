@@ -487,6 +487,56 @@ func TestExecFirewallClosedPortsIPv6Loopback(t *testing.T) {
 	}
 }
 
+// TestExecFirewallDropsForgedSources sends from an IPv6 address that is not
+// the host's to loopback, where a closed port would answer that address.
+func TestExecFirewallDropsForgedSources(t *testing.T) {
+	const forge = "ARTEX_TEST_FORGE"
+	if os.Getenv(forge) == "1" {
+		fd, err := syscall.Socket(syscall.AF_INET6, syscall.SOCK_DGRAM, 0)
+		if err == nil {
+			err = syscall.SetsockoptInt(fd, syscall.IPPROTO_IPV6, 78, 1) // IPV6_FREEBIND
+		}
+		if err == nil {
+			err = syscall.Bind(fd, &syscall.SockaddrInet6{Addr: netip.MustParseAddr("2001:db8:bad::1").As16()})
+		}
+		if err != nil {
+			fmt.Println("cannot bind:", err)
+			os.Exit(3)
+		}
+		if err := syscall.Sendto(fd, []byte("x"), 0, &syscall.SockaddrInet6{Port: 9, Addr: netip.IPv6Loopback().As16()}); err != nil {
+			fmt.Println("SEND FAILED", err)
+		}
+		os.Exit(0)
+	}
+	if os.Getenv("ARTEX_TEST_IPTABLES") != "1" || os.Geteuid() != 0 {
+		t.Skip("set ARTEX_TEST_IPTABLES=1 and run as root in a throwaway container")
+	}
+	fw := NewExecFirewall(10001, nil, nil)
+	if err := fw.Install(nil); err != nil {
+		t.Fatal(err)
+	}
+	defer fw.Remove()
+	if fw.IPv4Only() {
+		t.Skip("ip6tables unusable")
+	}
+	exe := executableCopy(t)
+	for _, uid := range []uint32{0, 10002} {
+		cmd := exec.Command(exe, "-test.run=^TestExecFirewallDropsForgedSources$") //nolint:gosec // a copy of the test binary itself
+		cmd.Env = append(os.Environ(), forge+"=1")
+		cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: uid, Gid: uid}}
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Skipf("cannot send from another address here: %v: %s", err, out)
+		}
+		if got := strings.Contains(string(out), "SEND FAILED"); got != (uid != 0) {
+			t.Errorf("uid %d: dropped %v: %s", uid, got, out)
+		}
+	}
+	if repairs, err := fw.Update(nil); err != nil || len(repairs) != 0 {
+		t.Errorf("an intact chain was repaired: %v, %v", repairs, err)
+	}
+}
+
 // TestExecFirewallClosedPortsNothingOnIPv6Loopback closes a port nothing
 // listens on at ::1: without ip6tables, Install restricts IPv4 only and
 // warns, naming the port.

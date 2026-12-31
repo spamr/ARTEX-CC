@@ -831,6 +831,27 @@ func TestClaudeStatusWithVersion(t *testing.T) {
 	}
 }
 
+func TestClaudeStatusSharesOneRun(t *testing.T) {
+	runs := filepath.Join(t.TempDir(), "runs")
+	bin := writeFakeClaude(t, `echo run >> "`+runs+`"; sleep 1; echo "Claude Code v1.2.3"`)
+	h := New(&mockStore{}, nil, 1, 1, WithDataDir(t.TempDir()), WithClaudeBin(bin)).Handler()
+	var wg sync.WaitGroup
+	for i := range 20 {
+		wg.Go(func() {
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, httptest.NewRequest("GET", []string{"/api/claude/status", "/api/llm/status"}[i%2], nil))
+			if !strings.Contains(w.Body.String(), "v1.2.3") {
+				t.Errorf("status: %s", w.Body)
+			}
+		})
+	}
+	wg.Wait()
+	out, err := os.ReadFile(runs)
+	if n := strings.Count(string(out), "run"); err != nil || n < 1 || n > 2 {
+		t.Fatalf("claude ran %d times for 20 requests, %v", n, err)
+	}
+}
+
 func TestClaudeStatusVersionError(t *testing.T) {
 	bin := writeFakeClaude(t, "exit 1")
 	a := New(&mockStore{}, nil, 1, 1, WithDataDir(t.TempDir()), WithClaudeBin(bin))

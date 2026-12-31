@@ -1,15 +1,11 @@
 import { useMemo, useState } from 'react'
 import { Check, ChevronRight, CircleSlash, Loader2, ShieldQuestion, X } from 'lucide-react'
 import type { ChatEvent } from '../../../lib/chat-types'
+import { callSummary, inOrder, jsonText, MAX_SHOWN, visibleText } from '../../../lib/call-text'
 import { formatBytes } from '../../../lib/format'
 import { cn } from '../../../lib/utils'
 import { CopyButton } from '../CopyButton'
 import { formatDuration, useElapsed } from '../duration'
-
-const KEY_ARGS = ['command', 'file_path', 'path', 'pattern', 'url', 'query', 'value', 'description']
-
-// Rendering megabytes of output at once freezes the page.
-const MAX_SHOWN = 20_000
 
 export type ToolState = 'running' | 'waiting' | 'stopped' | 'done' | 'failed'
 
@@ -17,15 +13,6 @@ export interface ToolCardProps {
   event: ChatEvent
   result?: ChatEvent
   state: ToolState
-}
-
-export function keyArg(input: Record<string, unknown>): string {
-  for (const k of KEY_ARGS) {
-    const v = input[k]
-    if (typeof v === 'string' && v) return v
-  }
-  const first = Object.values(input).find(v => typeof v === 'string') as string | undefined
-  return first ?? ''
 }
 
 export function Expandable({
@@ -66,15 +53,19 @@ export function Expandable({
 function pretty(text: string) {
   if (!/^\s*[{[]/.test(text)) return text
   try {
-    return JSON.stringify(JSON.parse(text), null, 2)
+    return jsonText(JSON.parse(text))
   } catch {
     return text
   }
 }
 
-export function TextBlock({ label, text, className }: { label: string; text: string; className?: string }) {
+// call marks text the agent wrote for a call, which is drawn so that it
+// reads as what runs.
+export function TextBlock({ label, text, call, className }: { label: string; text: string; call?: boolean; className?: string }) {
   const [all, setAll] = useState(false)
   const clipped = !all && text.length > MAX_SHOWN
+  const cut = clipped ? text.slice(0, MAX_SHOWN) : text
+  const shown = useMemo(() => (call ? visibleText(cut) : cut), [call, cut])
   const lines = useMemo(() => text.trimEnd().split('\n').length, [text])
   return (
     <div className={cn('rounded-md border border-border bg-background/60', className)}>
@@ -85,8 +76,8 @@ export function TextBlock({ label, text, className }: { label: string; text: str
         </span>
         {text && <CopyButton text={text} label={`Copy ${label.toLowerCase()}`} />}
       </div>
-      <pre className="max-h-80 overflow-auto px-2 pb-1.5 font-mono text-xs whitespace-pre-wrap break-all">
-        {clipped ? text.slice(0, MAX_SHOWN) : text || <span className="text-muted-foreground">(no output)</span>}
+      <pre className={cn('max-h-80 overflow-auto px-2 pb-1.5 font-mono text-xs whitespace-pre-wrap break-all', call && inOrder)}>
+        {shown || <span className="text-muted-foreground">(no output)</span>}
       </pre>
       {clipped && (
         <button
@@ -193,9 +184,13 @@ export function ToolCard({
   )
 }
 
-export function InputBlock({ input }: { input?: Record<string, unknown> }) {
+export function InputBlock({ input, label = 'Input' }: { input?: Record<string, unknown>; label?: string }) {
   if (!input || Object.keys(input).length === 0) return null
-  return <TextBlock label="Input" text={JSON.stringify(input, null, 2)} />
+  return <TextBlock label={label} text={jsonText(input)} call />
+}
+
+export function Summary({ event }: { event: ChatEvent }) {
+  return <span className={cn('min-w-0 truncate font-mono text-muted-foreground', inOrder)}>{callSummary(event.tool_name ?? '', event.input)}</span>
 }
 
 export function GenericCard(props: ToolCardProps) {
@@ -206,7 +201,7 @@ export function GenericCard(props: ToolCardProps) {
       header={
         <>
           <span className="max-w-1/2 shrink-0 truncate font-mono text-sky-700 dark:text-sky-400">{event.tool_name}</span>
-          <span className="min-w-0 truncate font-mono text-muted-foreground">{event.input ? keyArg(event.input) : ''}</span>
+          <Summary event={event} />
         </>
       }
     >

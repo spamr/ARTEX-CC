@@ -117,6 +117,8 @@ const approval: Record<string, StatusMeta> = {
   block: { label: "Blocked", tone: "red" },
   expired: { label: "Expired", tone: "neutral" },
   unknown: { label: "Outcome unknown", tone: "amber" },
+  changed: { label: "Not run, file changed", tone: "red" },
+  unchecked: { label: "Not run, files not checked", tone: "red" },
 };
 
 const activity: Record<string, StatusMeta> = {

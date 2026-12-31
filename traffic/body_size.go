@@ -32,7 +32,7 @@ func (t *Traffic) checkBodySize(host string, port int, sizeKey string, size int6
 	t.alertDestination(audit.Alert{
 		Rule:     bodyLargeRule,
 		Severity: audit.AlertWarning,
-		Reason:   "large upload to " + host + ", outside the scope",
+		Reason:   "large upload to " + audit.CutHost(host) + ", outside the scope",
 		Attrs:    map[string]any{sizeKey: size},
 	}, host, port, v, attr)
 }

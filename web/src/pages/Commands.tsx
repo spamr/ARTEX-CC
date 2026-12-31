@@ -13,7 +13,8 @@ import { Badge } from '../components/ui/badge'
 import { Button } from '../components/ui/button'
 import { Select } from '../components/ui/select'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../components/ui/table'
-import { ResultBlock, keyArg } from '../components/chat/tools'
+import { InputBlock, ResultBlock } from '../components/chat/tools'
+import { callSummary, inOrder } from '../lib/call-text'
 import { freshRow, useFreshIds } from '../hooks/useFreshIds'
 import { getCommands, getCommandStats, type CommandEntry } from '../lib/api/commands'
 import { getConversations } from '../lib/api/chat'
@@ -29,7 +30,7 @@ const rowKey = (e: CommandEntry) => `${e.conversation_id}:${e.seq}`
 
 function CommandRow({ entry, fresh }: { entry: CommandEntry; fresh: boolean }) {
   const [open, setOpen] = useState(false)
-  const arg = keyArg(entry.input ?? {})
+  const arg = callSummary(entry.tool_name, entry.input)
   return (
     <Fragment>
       <TableRow
@@ -43,7 +44,7 @@ function CommandRow({ entry, fresh }: { entry: CommandEntry; fresh: boolean }) {
           </button>
         </TableCell>
         <TableCell className="w-full max-w-0 min-w-40 text-xs">
-          <div className="truncate font-mono text-muted-foreground" title={arg}>{arg}</div>
+          <div className={cn('truncate font-mono text-muted-foreground', inOrder)} title={arg}>{arg}</div>
         </TableCell>
         <TableCell>{entry.is_error && <Badge variant="critical">error</Badge>}</TableCell>
         <TableCell className="text-xs text-muted-foreground"><TimeAgo ts={entry.time} /></TableCell>
@@ -67,9 +68,7 @@ function CommandRow({ entry, fresh }: { entry: CommandEntry; fresh: boolean }) {
                   {entry.conversation_title || entry.conversation_id}
                 </Link>
               </p>
-              <pre className="max-h-64 overflow-auto rounded-md border border-border bg-background/60 p-2 font-mono text-xs whitespace-pre-wrap break-all">
-                {JSON.stringify(entry.input, null, 2)}
-              </pre>
+              <InputBlock input={entry.input} />
               {entry.output_preview && (
                 <ResultBlock content={entry.output_preview} isError={entry.is_error} />
               )}
@@ -112,7 +111,7 @@ export default function Commands() {
       e =>
         e.tool_name.toLowerCase().includes(q) ||
         e.conversation_title.toLowerCase().includes(q) ||
-        keyArg(e.input ?? {}).toLowerCase().includes(q) ||
+        callSummary(e.tool_name, e.input).toLowerCase().includes(q) ||
         e.output_preview.toLowerCase().includes(q),
     )
   }, [list.data, search])

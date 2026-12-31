@@ -25,7 +25,10 @@ function renderCard(status: string, level: 'low' | 'high' = 'low', decidedBy = '
           tool_name: 'Bash',
           input: { command: 'rm -rf ./loot' },
           rule: '"Require approval for high-risk shell commands"',
-          risk: { score: 70, level, reasons: ['destructive command'] },
+          risk: { score: 70, level, reasons: ['./clean\u202E.sh: destructive command'] },
+          files: [{ path: '/ws/scan.sh', size: 8, sha256: 'ab12' }],
+          files_notes: ['The command writes one of them.'],
+          files_same_name: true,
         }}
       />
     </QueryClientProvider>,
@@ -45,6 +48,10 @@ describe('ApprovalCard', () => {
   it('shows the command and sends the decision', async () => {
     const { decisions } = renderCard('pending')
     expect(screen.getByText('rm -rf ./loot')).toBeInTheDocument()
+    expect(screen.getByText('/ws/scan.sh')).toBeInTheDocument()
+    expect(screen.getByText('./clean<U+202E>.sh: destructive command')).toBeInTheDocument()
+    expect(screen.getByText('The command writes one of them.')).toBeInTheDocument()
+    expect(screen.getByText(/Only one of them may run/)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Approve' })).toBeDisabled()
     await userEvent.click(await button('Approve'))
     await waitFor(() => expect(decisions()).toEqual([{ action: 'approve' }]))
@@ -79,6 +86,15 @@ describe('ApprovalCard', () => {
   ])('says why an approval expired (%s)', async (decidedBy, text) => {
     renderCard('expired', 'low', decidedBy)
     expect(await screen.findByText(text)).toHaveTextContent(/did not run\.$/)
+  })
+
+  it.each([
+    ['changed', 'Not run, file changed'],
+    ['unchecked', 'Not run, files not checked'],
+  ])('says when an approved call was refused (%s)', async (status, label) => {
+    renderCard(status)
+    expect(await screen.findByText(label)).toBeInTheDocument()
+    expect(screen.getByText(/^You approved this call, but/)).toHaveTextContent(/did not run\.$/)
   })
 
   it('says when the outcome is unknown', async () => {

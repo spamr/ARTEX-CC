@@ -125,6 +125,16 @@ func (a *API) handleSearch(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ctx := r.Context()
+	assets, _, assetsErr := a.store.ListAssets(ctx, tools.AssetFilter{
+		TaskID: a.taskID,
+		DSL:    q,
+		Limit:  5,
+	})
+	if errors.Is(assetsErr, tools.ErrFilterTooLarge) {
+		writeError(w, http.StatusBadRequest, assetsErr.Error())
+		return
+	}
+
 	ql := strings.ToLower(q)
 	var results []searchResult
 
@@ -148,12 +158,7 @@ func (a *API) handleSearch(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	assets, _, err := a.store.ListAssets(ctx, tools.AssetFilter{
-		TaskID: a.taskID,
-		DSL:    q,
-		Limit:  5,
-	})
-	if err == nil {
+	if assetsErr == nil {
 		for _, asset := range assets {
 			results = append(results, searchResult{
 				Type:     "asset",

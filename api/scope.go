@@ -37,7 +37,18 @@ func (a *API) handleScope(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"entries": entries})
+	out := map[string]any{"entries": entries}
+	if a.activeEng != nil {
+		if id := a.activeEng(); id != a.taskID {
+			eng, err := a.store.GetEngagement(r.Context(), id)
+			if err != nil {
+				slog.Error("get active engagement", "task_id", id, "err", err)
+			} else if eng != nil {
+				out["active"] = map[string]any{"id": id, "exploration_id": eng.ExplorationID, "goal": eng.Goal, "served": a.taskID}
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (a *API) handleAddScope(w http.ResponseWriter, r *http.Request) {

@@ -25,7 +25,7 @@ Every record carries these fields:
 | `service.version` | string | The ARTEX release that wrote the record |
 | `service.instance.id` | string | A ULID chosen when `serve` starts |
 
-Optional on any record: `trace_id` and `span_id` (hex) when a trace context is known, `artex.engagement_id` when `serve` runs an engagement, and `artex.truncated: true` when the record was cut to the 16 KiB line cap. A truncated record keeps every field above but may have lost its event's own attributes, so the per-event requirements below do not apply to it.
+Optional on any record: `trace_id` and `span_id` (hex) when a trace context is known, `artex.engagement_id` when `serve` runs an engagement, and `artex.truncated: true` when the record was cut to the 16 KiB line cap. A truncated record keeps every field above but may have lost its event's own attributes, so the per-event requirements below do not apply to it. An alert always keeps `security_rule.name`, `security_rule.description`, `security_rule.category` and `artex.alert.severity`.
 
 Attribution fields come in pairs, `artex.attribution.<field>_source` (where the value came from) and `artex.attribution.<field>_trust`, one of `server`, `verified`, `reported`, `claimed` or `none`. A value the agent's own process could supply or change is never better than `claimed`.
 
@@ -48,6 +48,8 @@ Attribution fields come in pairs, `artex.attribution.<field>_source` (where the 
 Without `artex.audit_pruned.store`, an `artex.audit_pruned` record is about rotated audit files. With it, the record is about [recorded traffic](/docs/configuration/#traffic-retention) older than `artex.audit_pruned.before`: `traffic` counts exchanges and TCP streams, with `body_files` and `bytes` for the large bodies stored in files of their own, often 0, and no `files`; `anthropic` counts `records` in `files` daily files. New in `1.1`.
 
 `artex.traffic.deleted` and `artex.traffic.kept` count exchanges only. `artex.traffic.deleted_tcp_streams` and `artex.traffic.kept_tcp_streams` count raw TCP streams, and each is absent when it would be 0. `kept_tcp_streams`, new in `1.2`, counts the streams that were left because something cites them; before `1.2` none was ever kept.
+
+`artex.tunnel.reason` is `mitm_failed` for a host the proxy passes through after interception of it failed, and `raw_bytes`, new in `1.3`, for a tunnel it relays as raw bytes because it does not start with TLS or a whole HTTP request header.
 
 "Often present" lists the fields the schema does not require, even where every current emitter sets them: `artex.http`, `artex.tunnel` and `artex.tool_call` records always carry `artex.attribution.identity_trust` today, as do `artex.tcp` records.
 
@@ -73,11 +75,14 @@ An alert raised by a record names it: `artex.subject_event_id` is that record's 
 
 **Correlation.** A correlation names a set of detectors and a window: when one identity, at one trust level, raises all of them within the window, the alert that completes the set is raised to the correlation's severity (for example, an out-of-scope request followed by a large outbound body from the same identity within five minutes becomes `high`). Alerts without an identity are never correlated. The record names the correlation in `artex.alert.correlation` and lists the `artex.subject_event_id` of the other alerts in `artex.alert.related_event_ids`. A raised severity counts as a higher one for deduplication, so it is written at once. The one correlation today is `exfil.out_of_scope_body`: `scope.out` and `body.large` within five minutes, raised to `high`. The two can come in either order, so for five minutes after a large upload the same identity's `scope.out` alerts for other hosts are `high` as well.
 
+An alert about a host name longer than the 253 bytes DNS allows shows its end, with the registered domain, after a `…`, in `body`, `server.address` and `artex.alert.sample_hosts`. Deduplication and `artex.alert.distinct_hosts` use the whole name.
+
 The detectors today:
 
 | `security_rule.name` | Severity | Fields |
 |----------------------|----------|--------|
 | `audit.tamper` | `high` | `gen_ai.tool.name`, `artex.traffic.host`, `artex.traffic.deleted`, `artex.traffic.kept`, `artex.traffic.deleted_tcp_streams` and `artex.traffic.kept_tcp_streams` when streams were deleted or kept, `artex.identity`, `artex.attribution.identity_trust`, `error.type` and `error.message` on failure |
+| `engagement.switch` | `notice` | `gen_ai.tool.name`, `artex.task_id` and `artex.exploration_id` of the engagement switched to, `artex.identity`, `artex.attribution.identity_trust` |
 | `egress.scope_dns_moved` | `warning` | `server.address`, `artex.registered_domain`, `artex.scope_rule`, `artex.scope_rule_kind`, `artex.egress.address`, `artex.egress.pinned_addresses`, `artex.egress.action` |
 | `egress.scope_internal_address` | `warning` | `server.address`, `artex.registered_domain`, `artex.scope_rule`, `artex.scope_rule_kind`, `artex.egress.address`, `artex.egress.reason`, `artex.egress.action` (`dropped`) |
 | `egress.proxy_refused` | `high` | `server.address`, `server.port`, `artex.egress.address`, `artex.egress.reason`, `artex.egress.action` (`refused`), `artex.egress.occurrences`, `client.address`, `artex.identity` and its `artex.attribution.*` fields; at most one a minute per reason, address and attribution |

@@ -5,7 +5,7 @@ import { FileCard } from './FileCard'
 import { GenericCard, type ToolCardProps } from './GenericCard'
 
 export { ArtexToolCard, BashCard, FileCard, GenericCard }
-export { Expandable, ResultBlock, keyArg, type ToolState } from './GenericCard'
+export { Expandable, InputBlock, ResultBlock, type ToolState } from './GenericCard'
 
 const FILE_TOOLS = new Set(['Read', 'Edit', 'MultiEdit', 'Write'])
 

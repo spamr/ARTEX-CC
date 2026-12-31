@@ -3,11 +3,14 @@ package rewrite
 import (
 	"bytes"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/SREsAreHumanToo/ARTEX-CC/internal/hostname"
 )
 
 // Request is the request side of an exchange.
@@ -249,9 +252,14 @@ func (r *compiledRule) matchHead(st *state) bool {
 		return false
 	}
 	if r.host != "" {
-		h := strings.ToLower(st.req.URL.Hostname())
+		h := hostname.ASCII(st.req.URL.Hostname())
 		if r.hostGlob {
 			if len(h) == len(r.host) || !strings.HasSuffix(h, r.host) {
+				return false
+			}
+			// An address is no subdomain, though its zone can end in one, and
+			// neither is text that is not one name.
+			if _, err := netip.ParseAddr(h); err == nil || !hostname.Plain(h) {
 				return false
 			}
 		} else if h != r.host {

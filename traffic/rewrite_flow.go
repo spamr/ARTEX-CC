@@ -667,18 +667,23 @@ func (s *sink) RequestError(f *mproxy.Flow, err error) {
 	s.t.maybePassthrough(f, err)
 }
 
-// StreamResponseModifier passes every body through as received, nil included,
-// without wrapping it. A response that reached the library's stream threshold
-// is never recorded: the slot of its flow, if any, is released here.
+// StreamResponseModifier passes every body through as received and wraps an
+// event stream, to record it (tapSSE), and what an HTTP/2 client may leave
+// unread (limitUnreadStream). A response that reached the library's stream
+// threshold is never recorded: the slot of its flow, if any, is released here.
 func (s *sink) StreamResponseModifier(f *mproxy.Flow, in io.Reader) (out io.Reader) {
 	out = in
 	defer func() {
 		if recover() != nil {
 			out = in
 		}
+		out = limitUnreadStream(f, out)
 	}()
-	if s == nil || s.t == nil || f == nil || !f.Stream || f.SSE != nil {
+	if s == nil || s.t == nil || f == nil || !f.Stream {
 		return in
+	}
+	if f.SSE != nil {
+		return s.tapSSE(f, in)
 	}
 	s.bypass.Delete(keyOf(f))
 	snap := s.t.snaps.take(keyOf(f))

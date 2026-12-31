@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -193,6 +195,32 @@ func TestEnrichServiceRedirectScope(t *testing.T) {
 				t.Errorf("missing fact %q; got %v", tc.want, r.Facts)
 			}
 		})
+	}
+}
+
+func TestEnrichServiceIPv6(t *testing.T) {
+	t.Parallel()
+	l, err := net.Listen("tcp6", "[::1]:0")
+	if err != nil {
+		t.Skipf("no IPv6 loopback: %v", err)
+	}
+	srv := &httptest.Server{Listener: l, Config: &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, "<title>Six</title>")
+	})}}
+	srv.StartTLS()
+	defer srv.Close()
+	port := l.Addr().(*net.TCPAddr).Port
+	r, err := EnrichService(context.Background(), "::1", port, "https", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, f := range r.Facts {
+		got[f.Text] = f.Parent
+	}
+	parent := net.JoinHostPort("::1", strconv.Itoa(port))
+	if got["title: Six"] != parent || !slices.ContainsFunc(r.Facts, func(f Fact) bool { return f.Source == "tls" }) {
+		t.Errorf("facts = %v, want the title and TLS details of %s", r.Facts, parent)
 	}
 }
 

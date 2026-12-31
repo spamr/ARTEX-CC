@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { Fragment, useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ListChecks, Pencil, Plus, ShieldCheck, Trash2 } from 'lucide-react'
@@ -17,15 +17,17 @@ import {
   type RuleScope,
 } from '../lib/api/intercept'
 import { toneClasses, type Tone } from '../lib/status'
+import { callSummary, inOrder, visibleText } from '../lib/call-text'
 import { truncate } from '../lib/format'
 import { cn } from '../lib/utils'
-import { ApprovalRequest } from '../components/chat/ApprovalCard'
+import { ApprovalRequest, ScrollToRead } from '../components/chat/ApprovalRequest'
 import { ApprovalTimeLeft } from '../components/chat/ApprovalTimeLeft'
 import { EmptyState, ErrorNotice } from '../components/DataStates'
 import { Page, PageHeader } from '../components/layout/PageHeader'
 import { ScrollTable } from '../components/ScrollTable'
 import { TableSkeleton } from '../components/skeletons/TableSkeleton'
 import { TimeAgo } from '../components/TimeAgo'
+import { ApprovalFiles } from '../components/ApprovalFiles'
 import { StatusBadge } from '../components/StatusBadge'
 import { Button } from '../components/ui/button'
 import { Input } from '../components/ui/input'
@@ -67,11 +69,6 @@ function ActionBadge({ action }: { action: RuleAction }) {
       {action}
     </span>
   )
-}
-
-function inputPreview(input: unknown) {
-  const text = typeof input === 'string' ? input : JSON.stringify(input ?? {})
-  return truncate(text, 100)
 }
 
 function RuleDialog({
@@ -328,16 +325,18 @@ type ApprovalFilter = 'all' | 'pending' | 'decided'
 
 function ApprovalRow({
   approval,
-  onDecide,
+  onOpen,
+  onDeny,
   busy,
 }: {
   approval: Approval
-  onDecide?: (id: string, action: 'approve' | 'deny') => void
+  onOpen: () => void
+  onDeny: () => void
   busy: boolean
 }) {
   const pending = approval.status === 'pending'
   return (
-    <TableRow className={cn(!pending && 'opacity-70')}>
+    <TableRow className={cn(!pending && 'opacity-70', (approval.files || (pending && approval.files_unread)) && 'border-b-0')}>
       <TableCell className="pl-3 font-mono">{approval.tool_name}</TableCell>
       <TableCell className="hidden md:table-cell">
         {approval.conversation_id ? (
@@ -351,16 +350,18 @@ function ApprovalRow({
           <span className="text-muted-foreground">-</span>
         )}
       </TableCell>
-      <TableCell className="w-full max-w-0 min-w-32 truncate font-mono text-muted-foreground" title={inputPreview(approval.tool_input)}>
+      <TableCell className="w-full max-w-0 min-w-32 text-muted-foreground">
+        <button type="button" onClick={onOpen} aria-label={`Show all of this ${approval.tool_name} call`} className="block w-full truncate text-left hover:text-foreground hover:underline">
         {approval.risk && approval.risk.level !== 'low' && (
           <span
             className={cn('mr-1.5 font-sans text-xs font-medium', approval.risk.level === 'high' ? 'text-rose-700 dark:text-rose-400' : 'text-amber-700 dark:text-amber-400')}
-            title={approval.risk.reasons?.join('; ')}
+            title={visibleText(approval.risk.reasons?.join('; ') ?? '')}
           >
             {approval.risk.level} risk
           </span>
         )}
-        {inputPreview(approval.tool_input)}
+          <span className={cn('font-mono', inOrder)}>{callSummary(approval.tool_name, approval.tool_input)}</span>
+        </button>
       </TableCell>
       <TableCell className="hidden text-muted-foreground sm:table-cell"><TimeAgo ts={approval.created_at} /></TableCell>
       <TableCell className="pr-3">
@@ -375,11 +376,11 @@ function ApprovalRow({
               size="sm"
               disabled={busy}
               className="bg-emerald-700 text-white hover:bg-emerald-700/90"
-              onClick={() => onDecide?.(approval.id, 'approve')}
+              onClick={onOpen}
             >
-              {approval.risk?.level === 'high' ? 'Approve...' : 'Approve'}
+              Approve...
             </Button>
-            <Button size="sm" variant="destructive" disabled={busy} onClick={() => onDecide?.(approval.id, 'deny')}>
+            <Button size="sm" variant="destructive" disabled={busy} onClick={onDeny}>
               Deny
             </Button>
           </div>
@@ -396,7 +397,7 @@ function ApprovalRow({
 function ApprovalsTab() {
   const queryClient = useQueryClient()
   const [filter, setFilter] = useState<ApprovalFilter>('all')
-  const [confirmingId, setConfirmingId] = useState<string | null>(null)
+  const [opened, setOpened] = useState<{ id: string; pending: boolean } | null>(null)
   const { data, isLoading, error, refetch } = useQuery({
     queryKey: ['approvals'],
     queryFn: () => getApprovals(),
@@ -415,7 +416,9 @@ function ApprovalsTab() {
   const byNewest = (a: Approval, b: Approval) => b.created_at.localeCompare(a.created_at)
   const pending = (data ?? []).filter(a => a.status === 'pending').sort(byNewest)
   const decided = (data ?? []).filter(a => a.status !== 'pending').sort(byNewest)
-  const confirming = pending.find(a => a.id === confirmingId)
+  // A call that stops waiting while it is open closes, so nothing says it can still be approved.
+  const shown = opened && (opened.pending ? pending : decided).find(a => a.id === opened.id)
+  const high = shown?.risk?.level === 'high'
   const rows = filter === 'pending' ? pending : filter === 'decided' ? decided : [...pending, ...decided]
 
   return (
@@ -463,38 +466,59 @@ function ApprovalsTab() {
             </TableHeader>
             <TableBody>
               {rows.map(a => (
-                <ApprovalRow
-                  key={a.id}
-                  approval={a}
-                  busy={decide.isPending}
-                  onDecide={(id, action) =>
-                    action === 'approve' && a.risk?.level === 'high' ? setConfirmingId(id) : decide.mutate({ id, action })
-                  }
-                />
+                <Fragment key={a.id}>
+                  <ApprovalRow
+                    approval={a}
+                    busy={decide.isPending}
+                    onOpen={() => setOpened({ id: a.id, pending: a.status === 'pending' })}
+                    onDeny={() => decide.mutate({ id: a.id, action: 'deny' })}
+                  />
+                  {(a.files || (a.status === 'pending' && a.files_unread)) && (
+                    <TableRow className={cn(a.status !== 'pending' && 'opacity-70')}>
+                      <TableCell colSpan={5} className="px-3 pt-0">
+                        <ApprovalFiles id={a.id} files={a.files} notes={a.files_notes} unread={a.files_unread} sameName={a.files_same_name} pending={a.status === 'pending'} />
+                      </TableCell>
+                    </TableRow>
+                  )}
+                </Fragment>
               ))}
             </TableBody>
           </Table>
         </ScrollTable>
       )}
 
-      {confirming && (
-        <AlertDialog open onOpenChange={open => !open && setConfirmingId(null)}>
-          <AlertDialogContent className="data-[size=default]:sm:max-w-lg">
+      {shown && (
+        <AlertDialog open onOpenChange={open => !open && setOpened(null)}>
+          <AlertDialogContent className="data-[size=default]:max-w-[calc(100vw-1.5rem)] data-[size=default]:sm:max-w-2xl">
             <AlertDialogHeader>
-              <AlertDialogTitle>Run this high-risk {confirming.tool_name} call?</AlertDialogTitle>
-              <AlertDialogDescription>{confirming.risk?.reasons?.join('; ')}</AlertDialogDescription>
+              <AlertDialogTitle>
+                {!opened.pending ? `${shown.tool_name} call` : high ? `Run this high-risk ${shown.tool_name} call?` : `Approve this ${shown.tool_name} call?`}
+              </AlertDialogTitle>
+              <AlertDialogDescription className={inOrder}>
+                {visibleText(shown.risk?.reasons?.join('; ') ?? '') || (opened.pending ? 'Claude waits for your decision.' : 'This call no longer waits for a decision.')}
+              </AlertDialogDescription>
             </AlertDialogHeader>
-            <div className="min-w-0 text-sm">
-              <ApprovalRequest input={confirming.tool_input} />
-            </div>
+            <ScrollToRead className="max-h-[60vh] space-y-2 text-sm">
+              <ApprovalRequest toolName={shown.tool_name} input={shown.tool_input} dir={shown.dir} />
+              <ApprovalFiles
+                id={shown.id}
+                files={shown.files}
+                notes={shown.files_notes}
+                unread={shown.files_unread}
+                sameName={shown.files_same_name}
+                pending={opened.pending}
+              />
+            </ScrollToRead>
             <AlertDialogFooter>
-              <AlertDialogCancel>Go back</AlertDialogCancel>
-              <AlertDialogAction
-                className="bg-rose-700 text-white hover:bg-rose-800"
-                onClick={() => decide.mutate({ id: confirming.id, action: 'approve' })}
-              >
-                Run this high-risk call
-              </AlertDialogAction>
+              <AlertDialogCancel>{opened.pending ? 'Go back' : 'Close'}</AlertDialogCancel>
+              {opened.pending && (
+                <AlertDialogAction
+                  className={high ? 'bg-rose-700 text-white hover:bg-rose-800' : undefined}
+                  onClick={() => decide.mutate({ id: shown.id, action: 'approve' })}
+                >
+                  {high ? 'Run this high-risk call' : 'Approve'}
+                </AlertDialogAction>
+              )}
             </AlertDialogFooter>
           </AlertDialogContent>
         </AlertDialog>

@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -16,6 +18,8 @@ import (
 type FileStore struct {
 	root string
 	mu   sync.Mutex
+
+	synced sync.Mutex
 }
 
 func NewFileStore(root string) *FileStore {
@@ -46,6 +50,17 @@ func (fs *FileStore) openRoot(create bool) (*os.Root, error) {
 }
 
 func (fs *FileStore) ReadJSON(path string, v any) error {
+	return fs.Read(path, func(r io.Reader) error {
+		data, err := io.ReadAll(r)
+		if err != nil {
+			return err
+		}
+		return json.Unmarshal(data, v)
+	})
+}
+
+// Read passes the content of path to read.
+func (fs *FileStore) Read(path string, read func(io.Reader) error) error {
 	p, err := fs.resolve(path)
 	if err != nil {
 		return err
@@ -57,19 +72,34 @@ func (fs *FileStore) ReadJSON(path string, v any) error {
 		return err
 	}
 	defer root.Close()
-	data, err := root.ReadFile(p)
+	f, err := root.Open(p)
 	if err != nil {
 		return err
 	}
-	return json.Unmarshal(data, v)
+	defer f.Close()
+	return read(f)
 }
 
 func (fs *FileStore) WriteJSON(path string, v any) error {
-	p, err := fs.resolve(path)
+	data, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
 		return err
 	}
-	data, err := json.MarshalIndent(v, "", "  ")
+	return fs.write(path, data)
+}
+
+// WriteCompactJSON is WriteJSON without indentation, which would multiply
+// the size of a value that holds nested JSON of someone else's.
+func (fs *FileStore) WriteCompactJSON(path string, v any) error {
+	data, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	return fs.write(path, data)
+}
+
+func (fs *FileStore) write(path string, data []byte) error {
+	p, err := fs.resolve(path)
 	if err != nil {
 		return err
 	}
@@ -122,6 +152,66 @@ func (fs *FileStore) AppendJSONL(path string, v any) error {
 		return err
 	}
 	return f.Close()
+}
+
+// AppendSynced appends whole lines to path and returns once they are on
+// disk. A failed call leaves the file as it was, as far as the disk allows;
+// undo does the same after one that succeeded, while nothing else appended.
+// It has a lock of its own, so that Read's callback can call it.
+func (fs *FileStore) AppendSynced(path string, lines []byte) (undo func(), err error) {
+	p, err := fs.resolve(path)
+	if err != nil {
+		return nil, err
+	}
+	fs.synced.Lock()
+	defer fs.synced.Unlock()
+	root, err := fs.openRoot(true)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	f, err := root.OpenFile(p, os.O_APPEND|os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	size := fi.Size()
+	if size > 0 {
+		// A crash can leave the start of a line at the end.
+		last := make([]byte, 1)
+		if _, err := f.ReadAt(last, size-1); err != nil {
+			return nil, err
+		}
+		if last[0] != '\n' {
+			lines = append([]byte{'\n'}, lines...)
+		}
+	}
+	if _, err = f.Write(lines); err == nil {
+		err = f.Sync()
+	}
+	if err != nil {
+		return nil, errors.Join(err, f.Truncate(size))
+	}
+	return func() {
+		fs.synced.Lock()
+		defer fs.synced.Unlock()
+		root, err := fs.openRoot(false)
+		if err == nil {
+			defer root.Close()
+			var f *os.File
+			if f, err = root.OpenFile(p, os.O_WRONLY, 0); err == nil {
+				defer f.Close()
+				err = f.Truncate(size)
+			}
+		}
+		if err != nil {
+			slog.Warn("could not take back what was appended to a file", "file", path, "err", err)
+		}
+	}, nil
 }
 
 // ReadJSONL returns the lines after the first `after` lines. A missing file yields no lines.

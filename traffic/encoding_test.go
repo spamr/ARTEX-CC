@@ -28,7 +28,7 @@ func recordCompressed(t *testing.T, tr *Traffic, path, enc string, body []byte) 
 
 func bodyHits(t *testing.T, tr *Traffic, term string) int {
 	t.Helper()
-	rows, _, err := tr.Page(PageQuery{Host: "api.example.com", Body: term, RespMin: -1, RespMax: -1}, 0, 50)
+	rows, _, err := tr.Page(t.Context(), PageQuery{Host: "api.example.com", Body: term, RespMin: -1, RespMax: -1}, 0, 50)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -143,7 +143,7 @@ func TestDecodedResponse(t *testing.T) {
 		responseView{status: 200, header: http.Header{"Content-Type": {"text/html"}}, body: []byte(compressedPage)},
 		nil,
 	)
-	rows, _, err := tr.Page(PageQuery{Host: "api.example.com", RespMin: -1, RespMax: -1, Sort: "url"}, 0, 10)
+	rows, _, err := tr.Page(t.Context(), PageQuery{Host: "api.example.com", RespMin: -1, RespMax: -1, Sort: "url"}, 0, 10)
 	if err != nil || len(rows) != 2 {
 		t.Fatalf("Page: %d rows, err=%v; want 2", len(rows), err)
 	}
@@ -166,7 +166,7 @@ func TestDecodedResponse(t *testing.T) {
 		responseView{status: 200, header: http.Header{"Content-Type": {"application/pdf"}, "Content-Encoding": {"gzip"}}, body: buf.Bytes()},
 		nil,
 	)
-	rows, _, _ = tr.Page(PageQuery{Host: "api.example.com", Path: "/doc.pdf", RespMin: -1, RespMax: -1}, 0, 10)
+	rows, _, _ = tr.Page(t.Context(), PageQuery{Host: "api.example.com", Path: "/doc.pdf", RespMin: -1, RespMax: -1}, 0, 10)
 	if len(rows) != 1 {
 		t.Fatalf("pdf capture: %d rows, want 1", len(rows))
 	}

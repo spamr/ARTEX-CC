@@ -5,6 +5,8 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"fmt"
+	"hash/maphash"
 	"path"
 	"slices"
 	"strings"
@@ -57,10 +59,10 @@ type ConstantRoute struct {
 // GROUP BY, whose sort costs several times the scan. Up to constantCandidates
 // of them have their bodies compared, routes whose URL or request length ever
 // changed first. Exchanges kept in the legacy on-disk tree (a non-empty path)
-// are left out.
+// are left out, and so are routes whose path is longer than a list shows.
 func (t *Traffic) constantRoutes(host string) ([]ConstantRoute, error) {
-	q := `SELECT host, method, url_template, url, status, resp_len, req_len FROM exchanges
-WHERE path = '' AND method NOT IN ('HEAD', 'OPTIONS')`
+	q := fmt.Sprintf(`SELECT host, method, url_template, url, status, resp_len, req_len FROM exchanges
+WHERE path = '' AND method NOT IN ('HEAD', 'OPTIONS') AND max(length(host), length(method), length(url_template)) <= %d`, maxListField)
 	var args []any
 	if h := strings.TrimSpace(host); h != "" {
 		q += " AND host LIKE ?"
@@ -68,13 +70,14 @@ WHERE path = '' AND method NOT IN ('HEAD', 'OPTIONS')`
 	}
 	type route struct {
 		ConstantRoute
-		url     string
+		url     uint64 // hash of the first URL
 		reqLen  int
 		varies  bool
 		unequal bool
 	}
 	type key struct{ host, method, path string }
 	routes := map[key]*route{}
+	seed := maphash.MakeSeed()
 	rows, err := t.db.Query(q, args...)
 	if err != nil {
 		return nil, err
@@ -87,14 +90,15 @@ WHERE path = '' AND method NOT IN ('HEAD', 'OPTIONS')`
 			rows.Close()
 			return nil, err
 		}
+		urlHash := maphash.String(seed, rawURL)
 		r := routes[k]
 		if r == nil {
-			routes[k] = &route{ConstantRoute: ConstantRoute{Host: k.host, Method: k.method, Path: k.path, Status: status, RespLen: respLen, Requests: 1}, url: rawURL, reqLen: reqLen}
+			routes[k] = &route{ConstantRoute: ConstantRoute{Host: k.host, Method: k.method, Path: k.path, Status: status, RespLen: respLen, Requests: 1}, url: urlHash, reqLen: reqLen}
 			continue
 		}
 		r.Requests++
 		r.unequal = r.unequal || status != r.Status || respLen != r.RespLen
-		r.varies = r.varies || rawURL != r.url || reqLen != r.reqLen
+		r.varies = r.varies || urlHash != r.url || reqLen != r.reqLen
 	}
 	err = rows.Err()
 	rows.Close()

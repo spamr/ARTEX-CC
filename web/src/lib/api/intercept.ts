@@ -1,6 +1,6 @@
 export type RuleScope = 'tool_name' | 'input' | 'risk' | 'signal'
 export type RuleAction = 'allow' | 'ask' | 'deny'
-export type ApprovalStatus = 'pending' | 'approved' | 'denied' | 'expired' | 'unknown'
+export type ApprovalStatus = 'pending' | 'approved' | 'denied' | 'expired' | 'unknown' | 'changed' | 'unchecked'
 
 export interface RiskReport {
   score: number
@@ -20,6 +20,19 @@ export interface InterceptRule {
 
 export type RuleInput = Partial<Pick<InterceptRule, 'pattern' | 'scope' | 'action' | 'description' | 'enabled'>>
 
+export interface ApprovalFile {
+  path: string
+  size?: number
+  sha256?: string
+  note?: string
+}
+
+export interface ApprovalFileText {
+  path: string
+  text: string
+  truncated: boolean
+}
+
 export interface Approval {
   id: string
   conversation_id: string
@@ -27,6 +40,14 @@ export interface Approval {
   tool_input: Record<string, unknown> | null
   rule_id: string
   risk?: RiskReport
+  // Where a shell command runs.
+  dir?: string
+  files?: ApprovalFile[]
+  // Why the files listed may not be the ones that run.
+  files_notes?: string[]
+  // Programs of the command that run a script ARTEX does not read.
+  files_unread?: string[]
+  files_same_name?: boolean
   status: ApprovalStatus
   decided_by: string
   decided_at: string
@@ -85,6 +106,10 @@ export function approvalPollInterval(list: Approval[] | undefined, every: number
   const now = Date.now()
   const next = Math.min(...(list ?? []).filter(a => a.status === 'pending').map(a => (a.deadline ?? Infinity) - now + 200))
   return Math.min(every, Math.max(1000, next))
+}
+
+export function getApprovalFiles(id: string) {
+  return request<ApprovalFileText[]>(`/api/approvals/${encodeURIComponent(id)}/files`)
 }
 
 export function decideApproval(id: string, action: 'approve' | 'deny') {

@@ -685,3 +685,27 @@ func TestTrafficClearLogsFailure(t *testing.T) {
 		t.Errorf("error.message = %v; want db down", got)
 	}
 }
+
+func TestTrafficSearchLongText(t *testing.T) {
+	t.Parallel()
+	tr, err := traffic.Open(t.TempDir(), "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { tr.Close() })
+	reg := NewRegistry()
+	RegisterTrafficTools(reg, tr, &mockStore{}, 1, 1, nil)
+	tool, _ := reg.Lookup("traffic_search")
+	for _, field := range []string{"query", "body_contains"} {
+		for size, tooLong := range map[int]bool{10000: false, 10001: true} {
+			in, _ := json.Marshal(map[string]string{"host": "a.example", field: strings.Repeat("a", size)})
+			r, err := tool.Run(t.Context(), in)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if r.IsError != tooLong || (tooLong && !strings.Contains(r.Content, "at most 10000")) {
+				t.Errorf("%s of %d characters: %+v", field, size, r)
+			}
+		}
+	}
+}

@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/hmac"
 	"crypto/rand"
@@ -28,6 +29,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/SREsAreHumanToo/ARTEX-CC/internal/hostname"
 	"github.com/SREsAreHumanToo/ARTEX-CC/tools"
 	"gopkg.in/yaml.v3"
 )
@@ -63,9 +65,10 @@ type ShellConfig struct {
 	// the claude login or another conversation's workspace.
 	Drop     bool
 	UID, GID int
-	// NoNewPrivs runs the dropped commands with no_new_privs, so no
-	// file-capability program such as nmap gives them CAP_NET_RAW and with
-	// it packet sockets, which bypass the executor egress firewall.
+	// NoNewPrivs runs the dropped commands under tools.ConfineExecutor, so
+	// no file-capability program such as nmap gives them CAP_NET_RAW and
+	// with it packet sockets, which bypass the executor egress firewall, as
+	// do the kinds of socket its filter refuses.
 	NoNewPrivs bool
 	// Accounts adds an /etc/passwd and /etc/group entry for each executor
 	// id, so tools that look up the current user, such as ssh, work.
@@ -815,8 +818,8 @@ var (
 	urlTarget      = regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.-]*://[^\s'"<>|;&()]+`)
 	ipv4Target     = regexp.MustCompile(`(?:^|[^\w.])((?:0[xX][0-9a-fA-F]+|\d+)(?:\.(?:0[xX][0-9a-fA-F]+|\d+)){3})(?:/(\d{1,2})|-(\d{1,3}(?:\.\d{1,3}){3}|\d{1,3}))?`)
 	ipv4PortTarget = regexp.MustCompile(`(?:^|[^\w.:/\\-])((?:0[xX][0-9a-fA-F]+|\d+)(?:\.(?:0[xX][0-9a-fA-F]+|\d+)){0,2}):(\d{1,5})`)
-	urlHostChars   = regexp.MustCompile(`^[A-Za-z0-9._%:-]+$`)
-	hostPortTarget = regexp.MustCompile(`(?i)(?:^|[^\w.@/-])((?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z][a-z0-9-]*[a-z0-9]|localhost):(\d{1,5})\b`)
+	urlHostChars   = regexp.MustCompile(`^[A-Za-z0-9._%:\x{80}-\x{10ffff}-]+$`)
+	hostPortTarget = regexp.MustCompile(`(?i)(?:^|[^\w.@/\x{80}-\x{10ffff}-])((?:[a-z0-9\x{80}-\x{10ffff}](?:[a-z0-9\x{80}-\x{10ffff}-]*[a-z0-9\x{80}-\x{10ffff}])?\.)+[a-z\x{80}-\x{10ffff}][a-z0-9\x{80}-\x{10ffff}-]*[a-z0-9\x{80}-\x{10ffff}]|localhost):(\d{1,5})\b`)
 	portSuffix     = regexp.MustCompile(`^:(\d{1,5})(?:$|[^\w.:])`)
 	socketConnect  = regexp.MustCompile(`\b(?:connect|connect_ex|create_connection)\(\s*\(\s*['"]([^'"\s]+)['"]\s*,`)
 )
@@ -831,48 +834,78 @@ var bindFlags = []string{"-b", "--bind", "--bind-address", "-l", "--listen", "--
 const maxBindFlagLookBack = 64
 
 // shellCommand is a Bash command the gate checks, with the command lines
-// nested in it, the scripts it runs, the targets of the config files it
-// names and all the targets it names, found once for both the target and
-// the risk check. reads counts the files the gate tried to read for it and
-// readBytes the script text it scans, and tooManyReads is set when one more
-// file was wanted past maxGateReads or the scripts hold more than
-// maxGateBytes;
-// hostsLimited is set when its ssh config, nested command lines, wrappers
-// or brace expansions go past what the gate follows; unbalanced when a
-// command line leaves a quote, substitution or heredoc open; manySegments
-// when one holds more than maxSegments commands; stdinUnread when a shell,
-// an interpreter, xargs running a network tool or a list option such as
-// nmap -iL reads input the gate cannot see; substUnread when a shell or eval
-// runs a command line built from a substitution; unknownHost when a network
-// tool is given a host the gate cannot know before the command runs;
-// unreadConfig when a program reads commands or options from a source the
-// gate does not check; and unreadScript names a script it runs that the
-// gate cannot read. stdinCode is the text interpreters such as python3 read
-// on standard input. cfg is the state of the config files and config
-// command lines read for the whole command, shared with the command lines
-// those run. err is set when ctx ended before the check did.
+// nested in it, the scripts it runs, the notes it feeds to a program that
+// runs them, the targets of the config files it names and all the targets it
+// names, found once for both the target and the risk check. reads counts the
+// files the gate tried to read for it and readBytes the script text it scans,
+// and tooManyReads is set when one more file was wanted past maxGateReads or
+// the scripts hold more than maxGateBytes; wideGlob when a wildcard matches
+// more files than maxGlobMatches or is longer than maxGlobPattern;
+// hostsLimited is set when its ssh config, nested command lines, wrappers or
+// brace expansions go past what the gate follows; unbalanced when a command line leaves a quote, substitution
+// or heredoc open; manySegments when one holds more than maxSegments
+// commands; stdinUnread when a shell, an interpreter or a list option such as
+// nmap -iL reads input the gate cannot see; feedUnread what of an xargs
+// command the gate does not read; usesParallel when it runs GNU parallel with
+// more than a local program; substUnread when a shell or eval runs a command
+// line built from a substitution; unknownHost when a network tool is given a
+// host the gate cannot know before the command runs; unquoted, sshToken,
+// unreadConfig, unreadHelper, unknownRun, unknownList and splitsOdd as
+// hostScan sets them, each of these to what the gate could not read; and
+// unreadScript names a script it runs that the gate cannot read, unreadPath
+// where it looked first, and scriptTwice one that the command may write
+// before it runs it. changed and names keep what scriptChanged found.
+// stdinCode is the text interpreters such as python3 read on standard input.
+// cfg is the state of the config files and config command lines read for the
+// whole command, shared with the command lines those run. outer are the
+// command lines whose config files run this one, written what writes found,
+// and record what the gate read for all of them. err is set when ctx ended
+// before the check did.
 type shellCommand struct {
-	ctx           context.Context
-	cmd           string
-	ws            Workspace
-	cache         *gateCache
-	lines         []string
-	stdinCode     []string
-	scripts       []gateScript
-	cfgTargets    []string
-	found         []string
-	reads         int
-	readBytes     int
-	system        map[string]bool
+	ctx        context.Context
+	cmd        string
+	ws         Workspace
+	cache      *gateCache
+	lines      []string
+	stdinCode  []string
+	scripts    []gateScript
+	notes      []gateScript
+	cfgTargets []string
+	found      []string
+	folded     map[string]foldedList
+	reads      int
+	readBytes  int
+	system     map[string]bool
+	around
+	outer         []string
+	written       map[string]bool
+	record        gateRecord
 	tooManyReads  bool
-	hostsLimited  bool
+	wideGlob      bool
+	hostsLimited  string
 	unbalanced    bool
+	unbalancedAt  string
 	manySegments  bool
-	stdinUnread   bool
-	substUnread   bool
-	unknownHost   bool
-	unreadConfig  bool
+	stdinUnread   string
+	substUnread   string
+	unknownHost   string
+	unquoted      string
+	sshToken      string
+	feedUnread    string
+	usesParallel  bool
+	sshLimited    bool
+	listTwice     string
+	unreadConfig  string
+	unreadHelper  string
+	unknownRun    string
+	unknownList   string
+	splitsOdd     bool
 	unreadScript  string
+	unreadNote    bool
+	unreadPath    string
+	scriptTwice   string
+	changed       map[string]bool
+	names         map[string]int
 	err           error
 	cfgUnreadable string
 	cfgLines      []string
@@ -919,10 +952,11 @@ type configFile struct {
 	ok   bool
 }
 
-// configFormat is a config file format and its parser.
+// configFormat is a config file format and its parser, which costs time and
+// memory in proportion to the file and stops once its context is done.
 type configFormat struct {
 	name  string
-	parse func([]byte) (configRefs, error)
+	parse func(context.Context, []byte) (configRefs, error)
 }
 
 var (
@@ -936,8 +970,12 @@ func newShellCommand(ctx context.Context, cmd string, ws Workspace) shellCommand
 	c := shellCommand{ctx: ctx, cmd: cmd, ws: ws, cache: newGateCache()}
 	c.cache.ctx = ctx
 	for _, step := range []func(){
-		func() { c.lines = c.commandLines() },
+		func() {
+			c.lines, c.dirs, c.homes = c.commandLines(), []string{ws.Cwd}, []string{cmp.Or(ws.Home, ws.Cwd)}
+			c.visitAll(c.lines, "")
+		},
 		func() { c.scripts = c.executedScripts() },
+		func() { c.notes = c.fedNotes() },
 		func() { c.cfgTargets = c.configFileTargets() },
 		func() { c.found = c.findTargets() },
 	} {
@@ -970,7 +1008,12 @@ func (c *shellCommand) findTargets() []string {
 	var out, varTargets []string
 	seen := map[string]bool{}
 	add := func(t string) {
-		t = strings.ToLower(strings.TrimSuffix(t, "."))
+		if notASCII(t) {
+			// The text readers tell a bind address from one a client connects
+			// to only when it is written plainly.
+			t = connectHost(hostname.ASCII(t))
+		}
+		t = hostname.ASCII(t)
 		if strings.Contains(t, "$") {
 			varTargets = append(varTargets, t)
 			return
@@ -991,7 +1034,7 @@ func (c *shellCommand) findTargets() []string {
 		data, err := c.readFile(path)
 		return data, err == nil
 	}
-	hosts := hostScan{ctx: c.ctx, cache: c.cache, ws: c.ws, top: c.cmd, add: func(t string) { add(connectHost(t)) }, read: read, systemScript: func(p string) bool { return c.system[p] }, budget: c.countScript}
+	hosts := hostScan{ctx: c.ctx, cache: c.cache, ws: c.ws, gate: c, top: c.cmd, add: func(t string) { add(connectHost(t)) }, read: read, systemScript: func(p string) bool { return c.system[p] }, budget: c.countScript}
 	// A host:port in the text naming an own proxy is held until hostScan has
 	// read the command, and then counts unless it is written as the value
 	// of an option or variable hostScan read as a proxy.
@@ -1012,11 +1055,23 @@ func (c *shellCommand) findTargets() []string {
 	if c.ctx.Err() != nil {
 		return out
 	}
+	hosts.fed = slices.ContainsFunc(c.lines, func(l string) bool {
+		segs, _ := c.cache.parse(l, false)
+		return pipedStdin(segs) || slices.ContainsFunc(segs, func(s segment) bool { return len(s.heredocs) > 0 })
+	})
 	hosts.command(c.cmd)
-	for _, t := range c.cfgTargets {
+	hosts.inner = true
+	for k, t := range c.cfgTargets {
+		if k&255 == 255 && c.ctx.Err() != nil {
+			return out
+		}
 		add(t)
 	}
+	hosts.where = " in a command line of a config file"
 	for _, l := range c.cfgLines {
+		if c.ctx.Err() != nil {
+			return out
+		}
 		extractTargets(l, c.ws, add, hold)
 		extractTargets(unquotedCommand(c.cache, l), c.ws, add, hold)
 		hosts.command(l)
@@ -1032,7 +1087,7 @@ func (c *shellCommand) findTargets() []string {
 		add(t)
 	}
 	literalAdd := func(t string) { literalTarget(connectHost(t)) }
-	literal := hostScan{ctx: c.ctx, cache: c.cache, ws: c.ws, top: c.cmd, add: literalAdd, quiet: true, literal: true, read: func(string) ([]byte, bool) { return nil, false }}
+	literal := hostScan{ctx: c.ctx, cache: c.cache, ws: c.ws, gate: c, top: c.cmd, add: literalAdd, quiet: true, literal: true, read: func(string) ([]byte, bool) { return nil, false }}
 	scanLiteral := func(text string) {
 		if c.ctx.Err() != nil {
 			return
@@ -1060,17 +1115,26 @@ func (c *shellCommand) findTargets() []string {
 			parsed = s.raw
 			scanLiteral(s.text)
 		} else {
+			hosts.where = " in " + shownName(s.name)
 			for _, m := range spawnLine.FindAllStringSubmatch(s.text, -1) {
 				hosts.command(m[1])
 			}
 		}
 		extractTargets(unquotedCommand(c.cache, parsed), c.ws, add, hold)
-		hosts.quiet = !s.shell
-		hosts.args = s.args
-		hosts.command(parsed)
-		hosts.args = nil
+		hosts.quiet, hosts.sourced, hosts.where = !s.shell, s.sourced, " in "+shownName(s.name)
+		if len(s.runs) == 0 {
+			hosts.command(parsed)
+		}
+		for _, args := range s.runs {
+			hosts.args = args
+			hosts.command(parsed)
+			hosts.args = nil
+		}
 	}
 	for _, h := range held {
+		if c.ctx.Err() != nil {
+			return out
+		}
 		if !proxyAt(h.text, h.at, hosts.proxies) && !proxyAt(h.text, h.at, literal.proxies) {
 			add(connectHost(h.host))
 		}
@@ -1080,6 +1144,9 @@ func (c *shellCommand) findTargets() []string {
 			add(t)
 		}
 	}
+	hosts.where = ""
+	hosts.sshTokenHosts()
+	literal.sshTokenHosts()
 	hosts.canonicalHosts()
 	for _, t := range varTargets {
 		if !hosts.varHosts[t] && !seen[t] && len(out) <= maxScopeTargets {
@@ -1087,12 +1154,15 @@ func (c *shellCommand) findTargets() []string {
 			out = append(out, t)
 		}
 	}
-	c.hostsLimited = c.hostsLimited || hosts.limited
+	first(&c.hostsLimited, hosts.limited)
 	c.manySegments = c.manySegments || hosts.many
-	c.stdinUnread = c.stdinUnread || hosts.stdinUnread
-	c.substUnread = c.substUnread || hosts.substUnread
-	c.unknownHost = hosts.unknownHost
-	c.unreadConfig = hosts.unreadConfig
+	first(&c.stdinUnread, hosts.stdinUnread)
+	first(&c.substUnread, hosts.substUnread)
+	c.unknownHost, c.unquoted, c.sshToken = hosts.unknownHost, hosts.unquoted, hosts.sshToken
+	c.feedUnread, c.sshLimited, c.listTwice, c.usesParallel = hosts.feedUnread, hosts.sshLimited, hosts.listTwice, hosts.usesParallel
+	c.folded = hosts.folded
+	c.unreadConfig, c.unreadHelper, c.unknownRun = hosts.unreadConfig, hosts.unreadHelper, hosts.unknownRun
+	c.unknownList, c.splitsOdd = hosts.unknownList, hosts.splitsOdd
 	return out
 }
 
@@ -1475,8 +1545,8 @@ func noHost(u string, any bool) bool {
 }
 
 // urlHosts is the host of a URL as url.Parse reads it and as the text
-// between :// and the first /, ? or #, past the last @ and minus a port,
-// reads it, which is how a client such as curl may still connect when
+// between :// and the first /, ? or #, past the last @, minus a port and
+// percent-decoded, reads it, which is how a client such as curl may still connect when
 // url.Parse rejects the URL, as for a bad escape in its path; both when
 // they differ, when that text holds only characters a host name or address
 // does, not shell syntax the unquoted command resolves. Without ://, the
@@ -1494,15 +1564,39 @@ func urlHosts(m string) []string {
 	if i := strings.LastIndexByte(rest, '@'); i >= 0 {
 		rest = rest[i+1:]
 	}
+	if namedAddress(rest) {
+		return append(out, rest)
+	}
 	if v6, ok := strings.CutPrefix(rest, "["); ok {
 		rest, _, _ = strings.Cut(v6, "]")
 	} else {
 		rest, _, _ = strings.Cut(rest, ":")
 	}
-	if urlHostChars.MatchString(rest) && !slices.Contains(out, rest) {
+	if !urlHostChars.MatchString(rest) {
+		return out
+	}
+	// One that does not decode stays as it is, which no scope rule matches.
+	if d, err := url.PathUnescape(rest); err == nil {
+		rest = d
+	}
+	if !slices.Contains(out, rest) {
 		out = append(out, rest)
 	}
 	return out
+}
+
+// addressPort matches a port after a bracketed address, or an expansion.
+var addressPort = regexp.MustCompile(`^:(?:[0-9]*$|.*\$)`)
+
+// namedAddress reports whether w is a bracketed address with more after it
+// than a port, as in [::1].evil.com, which some resolvers look up as a name.
+func namedAddress(w string) bool {
+	v6, rest, ok := strings.Cut(w, "]")
+	if !ok || !strings.HasPrefix(v6, "[") || rest == "" || addressPort.MatchString(rest) {
+		return false
+	}
+	_, err := netip.ParseAddr(v6[1:])
+	return err == nil
 }
 
 // urlHostPort is the host and port of the URL m. When url.Parse refuses m,
@@ -1522,6 +1616,9 @@ func urlHostPort(m string) (host, port string, ok bool) {
 	a = a[strings.LastIndexByte(a, '@')+1:]
 	if d, err := url.PathUnescape(a); err == nil {
 		a = d
+	}
+	if namedAddress(a) {
+		return a, "", true
 	}
 	host = strings.TrimSuffix(strings.TrimPrefix(a, "["), "]")
 	if h, p, err := net.SplitHostPort(a); err == nil {
@@ -1616,12 +1713,16 @@ var configTools = map[string]string{"kubectl": "kube", "helm": "kube", "aws": "a
 // default ones are below.
 var configVars = []string{"KUBECONFIG", "AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE", "HELM_REPOSITORY_CONFIG", "HOME"}
 
+// serverVars are the variables that name the server kubectl and helm use.
+var serverVars = []string{"KUBERNETES_SERVICE_HOST", "HELM_KUBEAPISERVER"}
+
 // configScan gathers, over all the command lines and scripts of a command,
 // the config files a kubectl, helm or aws in any of them may load. It only
 // ever adds: every word that assigns a config variable, every config flag
 // in a segment that names a tool, and the defaults below every HOME the
 // tool may see, since the gate cannot model which of them reach the tool.
 type configScan struct {
+	ctx    context.Context
 	tools  map[string]bool
 	values []configValue
 	seen   map[configValue]bool
@@ -1635,6 +1736,30 @@ type configScan struct {
 	// substitutions repeat, and limited is set past maxConfigScanText.
 	text    int
 	limited bool
+	// paths counts the text of the paths the values are read as, and limited
+	// is also set past maxConfigPaths.
+	paths int
+}
+
+// maxConfigPaths bounds the text of the paths, a directory joined with what
+// a word names each, that one round of a config scan makes; past it the
+// gate blocks.
+const maxConfigPaths = 32 << 20
+
+// room counts a path to p against maxConfigPaths, with what holding it
+// takes, and reports whether there is room for it.
+func (s *configScan) room(p string) bool {
+	s.paths += len(p) + 32
+	s.limited = s.limited || s.paths > maxConfigPaths || s.ctx.Err() != nil
+	return !s.limited
+}
+
+// past is what the scan has more of than it reads, once limited is set.
+func (s *configScan) past() string {
+	if s.paths > maxConfigPaths {
+		return fmt.Sprintf("the files it names, in each directory it may start a command in, make more than %d MiB of paths", maxConfigPaths>>20)
+	}
+	return fmt.Sprintf("the words around its kubectl, helm or aws commands hold more than %d MiB", maxConfigScanText>>20)
 }
 
 // maxConfigScanText bounds the raw word text one command's config scan
@@ -1708,9 +1833,12 @@ func (s *configScan) segment(seg segment) {
 	// A tool named after it starts reading them again.
 	stop, prev := false, ""
 	for i, w := range seg.raw {
+		if i&255 == 255 && s.ctx.Err() != nil {
+			return
+		}
 		plain, _ := wordValues(w, nil, nil)
 		switch first := plain[0]; {
-		case first == "--" && (!strings.HasPrefix(prev, "-") || strings.Contains(prev, "=") || kubeBoolFlag(prev)):
+		case endsOptions(prev, first):
 			stop = true
 		case slices.ContainsFunc(commandNames(first), func(n string) bool { return configTools[n] != "" }):
 			stop = false
@@ -1735,9 +1863,9 @@ func (s *configScan) segment(seg segment) {
 			} else if ok && assignWord.MatchString(p) {
 				s.add(configValue{"$" + name, w, name + "="})
 			}
-			for _, v := range []string{"KUBERNETES_SERVICE_HOST=", "HELM_KUBEAPISERVER="} {
-				if strings.HasPrefix(p, v) {
-					s.add(configValue{"server", w, v})
+			for _, v := range serverVars {
+				if strings.HasPrefix(p, v+"=") {
+					s.add(configValue{"server", w, v + "="})
 				}
 			}
 			if stop {
@@ -1768,6 +1896,12 @@ func (s *configScan) segment(seg segment) {
 // value, so a -- after one ends kubectl's options.
 var kubeBoolFlags = map[string]bool{"--stdin": true, "--tty": true, "--quiet": true, "--rm": true, "--attach": true, "--leave-stdin-open": true, "--privileged": true, "--all-namespaces": true}
 
+// endsOptions reports whether w, after prev, is a -- that ends the options of
+// kubectl, helm or aws rather than the value of one.
+func endsOptions(prev, w string) bool {
+	return w == "--" && (!strings.HasPrefix(prev, "-") || strings.Contains(prev, "=") || kubeBoolFlag(prev))
+}
+
 func kubeBoolFlag(w string) bool {
 	if kubeBoolFlags[w] {
 		return true
@@ -1780,6 +1914,9 @@ func kubeBoolFlag(w string) bool {
 func (s *configScan) exports(seg segment) {
 	plain := make([]string, len(seg.raw))
 	for i, w := range seg.raw {
+		if i&255 == 255 && s.ctx.Err() != nil {
+			return
+		}
 		vals, _ := wordValues(w, nil, nil)
 		plain[i] = vals[0]
 	}
@@ -1817,8 +1954,11 @@ var writeRedirect = regexp.MustCompile(`^(?:[0-9]*|&)(?:>>?|>\|)`)
 // of a > or >> redirection, the files tee writes, the last operand of cp,
 // mv, install or ln, and dd's of=.
 func (s *configScan) writes(seg segment) {
-	tee := false
+	tee, copies, operand := false, false, false
 	for i, w := range seg.raw {
+		if i&255 == 255 && s.ctx.Err() != nil {
+			return
+		}
 		if m := writeRedirect.FindString(w); m != "" && !strings.HasPrefix(w[len(m):], "&") {
 			if m != w {
 				s.add(configValue{"write", w[len(m):], ""})
@@ -1828,27 +1968,28 @@ func (s *configScan) writes(seg segment) {
 			continue
 		}
 		plain, _ := wordValues(w, nil, nil)
+		if copies {
+			switch op := plain[0]; {
+			case (op == "-t" || op == "--target-directory") && i+1 < len(seg.raw):
+				s.add(configValue{"writedir", seg.raw[i+1], ""})
+			case strings.HasPrefix(op, "--target-directory="):
+				s.add(configValue{"writedir", w, "--target-directory="})
+			case len(op) > 2 && strings.HasPrefix(op, "-t") && op[1] != '-':
+				s.add(configValue{"writedir", w, "-t"})
+			}
+		}
 		switch base := filepath.Base(plain[0]); {
 		case base == "tee":
 			tee = true
 		case base == "cp" || base == "mv" || base == "install" || base == "ln":
-			if last := seg.raw[len(seg.raw)-1]; last != w && !strings.HasPrefix(last, "-") {
+			copies = true
+			if last := seg.raw[len(seg.raw)-1]; !operand && last != w && !strings.HasPrefix(last, "-") {
+				operand = true
 				name := "write"
 				if strings.HasSuffix(last, "/") {
 					name = "writedir"
 				}
 				s.add(configValue{name, last, ""})
-			}
-			for j := i + 1; j < len(seg.raw); j++ {
-				o, _ := wordValues(seg.raw[j], nil, nil)
-				switch op := o[0]; {
-				case (op == "-t" || op == "--target-directory") && j+1 < len(seg.raw):
-					s.add(configValue{"writedir", seg.raw[j+1], ""})
-				case strings.HasPrefix(op, "--target-directory="):
-					s.add(configValue{"writedir", seg.raw[j], "--target-directory="})
-				case len(op) > 2 && strings.HasPrefix(op, "-t") && op[1] != '-':
-					s.add(configValue{"writedir", seg.raw[j], "-t"})
-				}
 			}
 		case strings.HasPrefix(plain[0], "of="):
 			s.add(configValue{"write", w, "of="})
@@ -1868,7 +2009,7 @@ func (s *configScan) written(homes, dirs []string, ws Workspace) (files map[stri
 		if v.name != "write" && v.name != "writedir" {
 			continue
 		}
-		paths, _ := v.expand(homes, dirs, nil)
+		paths, _ := s.expand(v, homes, dirs, nil)
 		for _, p := range paths {
 			p = filepath.Clean(p)
 			files[p] = true
@@ -1937,7 +2078,7 @@ func (s *configScan) chdirs(seg segment) {
 // wordValues, each relative path resolved against each of dirs. vars, when
 // not nil, is the aws CLI's own expansion of a ~ and of variables in an AWS
 // config path, applied after the shell's.
-func (v configValue) expand(homes, dirs []string, vars func(string) ([]string, bool, bool)) ([]string, bool) {
+func (s *configScan) expand(v configValue, homes, dirs []string, vars func(string) ([]string, bool, bool)) ([]string, bool) {
 	words, known := wordValues(cutRedirect(v.word), homes, dirs)
 	var out []string
 	seen := map[string]bool{}
@@ -1960,6 +2101,9 @@ func (v configValue) expand(homes, dirs []string, vars func(string) ([]string, b
 				path := p
 				if !filepath.IsAbs(p) && d != "" {
 					path = filepath.Join(d, p)
+				}
+				if !s.room(path) {
+					return out, known
 				}
 				if !seen[path] {
 					seen[path] = true
@@ -2023,7 +2167,11 @@ func awsExpand(p string, homes []string, vars func(string) ([]string, bool, bool
 			if unset {
 				values = append(values[:len(values):len(values)], v[m[0]:m[1]])
 			}
-			if !ok || len(parts)*len(values) > maxWordValues {
+			size := 0
+			for _, p := range parts {
+				size += len(p)
+			}
+			if !ok || len(parts)*len(values) > maxWordValues || size > maxExpandedText {
 				known = false
 				continue
 			}
@@ -2055,12 +2203,17 @@ func (s *configScan) varValues(name string, homes, dirs []string) (values []stri
 	case "PWD":
 		return dirs, true, false
 	}
-	known, found := true, false
+	if s.ctx.Err() != nil {
+		return nil, false, false
+	}
+	known, found, ref := true, false, "$"+name
 	for _, v := range s.values {
-		if v.name != "$"+name {
+		if v.name != ref {
 			continue
 		}
-		found = true
+		if found = true; s.ctx.Err() != nil {
+			return nil, false, false
+		}
 		words, ok := wordValues(v.word, homes, dirs)
 		known = known && ok
 		for _, w := range words {
@@ -2101,9 +2254,14 @@ func wordValues(word string, homes, dirs []string) ([]string, bool) {
 			lit(text)
 			return
 		}
-		if len(vals)*len(alts) > maxWordValues {
+		if len(vals)*len(alts) > maxWordValues || pending.Len()+len(slices.MaxFunc(alts, func(a, b string) int { return len(a) - len(b) })) > maxExpandedText {
 			known = false
 			lit(text)
+			return
+		}
+		if len(alts) == 1 {
+			lit(alts[0])
+			expanded = true
 			return
 		}
 		flush()
@@ -2289,7 +2447,7 @@ func (c *shellCommand) configFileTargets() []string {
 	if c.cfg == nil {
 		c.cfg = &configState{files: map[configFileKey]configFile{}, checked: map[configLineKey]bool{}}
 	}
-	s := configScan{tools: map[string]bool{}, seen: map[configValue]bool{}, unexported: map[string]bool{}, exported: map[string]bool{}}
+	s := configScan{ctx: c.ctx, tools: map[string]bool{}, seen: map[configValue]bool{}, unexported: map[string]bool{}, exported: map[string]bool{}}
 	texts := slices.Clone(c.lines)
 	for _, sc := range c.scripts {
 		texts = append(texts, sc.text)
@@ -2310,10 +2468,10 @@ func (c *shellCommand) configFileTargets() []string {
 	var written map[string]bool
 	var writtenDirs []string
 	read := func(path string, format configFormat) {
-		if seen[path] {
+		if seen[path] || c.ctx.Err() != nil {
 			return
 		}
-		if !exists(path, c.ws) {
+		if !c.present(path) {
 			// The command may write it before the tool reads it.
 			clean := filepath.Clean(path)
 			if written[clean] || slices.ContainsFunc(writtenDirs, func(d string) bool { return strings.HasPrefix(clean, d+string(filepath.Separator)) }) {
@@ -2323,6 +2481,10 @@ func (c *shellCommand) configFileTargets() []string {
 		}
 		seen[path] = true
 		key := configFileKey{filepath.Clean(path), format.name}
+		if c.extras[path] {
+			// Past a symlink, a .. may lead to another file than Clean says.
+			key.path = path
+		}
 		f, cached := c.cfg.files[key]
 		if !cached {
 			var data []byte
@@ -2330,7 +2492,7 @@ func (c *shellCommand) configFileTargets() []string {
 			data, err = c.readFile(path)
 			f.ok = err == nil
 			if f.ok {
-				f.refs, f.err = format.parse(data)
+				f.refs, f.err = format.parse(c.ctx, data)
 			}
 			if f.ok || !c.tooManyReads {
 				c.cfg.files[key] = f
@@ -2366,12 +2528,22 @@ func (c *shellCommand) configFileTargets() []string {
 			if strings.HasPrefix(name, "AWS_") {
 				vars = func(n string) ([]string, bool, bool) { return s.varValues(n, homes, dirs) }
 			}
-			paths, ok := v.expand(homes, dirs, vars)
+			paths, ok := s.expand(v, homes, dirs, vars)
 			if !ok {
 				block(v.word)
 			}
 			for _, p := range paths {
 				read(p, format)
+			}
+			others, _ := s.expand(v, homes, c.dirs, vars)
+			as, _ := s.expand(v, homes, []string{""}, vars)
+			for _, p := range as {
+				others = append(others, c.elsewhere(p)...)
+			}
+			for _, p := range others {
+				if !seen[p] && c.extra(p) {
+					read(p, format)
+				}
 			}
 		}
 	}
@@ -2409,12 +2581,17 @@ func (c *shellCommand) configFileTargets() []string {
 		}
 		scanned = len(texts)
 		if s.limited {
-			c.hostsLimited = true
+			first(&c.hostsLimited, s.past())
 			return targets
 		}
+		s.paths = 0
 		dirs = s.dirs(start, c.defaultHomes(), block)
 		homes = s.homes(c.defaultHomes(), dirs, block)
 		written, writtenDirs = s.written(homes, dirs, c.ws)
+		if s.limited {
+			first(&c.hostsLimited, s.past())
+			return targets
+		}
 		switch {
 		case s.tools["kube"] && !done["kube"]:
 			done["kube"] = true
@@ -2458,6 +2635,9 @@ func (s *configScan) dirs(start string, homes []string, block func(string)) []st
 			if !filepath.IsAbs(d) && start != "" {
 				d = filepath.Join(start, d)
 			}
+			if !s.room(d) {
+				return dirs
+			}
 			if !seen[d] {
 				seen[d] = true
 				dirs = append(dirs, d)
@@ -2488,7 +2668,7 @@ func (s *configScan) homes(defaults, dirs []string, block func(string)) []string
 		if v.name != "HOME" {
 			continue
 		}
-		paths, ok := v.expand(homes, dirs, nil)
+		paths, ok := s.expand(v, homes, dirs, nil)
 		if !ok {
 			block(v.word)
 		}
@@ -2532,7 +2712,7 @@ const maxConfigNesting = 4
 // its check found already counts.
 func (c *shellCommand) configCommand(line string) []string {
 	if c.depth >= maxConfigNesting {
-		c.hostsLimited = true
+		first(&c.hostsLimited, fmt.Sprintf("its config files run command lines that load more config files, more than %d deep", maxConfigNesting))
 		return nil
 	}
 	key := configLineKey{line, c.depth}
@@ -2541,19 +2721,25 @@ func (c *shellCommand) configCommand(line string) []string {
 	}
 	c.cfg.checked[key] = true
 	sub := shellCommand{ctx: c.ctx, cmd: line, ws: c.ws, cache: c.cache, depth: c.depth + 1, reads: c.reads, readBytes: c.readBytes, cfg: c.cfg}
+	sub.around, sub.record, sub.outer = c.around, c.record, slices.Concat(c.outer, c.lines)
 	sub.lines = sub.commandLines()
+	sub.visitAll(sub.lines, "")
 	sub.scripts = sub.executedScripts()
 	sub.cfgTargets = sub.configFileTargets()
 	c.reads, c.readBytes = sub.reads, sub.readBytes
+	c.around, c.record = sub.around, sub.record
 	c.tooManyReads = c.tooManyReads || sub.tooManyReads
+	c.wideGlob = c.wideGlob || sub.wideGlob
 	c.tooManyConfigCommands = c.tooManyConfigCommands || sub.tooManyConfigCommands
-	c.hostsLimited = c.hostsLimited || sub.hostsLimited
+	first(&c.hostsLimited, sub.hostsLimited)
 	c.unbalanced = c.unbalanced || sub.unbalanced
+	first(&c.unbalancedAt, sub.unbalancedAt)
 	c.manySegments = c.manySegments || sub.manySegments
-	c.stdinUnread = c.stdinUnread || sub.stdinUnread
-	c.substUnread = c.substUnread || sub.substUnread
+	c.scriptTwice = cmp.Or(c.scriptTwice, sub.scriptTwice)
+	first(&c.stdinUnread, sub.stdinUnread)
+	first(&c.substUnread, sub.substUnread)
 	if c.unreadScript == "" {
-		c.unreadScript = sub.unreadScript
+		c.unreadScript, c.unreadPath, c.unreadNote = sub.unreadScript, sub.unreadPath, sub.unreadNote
 	}
 	if c.cfgUnreadable == "" {
 		c.cfgUnreadable = sub.cfgUnreadable
@@ -2579,7 +2765,7 @@ func (c *shellCommand) configScripts(line, dir string, seen map[string]bool) []s
 				paths = append(paths, c.scriptPaths(filepath.Join(dir, script))...)
 			}
 			for _, p := range paths {
-				if seen[p] || !exists(p, c.ws) {
+				if seen[p] || !c.present(p) {
 					continue
 				}
 				seen[p] = true
@@ -2640,9 +2826,9 @@ func unreadableConfig(path string, ws Workspace) bool {
 // parseAWSConfig reads the endpoint_url and credential_process values of
 // an AWS config or credentials file; a credential_process is a command line
 // the tool runs, whose targets the gate reads as it reads the command's.
-func parseAWSConfig(data []byte) (configRefs, error) {
+func parseAWSConfig(ctx context.Context, data []byte) (configRefs, error) {
 	var refs configRefs
-	iniValues(data, func(key, value string) {
+	err := iniValues(ctx, data, func(key, value string) {
 		switch strings.ToLower(key) {
 		case "endpoint_url":
 			if f := strings.Fields(value); len(f) > 0 {
@@ -2660,16 +2846,16 @@ func parseAWSConfig(data []byte) (configRefs, error) {
 			}
 		}
 	})
-	return refs, nil
+	return refs, err
 }
 
 // iniValues calls fn with each key and value of an INI file as botocore
 // reads one, in one pass: = or : between key and value, and a value
 // continued on the indented lines below its key. An indented line that
 // itself reads as a key, as in a nested section such as s3 =, is also
-// passed on its own.
-func iniValues(data []byte, fn func(key, value string)) {
-	key := ""
+// passed on its own. It fails once ctx is done.
+func iniValues(ctx context.Context, data []byte, fn func(key, value string)) error {
+	key, n := "", 0
 	var value strings.Builder
 	open := false
 	flush := func() {
@@ -2679,6 +2865,9 @@ func iniValues(data []byte, fn func(key, value string)) {
 		open = false
 	}
 	for line := range strings.SplitSeq(string(data), "\n") {
+		if n++; n&255 == 0 && ctx.Err() != nil {
+			return ctx.Err()
+		}
 		trimmed := strings.TrimSpace(line)
 		indented := trimmed != "" && line[0] != trimmed[0]
 		if indented {
@@ -2699,14 +2888,15 @@ func iniValues(data []byte, fn func(key, value string)) {
 		}
 	}
 	flush()
+	return nil
 }
 
 // parseAWSAlias reads the aliases of an aws CLI alias file as the command
 // lines they run: one that starts with ! as a shell command line, and any
 // other as the aws command it stands for.
-func parseAWSAlias(data []byte) (configRefs, error) {
+func parseAWSAlias(ctx context.Context, data []byte) (configRefs, error) {
 	var refs configRefs
-	iniValues(data, func(_, value string) {
+	err := iniValues(ctx, data, func(_, value string) {
 		switch {
 		case strings.HasPrefix(value, "!"):
 			refs.commands = append(refs.commands, value[1:])
@@ -2714,7 +2904,7 @@ func parseAWSAlias(data []byte) (configRefs, error) {
 			refs.commands = append(refs.commands, "aws "+value)
 		}
 	})
-	return refs, nil
+	return refs, err
 }
 
 // iniKey splits an INI line at its first = or :.
@@ -2741,73 +2931,127 @@ type configRefs struct {
 // case, which reads more than kubectl's case-sensitive decoding does, and
 // every document of the file counts. A file that is not YAML is an error,
 // since the gate cannot tell what kubectl makes of it.
-func parseKubeconfig(data []byte) (configRefs, error) {
-	var k kubeconfigScan
-	dec := yaml.NewDecoder(bytes.NewReader(data))
-	for {
-		var doc yaml.Node
-		err := dec.Decode(&doc)
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			return configRefs{}, err
-		}
-		k.walk(&doc)
-	}
+func parseKubeconfig(ctx context.Context, data []byte) (configRefs, error) {
+	k := yamlScan{ctx: ctx}
+	k.read(data, k.kubeField)
 	return configRefs{k.targets, k.commands}, k.err
 }
 
-// parseHelmRepositories reads the url of each repository in a helm
-// repository config, repositories.yaml, the hosts helm fetches chart
-// indexes and charts from. A file that is not YAML is an error.
-func parseHelmRepositories(data []byte) (configRefs, error) {
-	var f struct {
-		Repositories []struct {
-			URL string `yaml:"url"`
-		} `yaml:"repositories"`
-	}
-	if err := yaml.Unmarshal(data, &f); err != nil {
-		return configRefs{}, err
-	}
-	var refs configRefs
-	for _, r := range f.Repositories {
-		if h, ok := kubeServerHost(r.URL); ok {
-			refs.targets = append(refs.targets, h)
+// parseHelmRepositories reads each url in a helm repository config,
+// repositories.yaml, the hosts helm fetches chart indexes and charts from,
+// wherever it sits, as parseKubeconfig does. A file that is not YAML is an
+// error.
+func parseHelmRepositories(ctx context.Context, data []byte) (configRefs, error) {
+	k := yamlScan{ctx: ctx}
+	k.read(data, func(key string, v *yaml.Node) {
+		if !strings.EqualFold(key, "url") {
+			return
 		}
-	}
-	return refs, nil
+		s, ok := k.scalar(v)
+		if h, ok := kubeServerHost(s); ok {
+			k.targets = append(k.targets, h)
+		}
+		if !ok && k.err == nil {
+			k.err = errors.New("a url that is no text")
+		}
+	})
+	return configRefs{targets: k.targets}, k.err
 }
 
-// maxKubeconfigAliases bounds the aliases and merge keys the gate follows
-// inside a kubeconfig's exec fields, where they may nest, so that a file
-// cannot make it expand them exponentially.
-const maxKubeconfigAliases = 1 << 12
+// maxYAMLAliases bounds the aliases and merge keys the gate follows inside
+// the fields it reads, where they may nest, so that a file cannot make it
+// expand them exponentially, and maxYAMLWork what it reads and makes of one
+// file: the bytes of each key and value, and yamlNodeWork for each node of a
+// field, again each time an alias, a repeated key or a nested field leads
+// there. A file of maxConfigFileSize without any of those stays below it,
+// unless it holds hundreds of thousands of exec arguments.
+const (
+	maxYAMLAliases = 1 << 12
+	maxYAMLWork    = 8 * maxConfigFileSize
+	yamlNodeWork   = 16
+)
 
-// kubeconfigScan walks the nodes of a kubeconfig once each. An anchor is
+// yamlScan walks the nodes of a YAML config file once each. An anchor is
 // walked where it is defined, so an alias adds nothing to the walk and is
-// not followed, other than inside a field the gate reads, up to
-// maxKubeconfigAliases of them.
-type kubeconfigScan struct {
+// not followed, other than inside a field the gate reads. It stops at the
+// first error, which blocks the command.
+type yamlScan struct {
+	ctx      context.Context
 	targets  []string
 	commands []string
 	aliases  int
+	work     int
 	err      error
 }
 
-func (k *kubeconfigScan) walk(n *yaml.Node) {
-	if n.Kind == yaml.MappingNode {
-		for i := 0; i+1 < len(n.Content); i += 2 {
-			key, _ := k.scalar(n.Content[i])
-			k.field(key, n.Content[i+1])
-		}
+// ctxReader is r until ctx is done, so that a parser that takes no context
+// stops as well.
+type ctxReader struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (r ctxReader) Read(p []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
 	}
-	for _, c := range n.Content {
-		k.walk(c)
+	return r.r.Read(p)
+}
+
+// read calls field for each key and value in the documents of data. They are
+// decoded into nodes, since for a struct yaml.v3 compares each key of a
+// mapping with every other and keeps a message for each equal pair.
+func (k *yamlScan) read(data []byte, field func(key string, v *yaml.Node)) {
+	// yaml.v3 copies the prefix a %TAG directive gives into every tag that
+	// uses it. Without its zeros, UTF-16 text reads the same here.
+	if bytes.Contains(bytes.ReplaceAll(data, []byte{0}, nil), []byte("%TAG")) {
+		k.err = errors.New("a %TAG directive")
+		return
+	}
+	dec := yaml.NewDecoder(ctxReader{k.ctx, bytes.NewReader(data)})
+	for k.err == nil {
+		var doc yaml.Node
+		err := dec.Decode(&doc)
+		if errors.Is(err, io.EOF) {
+			return
+		}
+		if err != nil {
+			k.err = err
+			return
+		}
+		k.walk(&doc, field)
 	}
 }
 
-func (k *kubeconfigScan) field(key string, v *yaml.Node) {
+// spend counts n towards maxYAMLWork, and is false when the scan stops.
+func (k *yamlScan) spend(n int) bool {
+	if k.err != nil {
+		return false
+	}
+	if k.work += n; k.work > maxYAMLWork {
+		k.err = errors.New("aliases, repeated keys or nested fields make it too long")
+	} else {
+		k.err = k.ctx.Err()
+	}
+	return k.err == nil
+}
+
+func (k *yamlScan) walk(n *yaml.Node, field func(key string, v *yaml.Node)) {
+	if n.Kind == yaml.MappingNode {
+		for i := 0; i+1 < len(n.Content) && k.err == nil; i += 2 {
+			key, _ := k.scalar(n.Content[i])
+			field(key, n.Content[i+1])
+		}
+	}
+	for _, c := range n.Content {
+		if !k.spend(1) {
+			return
+		}
+		k.walk(c, field)
+	}
+}
+
+func (k *yamlScan) kubeField(key string, v *yaml.Node) {
 	switch {
 	case strings.EqualFold(key, "server"), strings.EqualFold(key, "proxy-url"), strings.EqualFold(key, "idp-issuer-url"):
 		if s, ok := k.scalar(v); ok && s != "" {
@@ -2832,7 +3076,7 @@ func (k *kubeconfigScan) field(key string, v *yaml.Node) {
 				if path, ok := k.scalar(p); ok && path != "" {
 					line := shellQuote(path)
 					for _, a := range k.fields(x, "cmd-args") {
-						if args, ok := k.scalar(a); ok {
+						if args, ok := k.scalar(a); ok && k.spend(len(line)) {
 							line += " " + args
 						}
 					}
@@ -2845,7 +3089,7 @@ func (k *kubeconfigScan) field(key string, v *yaml.Node) {
 
 // execCommand adds the command line an exec plugin runs, its env values
 // assigned in front, for each command the exec mapping v gives.
-func (k *kubeconfigScan) execCommand(v *yaml.Node) {
+func (k *yamlScan) execCommand(v *yaml.Node) {
 	var words []string
 	for _, e := range k.fields(v, "env") {
 		e, ok := k.follow(e)
@@ -2856,7 +3100,7 @@ func (k *kubeconfigScan) execCommand(v *yaml.Node) {
 			for _, n := range k.fields(item, "name") {
 				name, _ := k.scalar(n)
 				for _, x := range k.fields(item, "value") {
-					if value, ok := k.scalar(x); ok && assignWord.MatchString(name+"=") {
+					if value, ok := k.scalar(x); ok && k.spend(len(name)+len(value)) && assignWord.MatchString(name+"=") {
 						words = append(words, shellQuote(name+"="+value))
 					}
 				}
@@ -2877,19 +3121,25 @@ func (k *kubeconfigScan) execCommand(v *yaml.Node) {
 	}
 	for _, c := range k.fields(v, "command") {
 		if cmd, ok := k.scalar(c); ok && cmd != "" {
-			line := append(append(slices.Clone(words), shellQuote(cmd)), args...)
-			k.commands = append(k.commands, strings.Join(line, " "))
+			line := strings.Join(slices.Concat(words, []string{shellQuote(cmd)}, args), " ")
+			if !k.spend(len(line)) {
+				return
+			}
+			k.commands = append(k.commands, line)
 		}
 	}
 }
 
 // follow is the node an alias names, or n itself, and false past
-// maxKubeconfigAliases.
-func (k *kubeconfigScan) follow(n *yaml.Node) (*yaml.Node, bool) {
+// maxYAMLAliases or maxYAMLWork.
+func (k *yamlScan) follow(n *yaml.Node) (*yaml.Node, bool) {
+	if !k.spend(yamlNodeWork) {
+		return nil, false
+	}
 	if n.Kind != yaml.AliasNode {
 		return n, true
 	}
-	if k.aliases++; k.aliases > maxKubeconfigAliases {
+	if k.aliases++; k.aliases > maxYAMLAliases {
 		k.err = errors.New("too many YAML aliases")
 		return nil, false
 	}
@@ -2900,7 +3150,7 @@ func (k *kubeconfigScan) follow(n *yaml.Node) (*yaml.Node, bool) {
 // a mapping's values, as in an exec plugin's args and env: those the
 // command line extraction finds, and a scalar, or the value after its =,
 // that is a bare host name or address.
-func (k *kubeconfigScan) text(n *yaml.Node) {
+func (k *yamlScan) text(n *yaml.Node) {
 	n, ok := k.follow(n)
 	if !ok {
 		return
@@ -2915,6 +3165,9 @@ func (k *kubeconfigScan) text(n *yaml.Node) {
 		return
 	}
 	for _, c := range n.Content {
+		if k.err != nil {
+			return
+		}
 		k.text(c)
 	}
 }
@@ -2922,11 +3175,11 @@ func (k *kubeconfigScan) text(n *yaml.Node) {
 // scalar is the string a scalar node, or an alias of one, holds, with a
 // !!binary value decoded as kubectl's YAML decoding does; one that does
 // not decode is an error.
-func (k *kubeconfigScan) scalar(n *yaml.Node) (string, bool) {
+func (k *yamlScan) scalar(n *yaml.Node) (string, bool) {
 	if n.Kind == yaml.AliasNode {
 		n = n.Alias
 	}
-	if n.Kind != yaml.ScalarNode {
+	if !k.spend(1+len(n.Value)) || n.Kind != yaml.ScalarNode {
 		return "", false
 	}
 	if n.ShortTag() != "!!binary" {
@@ -2943,13 +3196,13 @@ func (k *kubeconfigScan) scalar(n *yaml.Node) (string, bool) {
 // fields is every value in the mapping n under a key equal to key ignoring
 // case, a key written as an alias or !!binary read as its value, including
 // those its merge keys (<<) bring in.
-func (k *kubeconfigScan) fields(n *yaml.Node, key string) []*yaml.Node {
+func (k *yamlScan) fields(n *yaml.Node, key string) []*yaml.Node {
 	n, ok := k.follow(n)
 	if !ok || n.Kind != yaml.MappingNode {
 		return nil
 	}
 	var out []*yaml.Node
-	for i := 0; i+1 < len(n.Content); i += 2 {
+	for i := 0; i+1 < len(n.Content) && k.err == nil; i += 2 {
 		name, _ := k.scalar(n.Content[i])
 		v := n.Content[i+1]
 		switch {
@@ -2962,6 +3215,9 @@ func (k *kubeconfigScan) fields(n *yaml.Node, key string) []*yaml.Node {
 			}
 			if m.Kind == yaml.SequenceNode {
 				for _, x := range m.Content {
+					if k.err != nil {
+						return out
+					}
 					out = append(out, k.fields(x, key)...)
 				}
 			} else {

@@ -248,7 +248,7 @@ func TestAnthropicExchangeSeparated(t *testing.T) {
 	if rows, err := tr.Search(apiURL.Host, 0, 10); err != nil || len(rows) != 0 {
 		t.Errorf("search for the anthropic host = %v, %v", rows, err)
 	}
-	if rows, _, err := tr.Page(PageQuery{Query: "v1/messages", RespMin: -1, RespMax: -1}, 0, 10); err != nil || len(rows) != 0 {
+	if rows, _, err := tr.Page(t.Context(), PageQuery{Query: "v1/messages", RespMin: -1, RespMax: -1}, 0, 10); err != nil || len(rows) != 0 {
 		t.Errorf("page query for the anthropic path = %v, %v", rows, err)
 	}
 

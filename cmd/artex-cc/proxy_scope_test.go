@@ -3,6 +3,9 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -15,6 +18,7 @@ import (
 	"time"
 
 	"github.com/SREsAreHumanToo/ARTEX-CC/store"
+	"github.com/SREsAreHumanToo/ARTEX-CC/tools"
 	"github.com/SREsAreHumanToo/ARTEX-CC/traffic"
 )
 
@@ -85,6 +89,75 @@ func TestScopeChange(t *testing.T) {
 		if scopeChange(tool) != want {
 			t.Errorf("scopeChange(%q) = %v, want %v", tool, !want, want)
 		}
+	}
+}
+
+// Under block the proxy refuses an address with a zone, whatever the zone ends
+// in and whether or not an IP rule names the address.
+func TestProxyScopeZonedAddress(t *testing.T) {
+	dsn := os.Getenv("ARTEX_TEST_PG")
+	if dsn == "" {
+		t.Skip("ARTEX_TEST_PG not set")
+	}
+	ctx := context.Background()
+	s, err := store.Open(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	taskID, _, err := s.CreateEngagement(ctx, "proxy-zone goal", "proxy-zone description")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AddTaskScope(ctx, taskID, "root_domain", "client.example", "", "manual"); err != nil {
+		t.Fatal(err)
+	}
+	var hits atomic.Int32
+	target := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { hits.Add(1) }))
+	t.Cleanup(target.Close)
+	tr, err := traffic.Open(t.TempDir(), "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go tr.Start()
+	t.Cleanup(func() {
+		_ = tr.Shutdown(context.Background())
+		tr.Close()
+	})
+	tr.SetEgressPolicy(traffic.EgressBlock, nil)
+	p := newProxyScope(tr.SetScope, s.LoadScope, func() int64 { return taskID })
+	get := func(ip string) string {
+		t.Helper()
+		if err := p.refresh(ctx); err != nil {
+			t.Fatal(err)
+		}
+		c, err := net.Dial("tcp", tr.Addr())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		_ = c.SetDeadline(time.Now().Add(10 * time.Second))
+		// Written raw, since Go's HTTP client drops the zone.
+		host := "[" + ip + "]:" + strings.TrimPrefix(target.URL, "http://127.0.0.1:")
+		_, _ = fmt.Fprintf(c, "GET http://%s/ HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n", host, host)
+		b, _ := io.ReadAll(c)
+		line, _, _ := strings.Cut(string(b), "\r\n")
+		return line
+	}
+	const zoned = "::ffff:127.0.0.1%25.client.example"
+	if got := get(zoned); !strings.Contains(got, "403") {
+		t.Errorf("out of scope: %q, want 403", got)
+	}
+	if _, err := s.AddTaskScope(ctx, taskID, "ip", "127.0.0.1", "", "manual"); err != nil {
+		t.Fatal(err)
+	}
+	for _, ip := range []string{zoned, "::ffff:127.0.0.1%25lo"} {
+		if got := get(ip); !strings.Contains(got, "403") || hits.Load() != 0 {
+			t.Errorf("%s with an IP rule: %q, %d requests to the target, want 403 and none", ip, got, hits.Load())
+		}
+	}
+	if got := get("::ffff:127.0.0.1"); !strings.Contains(got, "200") || hits.Load() != 1 {
+		t.Errorf("without a zone: %q, %d requests to the target, want 200 and one", got, hits.Load())
 	}
 }
 
@@ -282,4 +355,94 @@ func TestProxyScopeEngagementSwitch(t *testing.T) {
 	check("switched to none, not read yet", traffic.ScopeCheck{Stale: true})
 	refresh()
 	check("no engagement", traffic.ScopeCheck{InScope: true, Open: true})
+}
+
+// An agent's first scope call opens every host it names, except where the
+// proxy blocks hosts that are not in scope, or the policy cannot be read.
+func TestFirstScopeCallFollowsEgressPolicy(t *testing.T) {
+	dsn := os.Getenv("ARTEX_TEST_PG")
+	if dsn == "" {
+		t.Skip("ARTEX_TEST_PG not set")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	target := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	t.Cleanup(target.Close)
+	port := target.URL[strings.LastIndex(target.URL, ":")+1:]
+
+	for _, tc := range []struct {
+		env           string
+		invalid       bool
+		before, after int
+		held          bool
+	}{
+		{env: "", before: http.StatusOK, after: http.StatusOK},
+		{env: "observe", before: http.StatusOK, after: http.StatusOK},
+		{env: " Block ", before: http.StatusForbidden, after: http.StatusForbidden, held: true},
+		{env: "blocked", invalid: true, held: true},
+	} {
+		s, err := store.Open(ctx, dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = s.Close() })
+		if err := applyEgressPolicyToScope(s, tc.env); (err != nil) != tc.invalid {
+			t.Errorf("policy %q: err = %v", tc.env, err)
+		}
+		taskID, _, err := s.CreateEngagement(ctx, "first-scope-call goal", "first-scope-call description")
+		if err != nil {
+			t.Fatal(err)
+		}
+		reg := tools.NewRegistry()
+		tools.RegisterAssetTools(reg, s, taskID)
+		add, _ := reg.Lookup("add_task_scope")
+		scope := newProxyScope(nil, s.LoadScope, func() int64 { return taskID })
+		get := func(host string) int { return 0 }
+		if !tc.invalid {
+			tr, err := traffic.Open(t.TempDir(), "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			go tr.Start() //nolint:errcheck // ends with Close
+			t.Cleanup(func() { tr.Close() })
+			if _, _, err := configureEgress(tr, func(k string) string {
+				return map[string]string{"ARTEX_EGRESS_POLICY": tc.env}[k]
+			}); err != nil {
+				t.Fatal(err)
+			}
+			scope.set = tr.SetScope
+			proxyURL, _ := url.Parse("http://" + tr.Addr())
+			client := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{Proxy: http.ProxyURL(proxyURL), DisableKeepAlives: true}}
+			get = func(host string) int {
+				t.Helper()
+				if err := scope.refresh(ctx); err != nil {
+					t.Fatal(err)
+				}
+				res, err := client.Get("http://" + host + ":" + port + "/")
+				if err != nil {
+					t.Fatal(err)
+				}
+				res.Body.Close()
+				return res.StatusCode
+			}
+		}
+		if got := get("127.0.0.1"); got != tc.before {
+			t.Errorf("policy %q, no scope entries: GET = %d, want %d", tc.env, got, tc.before)
+		}
+		r, err := add.Run(ctx, []byte(`{"entries":[{"kind":"root_domain","value":"com"},{"kind":"ip","value":"203.0.113.9"},{"kind":"ip","value":"127.0.0.1"}]}`))
+		if err != nil || r.IsError {
+			t.Fatalf("add_task_scope: %v %s", err, r.Content)
+		}
+		if held := strings.Contains(r.Content, "ARTEX_EGRESS_POLICY=block"); held != tc.held {
+			t.Errorf("policy %q: %s, want held %v", tc.env, r.Content, tc.held)
+		}
+		for ip, want := range map[string]bool{"203.0.113.9": true, "127.0.0.1": !tc.held} {
+			if ok, why, _, err := s.IsInScope(ctx, taskID, ip); err != nil || ok != want {
+				t.Errorf("policy %q: %s in scope = %v (%s), %v, want %v", tc.env, ip, ok, why, err, want)
+			}
+		}
+		if got := get("127.0.0.1"); got != tc.after {
+			t.Errorf("policy %q, after the call: GET = %d, want %d", tc.env, got, tc.after)
+		}
+	}
 }

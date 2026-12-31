@@ -846,8 +846,14 @@ func TestPage(t *testing.T) {
 		overrides.RespMax = -1
 		return overrides
 	}
+	t.Run("no match", func(t *testing.T) {
+		rows, total, err := tr.Page(t.Context(), pq(PageQuery{Host: "nowhere"}), 0, 10)
+		if raw, _ := json.Marshal(rows); err != nil || total != 0 || string(raw) != "[]" {
+			t.Fatalf("rows = %s, total = %d, err = %v", raw, total, err)
+		}
+	})
 	t.Run("host", func(t *testing.T) {
-		rows, total, err := tr.Page(pq(PageQuery{Host: "page"}), 0, 10)
+		rows, total, err := tr.Page(t.Context(), pq(PageQuery{Host: "page"}), 0, 10)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -856,7 +862,7 @@ func TestPage(t *testing.T) {
 		}
 	})
 	t.Run("method", func(t *testing.T) {
-		rows, _, err := tr.Page(pq(PageQuery{Method: "POST"}), 0, 10)
+		rows, _, err := tr.Page(t.Context(), pq(PageQuery{Method: "POST"}), 0, 10)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -865,7 +871,7 @@ func TestPage(t *testing.T) {
 		}
 	})
 	t.Run("status_exact", func(t *testing.T) {
-		rows, _, err := tr.Page(pq(PageQuery{Status: "404"}), 0, 10)
+		rows, _, err := tr.Page(t.Context(), pq(PageQuery{Status: "404"}), 0, 10)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -874,7 +880,7 @@ func TestPage(t *testing.T) {
 		}
 	})
 	t.Run("status_class", func(t *testing.T) {
-		rows, _, err := tr.Page(pq(PageQuery{Status: "2xx"}), 0, 10)
+		rows, _, err := tr.Page(t.Context(), pq(PageQuery{Status: "2xx"}), 0, 10)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -883,7 +889,7 @@ func TestPage(t *testing.T) {
 		}
 	})
 	t.Run("path", func(t *testing.T) {
-		rows, _, err := tr.Page(pq(PageQuery{Path: "{id}"}), 0, 10)
+		rows, _, err := tr.Page(t.Context(), pq(PageQuery{Path: "{id}"}), 0, 10)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -892,7 +898,7 @@ func TestPage(t *testing.T) {
 		}
 	})
 	t.Run("sort_status_asc", func(t *testing.T) {
-		rows, _, err := tr.Page(pq(PageQuery{Sort: "status", Order: "asc"}), 0, 10)
+		rows, _, err := tr.Page(t.Context(), pq(PageQuery{Sort: "status", Order: "asc"}), 0, 10)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -901,7 +907,7 @@ func TestPage(t *testing.T) {
 		}
 	})
 	t.Run("resp_size_min", func(t *testing.T) {
-		rows, _, err := tr.Page(PageQuery{RespMin: 50, RespMax: -1}, 0, 10)
+		rows, _, err := tr.Page(t.Context(), PageQuery{RespMin: 50, RespMax: -1}, 0, 10)
 		if err != nil {
 			t.Fatal(err)
 		}

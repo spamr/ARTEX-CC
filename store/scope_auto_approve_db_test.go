@@ -252,7 +252,7 @@ func TestImportCompanyScopeAutoApproveOnlyForOptedInEngagement(t *testing.T) {
 // entry; that coverage holds the opted-in engagement's new lines too.
 func TestAgentCompanyScopeHeldForAnotherTasksCompany(t *testing.T) {
 	t.Parallel()
-	shared := testDB(t)
+	shared := wholeCallStore(testDB(t))
 	ctx := context.Background()
 	optedIn, _ := testEngagement(t, shared, "task-company-opted-in")
 	s := autoApproveStore(shared, optedIn)

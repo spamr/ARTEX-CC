@@ -3,8 +3,6 @@ package tools
 import (
 	"errors"
 	"fmt"
-	"os/exec"
-	"runtime"
 
 	"golang.org/x/sys/unix"
 )
@@ -67,39 +65,4 @@ func holdsSetpcap() bool {
 	hdr := unix.CapUserHeader{Version: unix.LINUX_CAPABILITY_VERSION_3}
 	var data [2]unix.CapUserData
 	return unix.Capget(&hdr, &data[0]) == nil && data[0].Effective&(1<<unix.CAP_SETPCAP) != 0
-}
-
-// runDropped runs cmd as uid and gid with the bounding set LimitExecCaps
-// leaves, and with no_new_privs and UnprivilegedEnv when noNewPrivs is
-// set, in a process group of its own that is killed when cmd's context
-// ends and once cmd has exited. It starts cmd from a thread of its own
-// that is never unlocked, so the runtime discards the thread, its reduced
-// bounding set and no_new_privs once the goroutine ends.
-func runDropped(cmd *exec.Cmd, uid, gid int, noNewPrivs bool) error {
-	setCredential(cmd, uid, gid)
-	if noNewPrivs {
-		cmd.Env = UnprivilegedEnv(cmd.Env)
-	}
-	setProcessGroup(cmd)
-	started := make(chan error, 1)
-	go func() {
-		runtime.LockOSThread()
-		if err := LimitExecCaps(); err != nil {
-			started <- err
-			return
-		}
-		if noNewPrivs {
-			if err := SetNoNewPrivs(); err != nil {
-				started <- err
-				return
-			}
-		}
-		started <- cmd.Start()
-	}()
-	if err := <-started; err != nil {
-		return err
-	}
-	err := cmd.Wait()
-	killProcessGroup(cmd)
-	return err
 }

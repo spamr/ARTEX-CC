@@ -271,7 +271,7 @@ func TestSOCKS5Refusals(t *testing.T) {
 	tr.SetRefusals(&Refusals{Database: []string{db}})
 	proxy := startSOCKS5(t, tr, SOCKS5Config{})
 
-	for _, target := range []string{db, "169.254.169.254:80", "[fd00:ec2::254]:80"} {
+	for _, target := range []string{db, "169.254.169.254:80", "[fd00:ec2::254]:80", "100.100.100.200:80", "192.0.0.192:80"} {
 		if _, rep := socksConnect(t, proxy, target, "", ""); rep != socks5RepNotAllowed {
 			t.Errorf("CONNECT %s = %#x, want %#x", target, rep, socks5RepNotAllowed)
 		}

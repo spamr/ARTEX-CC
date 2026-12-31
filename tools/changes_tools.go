@@ -46,7 +46,7 @@ func ParseChangeCursor(s string) (ChangeCursor, error) {
 }
 
 // Change is one created or updated row. Kind is finding, fact, intent, goal,
-// hint, asset, scope or company_scope; Fields is what the agent sees.
+// hint, asset, scope, company_scope or scope_declined; Fields is what the agent sees.
 type Change struct {
 	Kind   string
 	Cursor ChangeCursor
@@ -62,15 +62,16 @@ type HeldClaim struct {
 }
 
 var changeGroups = map[string]string{
-	"finding":       "findings",
-	"fact":          "facts",
-	"intent":        "intents",
-	"goal":          "goals",
-	"hint":          "hints",
-	"asset":         "assets",
-	"scope":         "scope",
-	"company_scope": "company_scope",
-	"wrapup":        "wrapup",
+	"finding":        "findings",
+	"fact":           "facts",
+	"intent":         "intents",
+	"goal":           "goals",
+	"hint":           "hints",
+	"asset":          "assets",
+	"scope":          "scope",
+	"company_scope":  "company_scope",
+	"scope_declined": "declined_scope",
+	"wrapup":         "wrapup",
 }
 
 func RegisterChangeTools(reg *Registry, store Store, taskID, explorationID int64) {
@@ -82,6 +83,7 @@ func makeListChanges(store Store, taskID, explorationID int64) Tool {
 		Name:     "list_changes",
 		Category: CategoryExploration,
 		Description: "What changed since you last looked: new or updated findings, facts, intents (with state and claim holder), goals, hints, assets, task scope entries (scope) the scope lines of companies the task names (company_scope) and the engagement's wrap-up state when it is set or cleared (wrapup), oldest first. A scope or company_scope entry shows its source, whether it is pending the operator's approval, and auto_approved when an agent's entry was enforced without that approval. " +
+			"declined_scope lists pending entries the operator declined, with listed_again when the same entry was proposed or added since. Do not wait for a declined entry, and propose it again only when the operator asks for it. " +
 			"Pass since as the changes_cursor from graph_overview, the cursor from your previous list_changes call, or an RFC 3339 timestamp. " +
 			"Also returns unrestored_target_changes, changes to targets that nobody has restored yet (see record_target_change), unowned_target_changes, the ids of those with no live owner, and session, your own holder label as it appears in claimed_by, and my_claims, the intents you hold with their expiry; renew one by calling start_intent again. " +
 			"Pass the same owner you pass to start_intent, if any; without a session or owner, session and my_claims are replaced by claims_error. " +

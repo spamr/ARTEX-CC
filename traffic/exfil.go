@@ -191,7 +191,7 @@ func (t *Traffic) checkExfil(host string, port int, urlPath string, tunneled boo
 	if !ok || (tunneled && !byPath) || t.expected(host, port) {
 		return
 	}
-	reason := host + " is a known exfiltration service"
+	reason := audit.CutHost(host) + " is a known exfiltration service"
 	if v.action == actionBlock {
 		reason += ", blocked"
 	}

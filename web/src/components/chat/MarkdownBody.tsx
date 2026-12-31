@@ -9,10 +9,19 @@ import {
   TableHeader,
   TableRow,
 } from '../ui/table'
+import { tooMuchMarkdown } from '../../lib/markdown-limits'
 import { cn } from '../../lib/utils'
 import { CodeBlock } from './CodeBlock'
 
 export const MarkdownBody = memo(function MarkdownBody({ text, className }: { text: string; className?: string }) {
+  if (tooMuchMarkdown(text)) {
+    return (
+      <div className={cn('min-w-0 space-y-2.5 text-sm', className)}>
+        <p className="text-muted-foreground">Shown as plain text: this message has a table that is too large, or too much markup, to draw.</p>
+        <CodeBlock code={text} language="markdown" />
+      </div>
+    )
+  }
   return (
     <div className={cn('min-w-0 space-y-2.5 text-sm leading-relaxed break-words [&>:first-child]:mt-0 [&>:is(p,ul,ol,blockquote)]:max-w-[80ch]', className)}>
       <Markdown

@@ -3,11 +3,17 @@
 # The named volumes are labeled by Docker already; only the bind mounts need
 # relabeling. They use the shared :z label, not the private :Z, because :Z
 # would label your real ~/.claude for this one container and lock out the
-# host's Claude Code.
+# host's Claude Code. artex and claude-login share an SELinux level, without
+# which artex could not connect to the login service's socket.
 services:
   postgres:
     volumes:
       - ./docker/postgres-entrypoint.sh:/usr/local/bin/artex-postgres-entrypoint.sh:ro,z
   artex:
+    security_opt:
+      - label=level:s0:c411,c733
     volumes:
       - ${HOME}/.claude:/root/.claude:z
+  claude-login:
+    security_opt:
+      - label=level:s0:c411,c733

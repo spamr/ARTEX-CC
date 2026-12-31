@@ -35,14 +35,28 @@ func writeChatError(w http.ResponseWriter, err error) {
 	writeError(w, http.StatusInternalServerError, err.Error())
 }
 
+// claudeStatus runs claude --version once for all requests that wait for it.
 func (a *API) claudeStatus(ctx context.Context) map[string]any {
+	asked := time.Now()
+	a.claudeVersionMu.Lock()
+	defer a.claudeVersionMu.Unlock()
+	if a.claudeVersionAt.Before(asked) {
+		a.claudeVersion = a.checkClaudeVersion(context.WithoutCancel(ctx))
+		a.claudeVersionAt = time.Now()
+	}
+	return a.claudeVersion
+}
+
+func (a *API) checkClaudeVersion(ctx context.Context) map[string]any {
 	path, err := exec.LookPath(a.claudeBin)
 	if err != nil {
 		return map[string]any{"available": false}
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, path, "--version").Output()
+	cmd := exec.CommandContext(ctx, path, "--version")
+	cmd.WaitDelay = time.Second
+	out, err := cmd.Output()
 	if err != nil {
 		return map[string]any{"available": false, "path": path, "error": err.Error()}
 	}

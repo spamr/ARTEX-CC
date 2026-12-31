@@ -31,7 +31,7 @@ Every finding traces back to the asset, the coverage record and the captured tra
 
 ## Transports and state
 
-The server speaks [MCP](https://modelcontextprotocol.io/) over streamable HTTP at `/mcp` (the default) or stdio (`--stdio`); Claude Code can use either. With `--web`, the web UI talks to the REST API under `/api`, not to MCP. All state lives in PostgreSQL. The engagement config (`.artex.json`) records the current task and exploration IDs so the server knows which engagement to serve; `switch_engagement` changes it without a restart.
+The server speaks [MCP](https://modelcontextprotocol.io/) over streamable HTTP at `/mcp` (the default) or stdio (`--stdio`); Claude Code can use either. With `--web`, the web UI talks to the REST API under `/api`, not to MCP. All state lives in PostgreSQL. The engagement config (`.artex.json`) records the current task and exploration IDs so the server knows which engagement to serve. `switch_engagement` moves the MCP tools and the recording proxy to another one without a restart and without changing the file; the web UI stays on the one in the file, whose scope [limits the others](/docs/web-ui/#several-engagements).
 
 Several `artex-cc` processes (or several clients of one HTTP server) can work the same engagement. Intent claims keep them off each other's work, `list_changes` lets each poll what the others recorded since its last cursor, and PostgreSQL LISTEN/NOTIFY carries changes from other processes to the web UI. HTTP clients can send a signed `X-Artex-Identity` token so their claims survive reconnects and restarts.
 

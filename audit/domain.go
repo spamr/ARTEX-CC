@@ -3,6 +3,7 @@ package audit
 import (
 	"net"
 	"strings"
+	"unicode/utf8"
 
 	"golang.org/x/net/publicsuffix"
 )
@@ -20,4 +21,20 @@ func RegisteredDomain(host string) string {
 		return ""
 	}
 	return d
+}
+
+// maxHost is the longest host name DNS allows.
+const maxHost = 253
+
+// CutHost is host as alerts show it: a name longer than DNS allows keeps its
+// end, with the registered domain, after a "…".
+func CutHost(host string) string {
+	if len(host) <= maxHost {
+		return host
+	}
+	at := len(host) - maxHost + len("…")
+	for at < len(host) && !utf8.RuneStart(host[at]) {
+		at++
+	}
+	return "…" + host[at:]
 }

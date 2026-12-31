@@ -40,6 +40,12 @@ func TestClassifyScopeLine(t *testing.T) {
 		{"some keyword", "keyword"},
 		{"singleword", "keyword"},
 		{"::1", "ip"},
+		{"10.0.0.5:443", "ip"},
+		{"https://10.0.0.5:8443/login", "ip"},
+		{"[2001:db8::1]:443", "ip"},
+		{"https://example.com/app", "domain"},
+		{"https://juiceshop:3000", "domain"},
+		{"see https://example.com", "keyword"},
 	}
 	for _, tt := range tests {
 		got := classifyScopeLine(tt.input)
@@ -127,6 +133,36 @@ func TestParseScopeLine(t *testing.T) {
 		_, err := ParseScopeLine("domain", "has spaces")
 		if err == nil {
 			t.Error("expected error for invalid domain")
+		}
+	})
+
+	t.Run("url and port", func(t *testing.T) {
+		for _, tc := range []struct{ kind, value, domain, net string }{
+			{"domain", "https://example.com", "example.com", ""},
+			{"domain", "https://App.example.com:8443/x", "app.example.com", ""},
+			{"domain", "example.com:8443", "example.com", ""},
+			{"domain", "example.com/app", "example.com", ""},
+			{"ip", "10.0.0.5:443", "", "10.0.0.5/32"},
+			{"ip", "https://[2001:db8::1]/", "", "2001:db8::1/128"},
+		} {
+			r, err := ParseScopeLine(tc.kind, tc.value)
+			if err != nil || r.Domain != tc.domain || r.Net != tc.net || r.Raw != tc.value {
+				t.Errorf("ParseScopeLine(%s, %q) = %+v, %v, want domain %q net %q", tc.kind, tc.value, r, err, tc.domain, tc.net)
+			}
+		}
+	})
+
+	t.Run("names no one host", func(t *testing.T) {
+		for _, v := range []string{"user@example.com", "https://example.com@evil.test/", "example.com:80@evil.test", "evil.test/x@example.com",
+			`https://evil.test\.example.com/`, "evil.test?.example.com", "evil.test#.example.com", "evil.test,example.com",
+			"example.com/24", "10.0.0.1-20", "127.1", "https://[::1%25.example.com]/", "https:/example.com"} {
+			if classifyScopeLine(v) == "keyword" {
+				t.Errorf("%q is taken for a keyword", v)
+				continue
+			}
+			if r, err := ParseScopeLine(classifyScopeLine(v), v); err == nil {
+				t.Errorf("%q = %+v, want an error", v, r)
+			}
 		}
 	})
 

@@ -7,39 +7,37 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"runtime"
 	"syscall"
 	"time"
 
 	"github.com/SREsAreHumanToo/ARTEX-CC/api"
+	"github.com/SREsAreHumanToo/ARTEX-CC/internal/httpserver"
 )
 
-// claudeLoginOption chooses where web UI sign-ins run: the claude-login
-// sidecar ARTEX_CLAUDE_LOGIN_URL names, or a runner in this process. In a
-// container without the sidecar no browser can reach claude's loopback
-// callback, so sign-in is unavailable there. stop ends a local sign-in.
+// claudeLoginOption chooses where web UI sign-ins run: a runner in this
+// process, or in a container, where no browser can reach claude's loopback
+// callback, the claude-login sidecar that shares the data directory. stop ends
+// a local sign-in.
 func claudeLoginOption(dataDir, claudeBin string, accounts *api.ClaudeAccounts, getenv func(string) string) (opt api.Option, stop func(), err error) {
 	stop = func() {}
-	if raw := getenv("ARTEX_CLAUDE_LOGIN_URL"); raw != "" {
-		u, err := url.Parse(raw)
-		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-			return nil, stop, fmt.Errorf("ARTEX_CLAUDE_LOGIN_URL %q is not an http(s) URL", raw)
-		}
-		token, err := api.ClaudeLoginToken(dataDir)
-		if err != nil {
-			return nil, stop, err
-		}
-		return api.WithClaudeLogins(api.NewClaudeLoginClient(raw, token), api.ClaudeLoginSidecar), stop, nil
+	if getenv("ARTEX_CLAUDE_LOGIN_URL") != "" {
+		slog.Warn("ARTEX_CLAUDE_LOGIN_URL is no longer used: serve reaches the claude-login service through the data directory")
 	}
 	switch {
 	case runtime.GOOS == "windows":
 		return api.WithClaudeLoginUnavailable(api.ClaudeLoginUnsupported), stop, nil
 	case getenv("ARTEX_CONTAINER") == "1":
-		return api.WithClaudeLoginUnavailable(api.ClaudeLoginInContainer), stop, nil
+		token, err := api.ClaudeLoginToken(dataDir)
+		if err != nil {
+			return nil, stop, err
+		}
+		return api.WithClaudeLogins(api.NewClaudeLoginClient(filepath.Join(dataDir, api.ClaudeLoginSocketFile), token), api.ClaudeLoginSidecar), stop, nil
 	}
 	if claudeBin == "" {
 		claudeBin = "claude"
@@ -53,13 +51,11 @@ func cmdClaudeLoginServer(args []string) {
 }
 
 // runClaudeLoginServer is the claude-login sidecar: it runs web UI sign-ins
-// for a serve in another container, which reaches it over the compose
-// network with the token in the shared data directory, and relays the
-// browser's callback to claude.
+// for a serve in another container, which reaches it over a socket in the
+// data directory both share, and relays the browser's callback to claude.
 func runClaudeLoginServer(args []string, getenv func(string) string, stderr io.Writer) int {
 	fs := flag.NewFlagSet("claude-login-server", flag.ContinueOnError)
 	f := addClaudeAccountFlags(fs, true)
-	listen := fs.String("listen", ":9411", "address to serve the sign-in API on, for serve's ARTEX_CLAUDE_LOGIN_URL")
 	if code, ok := parseFlags(fs, args, stderr); !ok {
 		return code
 	}
@@ -77,13 +73,19 @@ func runClaudeLoginServer(args []string, getenv func(string) string, stderr io.W
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
+	socket := filepath.Join(*f.dataDir, api.ClaudeLoginSocketFile)
+	ln, err := listenOwnerOnly(socket)
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
 	runner := api.NewClaudeLoginRunner(accounts, f.bin(getenv), true)
-	srv := &http.Server{Addr: *listen, Handler: api.ClaudeLoginHandler(runner, token), ReadHeaderTimeout: 10 * time.Second}
+	srv := httpserver.New("", api.ClaudeLoginHandler(runner, token))
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	errCh := make(chan error, 1)
-	go func() { errCh <- srv.ListenAndServe() }()
-	slog.Info("claude-login serving", "addr", *listen)
+	go func() { errCh <- srv.Serve(ln) }()
+	slog.Info("claude-login serving", "socket", socket)
 	code := 0
 	select {
 	case err := <-errCh:
@@ -98,4 +100,21 @@ func runClaudeLoginServer(args []string, getenv func(string) string, stderr io.W
 	defer sdCancel()
 	srv.Shutdown(sdCtx) //nolint:errcheck
 	return code
+}
+
+// listenOwnerOnly listens on a Unix socket only its owner can connect to. A
+// server that was killed leaves its socket behind.
+func listenOwnerOnly(path string) (net.Listener, error) {
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	ln, err := net.Listen("unix", path)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.Chmod(path, 0o600); err != nil {
+		ln.Close() //nolint:errcheck
+		return nil, err
+	}
+	return ln, nil
 }

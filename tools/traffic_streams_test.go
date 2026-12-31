@@ -231,3 +231,30 @@ func TestBindFindingTrafficStream(t *testing.T) {
 		}
 	}
 }
+
+// A URL too long for the list is cut there and named, and traffic_get has it
+// whole.
+func TestTrafficSearchNamesCutFields(t *testing.T) {
+	t.Parallel()
+	tr := openClearTraffic(t)
+	run := streamTool(t, tr, &clearMockStore{})
+	if err := tr.RecordExternal(traffic.ExternalExchange{Method: "GET", URL: "http://long.test/" + strings.Repeat("q", 10<<10)}); err != nil {
+		t.Fatal(err)
+	}
+	r := run("traffic_search", `{"host":"long.test"}`)
+	var res struct {
+		Results []struct {
+			ID, URL string
+			Cut     []string
+		}
+	}
+	if err := json.Unmarshal([]byte(r.Content), &res); err != nil || len(res.Results) != 1 {
+		t.Fatalf("%s, %v", r.Content, err)
+	}
+	if got := res.Results[0]; len(got.URL) > 3<<10 || len(got.Cut) != 1 || got.Cut[0] != "url" {
+		t.Errorf("URL of %d bytes, cut %v", len(got.URL), got.Cut)
+	}
+	if r := run("traffic_get", fmt.Sprintf(`{"id":%q}`, res.Results[0].ID)); !strings.Contains(r.Content, strings.Repeat("q", 10<<10)) {
+		t.Error("traffic_get does not have the whole URL")
+	}
+}

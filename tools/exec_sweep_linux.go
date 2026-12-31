@@ -2,19 +2,15 @@ package tools
 
 import (
 	"bytes"
-	"context"
 	"errors"
 	"fmt"
 	"log/slog"
 	"os"
-	"os/exec"
 	"os/user"
 	"path/filepath"
 	"slices"
 	"strconv"
-	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -65,26 +61,7 @@ const (
 	sweepPause    = 50 * time.Millisecond
 	sweepTimeout  = 15 * time.Second
 	helperTimeout = 2 * time.Second
-
-	// killHelperName is the argv[0] that makes a binary linking this
-	// package send SIGKILL to every process its uid may signal and exit.
-	killHelperName = "artex-cc-kill-executor"
 )
-
-var (
-	killHelperPath = os.Executable
-	killFallback   = []string{"/bin/sh", "-c", "kill -9 -1"}
-)
-
-func init() {
-	if os.Args[0] == killHelperName && len(os.Args) == 1 {
-		if os.Getuid() == 0 || os.Geteuid() == 0 {
-			os.Exit(2)
-		}
-		_ = syscall.Kill(-1, syscall.SIGKILL)
-		os.Exit(0)
-	}
-}
 
 // ExecutorsLeftError is KillUIDRange's error when executor processes still
 // run after its bound.
@@ -105,15 +82,13 @@ func (e *ExecutorsLeftError) Error() string {
 // KillUIDRange kills every process whose real, effective or saved uid is
 // from from to to. Each pass sends SIGKILL from root to every such process
 // it finds, which an executor cannot block or delay, then, for processes
-// forked meanwhile, runs a helper as each of their uids, with no
-// supplementary groups, an empty environment and a deadline of
-// helperTimeout, that calls kill(-1, SIGKILL): the kernel then kills
-// everything the uid may signal, in namespaces the executor created too,
-// and never root. The fallback helper is the shell's builtin kill, since
-// procps-ng's rejects -1. That relies on the uids being this serve's alone
-// on the host. It stops when a scan finds none, or after sweepPasses passes
-// or sweepTimeout, and returns how many processes it found, with an
-// *ExecutorsLeftError when some still run.
+// forked meanwhile, runs a helper that becomes each of their uids in turn,
+// with an empty environment and a deadline of helperTimeout, and calls
+// kill(-1, SIGKILL): the kernel then kills everything the uid may signal,
+// in namespaces the executor created too, and never root. That relies on
+// the uids being this serve's alone on the host. It stops when a scan finds
+// none, or after sweepPasses passes or sweepTimeout, and returns how many
+// processes it found, with an *ExecutorsLeftError when some still run.
 func KillUIDRange(from, to int) (int, error) {
 	if from <= 0 || to < from {
 		return 0, fmt.Errorf("uids %d to %d are not executor uids", from, to)
@@ -228,55 +203,6 @@ func killExecutor(pid, from, to int) {
 		}
 	}
 	_ = unix.Kill(pid, unix.SIGKILL)
-}
-
-// killAsUID runs this binary as uid, and the same gid, as the kill helper,
-// or killFallback when the executor may not run this binary. Processes of
-// that uid can stop the helper, even between fork and exec, where
-// exec.Cmd.Start waits on it, so once timeout passes every process of the
-// uid, the helper included, is killed from root.
-func killAsUID(uid int, timeout time.Duration) error {
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
-	done := make(chan error, 1)
-	go func() { done <- runKillHelper(ctx, uid) }()
-	select {
-	case err := <-done:
-		return err
-	case <-ctx.Done():
-	}
-	procs, _ := executorProcesses(uid, uid)
-	for pid := range procs {
-		killExecutor(pid, uid, uid)
-	}
-	select {
-	case err := <-done:
-		return err
-	case <-time.After(time.Second):
-		return errors.New("the kill helper did not exit")
-	}
-}
-
-func runKillHelper(ctx context.Context, uid int) error {
-	run := func(path string, argv ...string) error {
-		cmd := exec.CommandContext(ctx, path)
-		cmd.Args, cmd.Env, cmd.Dir = argv, []string{}, "/"
-		cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: uint32(uid), Gid: uint32(uid), Groups: []uint32{}}} //nolint:gosec // executor uids are below 2^32
-		return cmd.Run()
-	}
-	self, err := killHelperPath()
-	if err == nil {
-		if err = run(self, killHelperName); err == nil {
-			return nil
-		}
-	}
-	if ctx.Err() != nil {
-		return err
-	}
-	if ferr := run(killFallback[0], killFallback...); ferr != nil {
-		return fmt.Errorf("%w; %s: %w", err, strings.Join(killFallback, " "), ferr)
-	}
-	return nil
 }
 
 // execUIDLock is held open for the life of the process.

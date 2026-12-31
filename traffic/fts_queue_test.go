@@ -30,7 +30,7 @@ func BenchmarkRecordScript(b *testing.B) {
 		recordScript(tr, "/static/app.js", body)
 		b.StopTimer()
 		if q := tr.ftsq; q != nil {
-			q.wait()
+			q.wait(b.Context())
 		}
 		b.StartTimer()
 	}
@@ -176,13 +176,13 @@ func TestBroadSearchDoesNotWaitForIndexer(t *testing.T) {
 		t.Skip("no full-text index in this build")
 	}
 	recordScript(tr, "/static/app.js", []byte("var a=1;"))
-	tr.ftsq.wait()
+	tr.ftsq.wait(t.Context())
 	tr.ftsq.mu.Lock()
 	tr.ftsq.queued++ // a job the worker never finishes
 	tr.ftsq.mu.Unlock()
 
 	start := time.Now()
-	rows, _, err := tr.Page(PageQuery{Query: "app.example.com", RespMin: -1, RespMax: -1}, 0, 10)
+	rows, _, err := tr.Page(t.Context(), PageQuery{Query: "app.example.com", RespMin: -1, RespMax: -1}, 0, 10)
 	if err != nil || len(rows) != 1 {
 		t.Fatalf("broad search = %d rows, %v; want 1", len(rows), err)
 	}

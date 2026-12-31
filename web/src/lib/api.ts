@@ -9,6 +9,12 @@ function notifyUnauthorized(res: Response) {
   if (res.status === 401) window.dispatchEvent(new Event(AUTH_REQUIRED_EVENT))
 }
 
+/** An error that says why the server refused, and its status. */
+export async function responseError(res: Response) {
+  const body = await res.json().catch(() => null)
+  return new Error(body?.error ? `${body.error} (${res.status})` : `${res.status} ${res.statusText}`)
+}
+
 async function fetchJSON<T>(path: string, params?: Record<string, string>): Promise<T> {
   const url = new URL(path, window.location.origin)
   if (params) {
@@ -96,7 +102,7 @@ export async function fetchAssets(params: {
 
   const res = await fetch(`${BASE}/assets?${sp}`)
   notifyUnauthorized(res)
-  if (!res.ok) throw new Error(`GET /api/assets: ${res.status}`)
+  if (!res.ok) throw await responseError(res)
   return res.json()
 }
 

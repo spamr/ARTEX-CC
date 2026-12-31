@@ -1,6 +1,7 @@
 package traffic
 
 import (
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -130,7 +131,21 @@ func TestTunnelEventsMatchSchema(t *testing.T) {
 	res.Body.Close()
 	lines = append(lines, schematest.ReadLines(t, filepath.Join(filepath.Dir(path), "anthropic.jsonl"), 1)...)
 
+	raw := serveConns(t, func(c net.Conn) { _, _ = io.Copy(c, c) })
+	if err := tr.SetAnthropic(AnthropicConfig{}); err != nil {
+		t.Fatal(err)
+	}
+	tr.pass.Clear()
+	c, br := openConnect(t, tr, raw)
+	_, _ = io.WriteString(c, "SSH-2.0-x\r\n")
+	if _, err := br.ReadString('\n'); err != nil {
+		t.Fatal(err)
+	}
+	c.Close()
+	lines = append(lines, schematest.ReadLines(t, path, 3)[2])
+
 	replace := append(portReplacements(u.Host, "8443"), portReplacements(closed, "9443")...)
+	replace = append(replace, portReplacements(raw, "22")...)
 	schematest.Check(t, audit.EventTunnel, lines, replace...)
 }
 

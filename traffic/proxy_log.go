@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/sirupsen/logrus"
 )
@@ -47,6 +48,26 @@ func (f urlRedactor) Format(e *logrus.Entry) ([]byte, error) {
 		Logger: e.Logger, Data: data, Time: e.Time, Level: e.Level, Caller: e.Caller,
 		Message: redactURLs(e.Message), Buffer: e.Buffer, Context: e.Context,
 	})
+}
+
+// shortTimeouts turns go-mitmproxy's error with a stack trace for a connection
+// that timed out, as one does whose client reads nothing, into one line. Over
+// HTTP/2 the error only says that the client is gone, once for each request.
+type shortTimeouts struct{}
+
+var logShortTimeouts = sync.OnceFunc(func() { logrus.AddHook(shortTimeouts{}) })
+
+func (shortTimeouts) Levels() []logrus.Level { return []logrus.Level{logrus.ErrorLevel} }
+
+func (shortTimeouts) Fire(e *logrus.Entry) error {
+	msg, _, traced := strings.Cut(e.Message, "\n")
+	if traced && msg == "client disconnected" {
+		e.Level, e.Message = logrus.InfoLevel, msg
+	}
+	if traced && (strings.HasPrefix(msg, "write tcp ") || strings.HasPrefix(msg, "read tcp ")) && strings.HasSuffix(msg, ": connection timed out") {
+		e.Level, e.Message = logrus.InfoLevel, "connection through the proxy timed out: "+msg
+	}
+	return nil
 }
 
 type proxyLogJSON struct{ attrs []slog.Attr }

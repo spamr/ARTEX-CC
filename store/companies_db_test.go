@@ -113,6 +113,7 @@ func expectCompanyScopeTx(mock sqlmock.Sqlmock, enforced bool) {
 func TestAddCompanyScopeDomain(t *testing.T) {
 	t.Parallel()
 	s, mock := newRegexpMockStore(t)
+	s.SetFirstScopeCallWhole(true)
 	ctx := context.Background()
 
 	expectCompanyScopeTx(mock, false)
@@ -139,6 +140,7 @@ func TestAddCompanyScopeDomain(t *testing.T) {
 func TestAddCompanyScopeIP(t *testing.T) {
 	t.Parallel()
 	s, mock := newRegexpMockStore(t)
+	s.SetFirstScopeCallWhole(true)
 	ctx := context.Background()
 
 	expectCompanyScopeTx(mock, false)
@@ -162,6 +164,7 @@ func TestAddCompanyScopeIP(t *testing.T) {
 func TestAddCompanyScopeCIDR(t *testing.T) {
 	t.Parallel()
 	s, mock := newRegexpMockStore(t)
+	s.SetFirstScopeCallWhole(true)
 	ctx := context.Background()
 
 	expectCompanyScopeTx(mock, false)

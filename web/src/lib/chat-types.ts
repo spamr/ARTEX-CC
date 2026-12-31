@@ -99,6 +99,11 @@ export interface ChatApproval {
   input?: Record<string, unknown>
   rule: string
   risk?: { score: number; level: 'low' | 'medium' | 'high'; reasons?: string[] }
+  dir?: string
+  files?: { path: string; size?: number; sha256?: string; note?: string }[]
+  files_notes?: string[]
+  files_unread?: string[]
+  files_same_name?: boolean
 }
 
 export interface ChatEvent {

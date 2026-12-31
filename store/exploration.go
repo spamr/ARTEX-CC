@@ -902,7 +902,7 @@ func (s *Store) AddConstraint(ctx context.Context, explorationID int64, kind, te
 
 func (s *Store) ListConstraints(ctx context.Context, explorationID int64) ([]tools.Constraint, error) {
 	rows, err := s.QueryContext(ctx,
-		`SELECT id, kind, text FROM task_constraints WHERE exploration_id = $1 ORDER BY id`, explorationID)
+		`SELECT id, kind, text, COALESCE(origin, '') FROM task_constraints WHERE exploration_id = $1 ORDER BY id`, explorationID)
 	if err != nil {
 		return nil, err
 	}
@@ -910,7 +910,7 @@ func (s *Store) ListConstraints(ctx context.Context, explorationID int64) ([]too
 	var out []tools.Constraint
 	for rows.Next() {
 		var c tools.Constraint
-		if err := rows.Scan(&c.ID, &c.Kind, &c.Text); err != nil {
+		if err := rows.Scan(&c.ID, &c.Kind, &c.Text, &c.Origin); err != nil {
 			return nil, err
 		}
 		out = append(out, c)

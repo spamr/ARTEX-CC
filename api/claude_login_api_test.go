@@ -22,10 +22,10 @@ func getLoginInfo(t *testing.T, srv *httptest.Server) claudeLoginInfo {
 }
 
 func TestClaudeLoginRoutesUnavailable(t *testing.T) {
-	a := New(&mockStore{}, nil, 1, 1, WithDataDir(t.TempDir()), WithClaudeLoginUnavailable(ClaudeLoginInContainer))
+	a := New(&mockStore{}, nil, 1, 1, WithDataDir(t.TempDir()), WithClaudeLoginUnavailable(ClaudeLoginUnsupported))
 	srv := httptest.NewServer(a.Handler())
 	t.Cleanup(srv.Close)
-	if info := getLoginInfo(t, srv); info.Mode != ClaudeLoginUnavailable || info.Reason != ClaudeLoginInContainer {
+	if info := getLoginInfo(t, srv); info.Mode != ClaudeLoginUnavailable || info.Reason != ClaudeLoginUnsupported {
 		t.Errorf("info = %+v", info)
 	}
 	if resp, body := doJSON(t, "POST", srv.URL+"/api/claude/login", ClaudeLoginRequest{Label: "x"}); resp.StatusCode != http.StatusServiceUnavailable {
@@ -64,7 +64,7 @@ func TestClaudeLoginRoutesLocal(t *testing.T) {
 		info = getLoginInfo(t, srv)
 		return info.Login.State == ClaudeLoginWaiting
 	})
-	if !strings.HasPrefix(info.Login.URL, "https://claude.example/oauth/authorize?") {
+	if !strings.HasPrefix(info.Login.URL, "https://claude.com/oauth/authorize?") {
 		t.Fatalf("waiting = %+v", info)
 	}
 	if code := callback(t, "127.0.0.1", info.Login.CallbackPort, fakeLoginState); code != http.StatusOK {
@@ -84,14 +84,13 @@ func TestClaudeLoginRoutesSidecar(t *testing.T) {
 	dir := t.TempDir()
 	runner := NewClaudeLoginRunner(NewClaudeAccounts(dir, store.CredentialKeys{}), fakeClaudeLoginBin(t), false)
 	t.Cleanup(runner.Close)
-	sidecar := httptest.NewServer(ClaudeLoginHandler(runner, "sidecar-token"))
-	t.Cleanup(sidecar.Close)
+	socket := serveClaudeLoginSocket(t, ClaudeLoginHandler(runner, "sidecar-token"))
 
 	for _, tc := range []struct {
 		token string
 		ok    bool
 	}{{"wrong", false}, {"sidecar-token", true}} {
-		a := New(&mockStore{}, nil, 1, 1, WithDataDir(dir), WithClaudeLogins(NewClaudeLoginClient(sidecar.URL, tc.token), ClaudeLoginSidecar))
+		a := New(&mockStore{}, nil, 1, 1, WithDataDir(dir), WithClaudeLogins(NewClaudeLoginClient(socket, tc.token), ClaudeLoginSidecar))
 		srv := httptest.NewServer(a.Handler())
 		t.Cleanup(srv.Close)
 		info := getLoginInfo(t, srv)

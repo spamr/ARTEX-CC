@@ -7,8 +7,8 @@ import (
 	"testing"
 )
 
-func TestSameOriginWrites(t *testing.T) {
-	h := sameOriginWrites(nil, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+func TestSameOriginOnly(t *testing.T) {
+	h := sameOriginOnly(nil, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	tests := []struct {
@@ -29,8 +29,12 @@ func TestSameOriginWrites(t *testing.T) {
 		{"cross-site", "POST", "", "cross-site", false},
 		{"same-site", "DELETE", "", "same-site", false},
 		{"cross-site with matching origin", "POST", "http://localhost:9400", "cross-site", false},
-		{"cross-site GET", "GET", "https://evil.example", "cross-site", true},
-		{"cross-site HEAD", "HEAD", "https://evil.example", "cross-site", true},
+		{"cross-site GET", "GET", "", "cross-site", false},
+		{"same-site GET", "GET", "", "same-site", false},
+		{"cross-site HEAD", "HEAD", "https://evil.example", "cross-site", false},
+		{"same-origin GET", "GET", "", "same-origin", true},
+		{"typed or bookmarked GET", "GET", "", "none", true},
+		{"GET without browser headers", "GET", "", "", true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -50,8 +54,8 @@ func TestSameOriginWrites(t *testing.T) {
 	}
 }
 
-func TestSameOriginWritesAllowedHosts(t *testing.T) {
-	h := sameOriginWrites([]string{"Artex.Example.com", "ops.example.com:8443"}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+func TestSameOriginOnlyAllowedHosts(t *testing.T) {
+	h := sameOriginOnly([]string{"Artex.Example.com", "ops.example.com:8443"}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	tests := []struct {
@@ -90,9 +94,29 @@ func TestSameOriginWritesAllowedHosts(t *testing.T) {
 	}
 }
 
-func TestSameOriginWritesIgnoresForwardedHost(t *testing.T) {
+func TestSameOriginOnlyReadsBehindProxy(t *testing.T) {
+	h := sameOriginOnly([]string{"artex.example.com"}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	for _, host := range []string{"artex.example.com", "localhost:9400"} {
+		for fetch, want := range map[string]int{"same-origin": 204, "none": 204, "": 204, "same-site": 403, "cross-site": 403} {
+			r := httptest.NewRequest("GET", "http://localhost:9400/api/assets", nil)
+			r.Host = host
+			if fetch != "" {
+				r.Header.Set("Sec-Fetch-Site", fetch)
+			}
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, r)
+			if w.Code != want {
+				t.Errorf("Host %s, Sec-Fetch-Site %q: %d, want %d", host, fetch, w.Code, want)
+			}
+		}
+	}
+}
+
+func TestSameOriginOnlyIgnoresForwardedHost(t *testing.T) {
 	for _, allowed := range [][]string{nil, {"artex.example.com"}} {
-		h := sameOriginWrites(allowed, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := sameOriginOnly(allowed, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusNoContent)
 		}))
 		r := httptest.NewRequest("POST", "http://localhost:9400/api/hints", strings.NewReader("{}"))
@@ -132,8 +156,9 @@ func TestHostAllowed(t *testing.T) {
 }
 
 func TestHandlerAcceptsAllowedOriginWrite(t *testing.T) {
-	h := New(nil, nil, 1, 1, WithDataDir(t.TempDir()), WithAllowedHosts([]string{"artex.example.com"})).Handler()
-	r := httptest.NewRequest("POST", "http://localhost:9400/api/auth/init", strings.NewReader(`{"password":"correct horse battery"}`))
+	a := New(nil, nil, 1, 1, WithDataDir(t.TempDir()), WithAllowedHosts([]string{"artex.example.com"}), WithAuthRequired(true))
+	h := a.Handler()
+	r := httptest.NewRequest("POST", "http://localhost:9400/api/auth/init", strings.NewReader(initBody(t, a, "correct horse battery")))
 	r.Header.Set("Origin", "https://artex.example.com")
 	r.Header.Set("Sec-Fetch-Site", "same-origin")
 	w := httptest.NewRecorder()
@@ -144,9 +169,11 @@ func TestHandlerAcceptsAllowedOriginWrite(t *testing.T) {
 }
 
 func TestHandlerRefusesCrossOriginWrite(t *testing.T) {
-	h := New(nil, nil, 1, 1, WithDataDir(t.TempDir())).Handler()
+	a := New(nil, nil, 1, 1, WithDataDir(t.TempDir()), WithAuthRequired(true))
+	h := a.Handler()
+	body := initBody(t, a, "correct horse battery")
 
-	r := httptest.NewRequest("POST", "http://localhost:9400/api/auth/init", strings.NewReader(`{"password":"correct horse battery"}`))
+	r := httptest.NewRequest("POST", "http://localhost:9400/api/auth/init", strings.NewReader(body))
 	r.Header.Set("Content-Type", "text/plain")
 	r.Header.Set("Origin", "http://localhost:3000")
 	r.Header.Set("Sec-Fetch-Site", "same-site")
@@ -168,13 +195,13 @@ func TestHandlerRefusesCrossOriginWrite(t *testing.T) {
 		t.Fatalf("preflight Access-Control-Allow-Origin = %q", got)
 	}
 
-	r = httptest.NewRequest("POST", "http://localhost:9400/api/auth/init", strings.NewReader(`{"password":"correct horse battery"}`))
+	r = httptest.NewRequest("POST", "http://localhost:9400/api/auth/init", strings.NewReader(body))
 	r.Header.Set("Origin", "http://localhost:9400")
 	r.Header.Set("Sec-Fetch-Site", "same-origin")
 	w = httptest.NewRecorder()
 	h.ServeHTTP(w, r)
-	if w.Code == http.StatusForbidden {
-		t.Fatalf("same-origin write refused: %s", w.Body)
+	if w.Code != http.StatusOK {
+		t.Fatalf("same-origin write: %d %s, want 200", w.Code, w.Body)
 	}
 }
 

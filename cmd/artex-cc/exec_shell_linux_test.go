@@ -30,6 +30,27 @@ func TestExecShellNoNewPrivs(t *testing.T) {
 	}
 }
 
+// TestExecShellDropLimitsProcesses checks that a chat command has the
+// process limit of capture_command_output's.
+func TestExecShellDropLimitsProcesses(t *testing.T) {
+	if os.Getenv("ARTEX_TEST_EXEC_SHELL") == "1" {
+		cmdExecShell([]string{"--drop", "65534", "65534", "id -u; umask; grep 'Max processes' /proc/self/limits"})
+	}
+	if os.Geteuid() != 0 {
+		t.Skip("needs root to drop to another uid")
+	}
+	if _, err := exec.LookPath("bash"); err != nil {
+		t.Skip("exec-shell needs bash")
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestExecShellDropLimitsProcesses$")
+	cmd.Dir = "/"
+	cmd.Env = append(os.Environ(), "ARTEX_TEST_EXEC_SHELL=1")
+	out, err := cmd.CombinedOutput()
+	if got := strings.Join(strings.Fields(string(out)), " "); err != nil || got != "65534 0077 Max processes 1024 1024 processes" {
+		t.Errorf("exec-shell --drop: %v, %q", err, got)
+	}
+}
+
 func TestExecShellReadsNoStartupFile(t *testing.T) {
 	if os.Getenv("ARTEX_TEST_EXEC_SHELL") == "1" {
 		cmdExecShell([]string{"echo ran; bash -c 'echo nested'; exec bash -c 'echo execed'"})

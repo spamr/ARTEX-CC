@@ -41,7 +41,8 @@ func TestExtractScopeTarget(t *testing.T) {
 		want  string
 	}{
 		{"example.com", "example.com"},
-		{"EXAMPLE.COM", "example.com"},
+		{"EXAMPLE.COM", "EXAMPLE.COM"},
+		{"example.com:8443/app", "example.com"},
 		{"https://example.com/path?q=1", "example.com"},
 		{"http://10.10.10.1:8080/api", "10.10.10.1"},
 		{"10.10.10.1", "10.10.10.1"},
@@ -54,47 +55,6 @@ func TestExtractScopeTarget(t *testing.T) {
 		got := extractScopeTarget(tt.input)
 		if got != tt.want {
 			t.Errorf("extractScopeTarget(%q) = %q, want %q", tt.input, got, tt.want)
-		}
-	}
-}
-
-func TestIPToHostCIDR(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		input string
-		want  string
-	}{
-		{"10.10.10.1", "10.10.10.1/32"},
-		{"192.168.1.1", "192.168.1.1/32"},
-		{"::1", "::1/128"},
-		{"2001:db8::1", "2001:db8::1/128"},
-		{"not-an-ip", ""},
-		{"", ""},
-	}
-	for _, tt := range tests {
-		got := ipToHostCIDR(tt.input)
-		if got != tt.want {
-			t.Errorf("ipToHostCIDR(%q) = %q, want %q", tt.input, got, tt.want)
-		}
-	}
-}
-
-func TestStripHostPort(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		input string
-		want  string
-	}{
-		{"example.com:443", "example.com"},
-		{"10.10.10.1:8080", "10.10.10.1"},
-		{"example.com", "example.com"},
-		{"[::1]:443", "::1"},
-		{"  example.com  ", "example.com"},
-	}
-	for _, tt := range tests {
-		got := stripHostPort(tt.input)
-		if got != tt.want {
-			t.Errorf("stripHostPort(%q) = %q, want %q", tt.input, got, tt.want)
 		}
 	}
 }
@@ -579,6 +539,126 @@ func TestScopeCheckIDN(t *testing.T) {
 	sc := &Scope{rules: []scopeCheckRule{*parseScopeCheckRule("root_domain", "bücher.example", "")}}
 	if c := sc.Check("xn--bchen-kva.example"); c.InScope {
 		t.Error("another punycode name matched")
+	}
+}
+
+// A zone can hold any text and programs read it differently, so no rule
+// covers a target with one, whatever its address.
+func TestScopeCheckZone(t *testing.T) {
+	t.Parallel()
+	rules := []scopeCheckRule{
+		*parseScopeCheckRule("root_domain", "client.example", ""),
+		*parseScopeCheckRule("subdomain", "*.wild.example", ""),
+		*parseScopeCheckRule("root_domain", "target.test", ""),
+		*parseScopeCheckRule("cidr", "", "192.0.2.0/24"),
+		*parseScopeCheckRule("cidr", "", "203.0.113.0/28"),
+		*parseScopeCheckRule("cidr", "", "2001:db8::/32"),
+		*parseScopeCheckRule("cidr", "", "fe80::/32"),
+	}
+	sc := &Scope{rules: rules, spans: cidrSpans(rules)}
+	for _, target := range []string{
+		"::ffff:203.0.113.9%.client.example",
+		"::ffff:203.0.113.9%.CLIENT.example.",
+		"2001:db8::9%.client.example",
+		"2001:db8::9%x.wild.example",
+		"2001:db8::9%-192.0.2.1",
+		"2001:db8::9%eth0",
+		"::ffff:192.0.2.9%.client.example",
+		"2001:db8:1::9%eth0",
+		"fe80::1%eth0",
+		"fe80::1%br-1a2b3c4d5e6f",
+		"fe80::1%eth0.100",
+		"fe80::1%wg_lab-0",
+		"fe80::1%br-1a2b3c",
+		"fe80::1%br-10",
+		"fe80::1%br-10.100",
+		"fe80::1%br-10.100.200",
+		"fe80::1%6in4-wan",
+		"fe80::1%BR-1A2B3C",
+		"fe80::1%2",
+		"2001:db8:1::5%1 2001:db8:ffff::1",
+		"2001:db8:1::5%1\t203.0.113.9",
+		"2001:db8:1::5%1\n203.0.113.9",
+		"2001:db8:1::5%1-9",
+		"2001:db8:1::5%br-10.100.200.1",
+		"2001:db8:1::5%br-203.0.113.9.",
+		"2001:db8:1::5%br-203.0.113.1-9",
+		"2001:db8:1::5%br-0xcb.0.0x71.9",
+		"2001:db8:1::5%1/120",
+		"2001:db8:1::5%eth0/120",
+		"::ffff:192.0.2.9%1/104",
+		"2001:db8:1::5%1,203.0.113.9",
+		"2001:db8:1::5%1,2001:db8:1::6",
+		"2001:db8:1::5%1 203.0.113.9",
+		"2001:db8:1::5%1-2001:db8:ffff::1",
+		"2001:db8:1::5%1-2001:db8:1::9",
+		"::ffff:192.0.2.9%1-203.0.113.9",
+		"::ffff:192.0.2.9%br-lan-203.0.113.9",
+		"2001:db8:1::5-2001:db8:ffff::1%1",
+		"2001:db8:1::5%",
+		"2001:db8:1::5%a%b",
+		"192.0.2.9%eth0",
+		"203.0.113.9%.client.example",
+		"203.0.113.0/24%.client.example",
+		"203.0.113.1-203.0.113.9%.client.example",
+		"3405803785%.client.example",
+		"2001:db8:1::5%1/120,www.client.example",
+		"2001:db8:1::5%1/120%25.client.example",
+		"http://[2001:db8::9%.client.example",
+		"2001:db8::5%x",
+		"2001:db8::5%x@evil.test",
+		"2001:db8::5%x@www.target.test",
+		"2001:db8::1-2001:db8::9%x",
+		"2001:db8::1%x-2001:db8::9",
+		"2001:db8::1%x-2001:db8::9%x",
+		"2001:db8::1-2001:db8::9%x,198.51.100.7",
+		"2001:db8::1%x-2001:db8::9,198.51.100.7",
+		"2001:db8::1-2001:db8::9%x,www.target.test",
+		"http://[2001:db8:1::5%25eth0]/x",
+		"http://[2001:db8:1::5%25br-1a2b3c]:8080/x",
+		"[2001:db8:1::5%eth0]:80",
+		"http://[2001:db8:1::5%251,203.0.113.9]/",
+		"http://[2001:db8:1::5%251%2C203.0.113.9]:80/",
+		"http://[2001:db8:1::5%251%20203.0.113.9]/",
+		"http://[2001:db8:1::5%251%2F32]/",
+		"http://[2001:db8:1::5%25eth0-203.0.113.9]/",
+		"[2001:db8:1::5%1,203.0.113.9]:80",
+		"http://[2001:db8::9%25eth0,www.client.example]/",
+		"  2001:db8:1::5%1 203.0.113.9  ",
+		"2001:db8:1::5%30",
+		"::ffff:192.0.2.9%30",
+		"::ffff:c000:209%30",
+		"192.0.2.9%30",
+		"2001:db8:1::5%eth0-203.0.113",
+		"2001:db8:1::5%eth0-cb007109",
+		"2001:db8:1::5%0x1-9",
+		"2001:db8:1::5%docker_gwbridge",
+		"2001:db8:1::5%veth1a2b@if3",
+		"http://[::ffff:192.0.2.9%30]/",
+		"http://[2001:db8:1::5%2530]/",
+		"http://[2001:db8:1::5%252530]/",
+	} {
+		if c := sc.Check(target); c.InScope {
+			t.Errorf("Check(%q) = %+v, want out of scope", target, c)
+		}
+		if c, _ := matchScopeRules(extractScopeTarget(target), rules, sc.spans); c.InScope {
+			t.Errorf("CheckScope path: %q = %+v, want out of scope", target, c)
+		}
+		if c := (&Scope{}).Check(target); !c.InScope {
+			t.Errorf("Check(%q) without scope rules = %+v, want in scope", target, c)
+		}
+	}
+	for target, rule := range map[string]string{
+		"www.client.example":      "client.example",
+		"192.0.2.9":               "192.0.2.0/24",
+		"::ffff:192.0.2.9":        "192.0.2.0/24",
+		"2001:db8:1::9":           "2001:db8::/32",
+		"fe80::1":                 "fe80::/32",
+		"2001:db8::1-2001:db8::9": "",
+	} {
+		if c := sc.Check(target); !c.InScope || c.Rule != rule {
+			t.Errorf("Check(%s) = %+v, want in scope by rule %q", target, c, rule)
+		}
 	}
 }
 

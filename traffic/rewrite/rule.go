@@ -17,6 +17,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/SREsAreHumanToo/ARTEX-CC/internal/hostname"
 )
 
 // Limits. The save-time ones make Validate fail; the run-time ones skip the
@@ -124,7 +126,7 @@ type compiledRule struct {
 	snapshot string // rule_snapshot JSON
 
 	methods     map[string]bool // upper case
-	host        string          // lower case; with hostGlob, the suffix including its leading dot
+	host        string          // ASCII, lower case; with hostGlob, the suffix including its leading dot
 	hostGlob    bool
 	urlRe       *regexp.Regexp
 	headers     []headerMatcher
@@ -239,7 +241,7 @@ func (c *compiledRule) compileMatchers(m Matchers) (err error) {
 // compileHost accepts an exact host name or a suffix glob "*.example.com",
 // which does not match example.com itself. No other wildcard, no port.
 func compileHost(h string) (host string, glob bool, err error) {
-	h = strings.ToLower(strings.TrimSpace(h))
+	h = hostname.ASCII(strings.TrimSpace(h))
 	if strings.HasPrefix(h, "*.") {
 		h, glob = h[1:], true // keep the leading dot
 	}

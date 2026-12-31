@@ -557,7 +557,7 @@ func TestOOBHostMinted(t *testing.T) {
 	ctx := context.Background()
 	taskID, _ := testEngagement(t, s, "oob-minted")
 	other, _ := testEngagement(t, s, "oob-minted-other")
-	const domain = "oob.example.com"
+	const domain = "oob.sink.example"
 	sub := oobSubdomain(t, "mint")
 	if _, err := s.CreateOOBToken(ctx, taskID, sub, domain, "", 0); err != nil {
 		t.Fatalf("CreateOOBToken: %v", err)
@@ -579,6 +579,16 @@ func TestOOBHostMinted(t *testing.T) {
 		{"partial label", taskID, sub[:20] + "." + domain, false},
 		{"other engagement", other, sub + "." + domain, false},
 		{"empty host", taskID, "", false},
+		{"underscore label under a minted host", taskID, "_x-1." + sub + "." + domain, true},
+		{"address with a zone", taskID, "2001:db8::9%." + sub + "." + domain, false},
+		{"mapped address with a zone", taskID, "::ffff:203.0.113.9%." + sub + "." + domain, false},
+		{"path", taskID, "203.0.113.9/." + sub + "." + domain, false},
+		{"encoded path", taskID, "203.0.113.9%2f." + sub + "." + domain, false},
+		{"userinfo", taskID, "x@203.0.113.9#." + sub + "." + domain, false},
+		{"two hosts", taskID, "203.0.113.9,x." + sub + "." + domain, false},
+		// These lowercase to the minted name, but clients look up another domain.
+		{"letter that lowercases to another", taskID, sub + "." + strings.Replace(domain, "i", "\u0130", 1), false},
+		{"Kelvin sign", taskID, sub + "." + strings.Replace(domain, "k", "\u212a", 1), false},
 	} {
 		got, err := s.OOBHostMinted(ctx, tc.task, tc.host)
 		if err != nil {

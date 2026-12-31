@@ -1,7 +1,6 @@
 package api
 
 import (
-	"encoding/json"
 	"log/slog"
 	"net/http"
 )
@@ -25,7 +24,7 @@ func (a *API) handleAddConstraint(w http.ResponseWriter, r *http.Request) {
 		Kind string `json:"kind"`
 		Text string `json:"text"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Text == "" || body.Kind == "" {
+	if err := decodeBody(r, &body); err != nil || body.Text == "" || body.Kind == "" {
 		writeError(w, http.StatusBadRequest, "kind and text are required")
 		return
 	}

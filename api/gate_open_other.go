@@ -2,9 +2,14 @@
 
 package api
 
-import "errors"
+import (
+	"errors"
+	"path/filepath"
+)
 
 // The runner drops privileges only on Linux.
 func asExecutor(int, int, func() error) error {
 	return errors.New("acting as the executor needs Linux")
 }
+
+func realPath(path string) (string, error) { return filepath.EvalSymlinks(path) }

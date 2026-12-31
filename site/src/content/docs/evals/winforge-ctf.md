@@ -195,7 +195,8 @@ Two operations were blocked by the classifier: `--dangerously-skip-permissions`
 bearer token (blocked for the web e2e agent). Both required workarounds. The
 `--dangerously-skip-permissions` block was resolved by adding an allow rule
 to project settings. The web agent worked around the token issue by building
-from source. For repeatable eval runs, the allow rule should be pre-configured.
+from source. The allow rule has since been removed, as it let a session run any
+command without asking: start the runner from a terminal instead.
 
 ## Cleanup
 

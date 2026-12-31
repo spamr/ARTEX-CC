@@ -166,7 +166,7 @@ func TestListAssetsDSL(t *testing.T) {
 
 func TestCompanyScope(t *testing.T) {
 	t.Parallel()
-	s := testDB(t)
+	s := wholeCallStore(testDB(t))
 	ctx := context.Background()
 
 	name := fmt.Sprintf("TestCo-%d", os.Getpid())
@@ -869,7 +869,7 @@ func TestSaveCredentialDomainKey(t *testing.T) {
 
 func TestIsInScopeWildcardDomainDB(t *testing.T) {
 	t.Parallel()
-	s := testDB(t)
+	s := wholeCallStore(testDB(t))
 	ctx := context.Background()
 	taskID, _ := testEngagement(t, s, "wildcard-scope")
 

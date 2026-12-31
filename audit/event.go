@@ -7,6 +7,7 @@ import (
 	"maps"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 	"unicode/utf8"
 )
@@ -171,9 +172,9 @@ func marshal(v any) []byte {
 }
 
 // encodeCapped encodes rec in at most maxLine bytes. An event over the cap has
-// its body and string attributes cut, shorter each pass, and as a last resort
-// loses its attributes; rec is updated to what was written and marked
-// truncated.
+// its body and its string and string list attributes cut, shorter each pass, and
+// as a last resort loses its attributes, except which rule an alert is from and
+// its severity; rec is updated to what was written and marked truncated.
 func encodeCapped(rec *Record, res *Resource, maxLine int) []byte {
 	line := encode(rec, res)
 	if len(line) <= maxLine {
@@ -188,7 +189,9 @@ func encodeCapped(rec *Record, res *Resource, maxLine int) []byte {
 		}
 	}
 	rec.Event = shrink(orig, 256)
-	rec.Attrs = nil
+	maps.DeleteFunc(rec.Attrs, func(k string, _ any) bool {
+		return !strings.HasPrefix(k, "security_rule.") && k != "artex.alert.severity"
+	})
 	return encode(rec, res)
 }
 
@@ -196,8 +199,15 @@ func shrink(ev Event, limit int) Event {
 	ev.Body = cut(ev.Body, limit)
 	attrs := make(map[string]any, len(ev.Attrs))
 	for k, v := range ev.Attrs {
-		if s, ok := v.(string); ok {
+		switch s := v.(type) {
+		case string:
 			v = cut(s, limit)
+		case []string:
+			list := make([]string, len(s))
+			for i := range s {
+				list[i] = cut(s[i], limit)
+			}
+			v = list
 		}
 		attrs[k] = v
 	}

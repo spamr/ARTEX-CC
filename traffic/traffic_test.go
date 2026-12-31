@@ -351,7 +351,7 @@ func TestPageHostPortAndDefaultPort(t *testing.T) {
 		{"https://MIXED.example.com/", []string{"caps"}},
 		{"shop.example.com", []string{"alt", "plain", "tls"}},
 	} {
-		rows, _, err := tr.Page(PageQuery{Host: tc.host, RespMin: -1, RespMax: -1, Sort: "id"}, 0, 50)
+		rows, _, err := tr.Page(t.Context(), PageQuery{Host: tc.host, RespMin: -1, RespMax: -1, Sort: "id"}, 0, 50)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -368,7 +368,7 @@ func TestPageHostPortAndDefaultPort(t *testing.T) {
 
 func TestHostDirSkipsStorePaths(t *testing.T) {
 	root := t.TempDir()
-	for _, name := range []string{"_index", "_blobs", "_ca", "_delete_staging", "_INDEX", ".", ".."} {
+	for _, name := range []string{"_index", "_blobs", "_ca", "_delete_staging", "_INDEX", "database-id", "Database-ID", ".", ".."} {
 		if _, ok := hostDir(root, name); ok {
 			t.Fatalf("hostDir(%q) was accepted", name)
 		}

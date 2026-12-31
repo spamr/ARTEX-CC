@@ -144,28 +144,35 @@ func makeTrafficSearch(t *traffic.Traffic) Tool {
 			default:
 				return errResult(fmt.Sprintf("kind %q is not valid (use http or tcp)", a.Kind)), nil
 			}
-			results, _, err := t.Page(traffic.PageQuery{
+			results, _, err := t.Page(ctx, traffic.PageQuery{
 				Host:     a.Host,
 				Query:    a.Query,
 				Body:     a.BodyContains,
 				Identity: a.Identity,
 				RespMin:  -1,
 				RespMax:  -1,
+				Agent:    true,
 			}, a.Page, a.Limit)
 			if err != nil {
 				return errResult(err.Error()), nil
 			}
 			type row struct {
-				ID      string `json:"id"`
-				Method  string `json:"method"`
-				URL     string `json:"url"`
-				Status  int    `json:"status"`
-				RespLen int    `json:"resp_len"`
+				ID      string   `json:"id"`
+				Method  string   `json:"method"`
+				URL     string   `json:"url"`
+				Status  int      `json:"status"`
+				RespLen int      `json:"resp_len"`
+				Cut     []string `json:"cut,omitempty"`
 				traffic.Attribution
 			}
 			out := make([]row, len(results))
 			for i, m := range results {
 				out[i] = row{ID: m.ID, Method: m.Method, URL: m.URL, Status: m.Status, RespLen: m.RespLen, Attribution: m.Attribution}
+				for _, f := range m.Cut {
+					if f == "method" || f == "url" {
+						out[i].Cut = append(out[i].Cut, f)
+					}
+				}
 			}
 			res := map[string]any{"count": len(out), "results": out}
 			streams, err := t.CountRawTCPStreams(traffic.RawTCPFilter{Host: a.Host})
