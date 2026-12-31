@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
+
+	"github.com/SREsAreHumanToo/ARTEX-CC/internal/urlutil"
 )
 
 type nucleiResult struct {
@@ -41,6 +43,9 @@ func ParseNuclei(data string) (*Result, error) {
 		host := nr.Host
 		if nr.MatchedAt != "" {
 			host = nr.MatchedAt
+		}
+		if u, err := url.Parse(host); err != nil || u.User != nil {
+			host = urlutil.RedactURLUserinfo(host)
 		}
 
 		if host != "" && !seenHosts[host] {

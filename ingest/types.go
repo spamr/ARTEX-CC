@@ -5,7 +5,10 @@ type Result struct {
 	Assets   []Asset
 	Findings []Finding
 
-	HostsDown       int
+	HostsDown int
+	// InvalidHosts counts the hosts skipped because the address the scanner
+	// gave is not an IPv4 or IPv6 address, as a damaged or cut file leaves it.
+	InvalidHosts    int
 	FilteredPorts   int
 	FilteredReasons []string
 	Inconclusive    []InconclusiveHost

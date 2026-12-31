@@ -5,6 +5,7 @@ import (
 	"encoding/xml"
 	"fmt"
 	"io"
+	"net/netip"
 	"strings"
 )
 
@@ -51,11 +52,18 @@ func ParseMasscanXML(r io.Reader) ([]Result, error) {
 	}
 
 	combined := &Result{}
+	// A file can carry the same address on more than one record; it counts once.
+	seenInvalid := map[string]bool{}
 	for _, host := range run.Hosts {
-		ip := host.Address.Addr
-		if ip == "" {
+		addr, addrErr := netip.ParseAddr(host.Address.Addr)
+		if addrErr != nil {
+			if !seenInvalid[host.Address.Addr] {
+				seenInvalid[host.Address.Addr] = true
+				combined.InvalidHosts++
+			}
 			continue
 		}
+		ip := addr.String()
 
 		combined.Assets = append(combined.Assets, Asset{Type: "ip", IP: ip})
 
@@ -67,7 +75,7 @@ func ParseMasscanXML(r io.Reader) ([]Result, error) {
 		}
 	}
 
-	if len(combined.Assets) == 0 {
+	if len(combined.Assets) == 0 && combined.InvalidHosts == 0 {
 		return nil, fmt.Errorf("no hosts found in masscan XML output")
 	}
 	return []Result{*combined}, nil
@@ -98,6 +106,9 @@ func ParseMasscanJSON(r io.Reader) ([]Result, error) {
 
 	combined := &Result{}
 	seenIPs := map[string]bool{}
+	// masscan writes one record per port, so the same bad address arrives more
+	// than once; it counts once.
+	seenInvalid := map[string]bool{}
 
 	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
 		line = strings.TrimSpace(line)
@@ -110,24 +121,30 @@ func ParseMasscanJSON(r io.Reader) ([]Result, error) {
 		if err := json.Unmarshal([]byte(line), &rec); err != nil {
 			continue
 		}
-		if rec.IP == "" {
+		addr, addrErr := netip.ParseAddr(rec.IP)
+		if addrErr != nil {
+			if !seenInvalid[rec.IP] {
+				seenInvalid[rec.IP] = true
+				combined.InvalidHosts++
+			}
 			continue
 		}
+		ip := addr.String()
 
-		if !seenIPs[rec.IP] {
-			seenIPs[rec.IP] = true
-			combined.Assets = append(combined.Assets, Asset{Type: "ip", IP: rec.IP})
+		if !seenIPs[ip] {
+			seenIPs[ip] = true
+			combined.Assets = append(combined.Assets, Asset{Type: "ip", IP: ip})
 		}
 
 		for _, p := range rec.Ports {
 			if p.Status != "open" {
 				continue
 			}
-			combined.Assets = append(combined.Assets, masscanServiceAsset(rec.IP, p.Port, p.Proto, p.Service.Name))
+			combined.Assets = append(combined.Assets, masscanServiceAsset(ip, p.Port, p.Proto, p.Service.Name))
 		}
 	}
 
-	if len(combined.Assets) == 0 {
+	if len(combined.Assets) == 0 && combined.InvalidHosts == 0 {
 		return nil, fmt.Errorf("no hosts found in masscan JSON output")
 	}
 	return []Result{*combined}, nil

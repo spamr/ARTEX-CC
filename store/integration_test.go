@@ -268,6 +268,54 @@ func TestNodeDetailNotFound(t *testing.T) {
 	}
 }
 
+func TestListFacts(t *testing.T) {
+	t.Parallel()
+	s := testDB(t)
+	ctx := context.Background()
+	_, expID := testEngagement(t, s, "list-facts")
+	_, otherID := testEngagement(t, s, "list-facts-other")
+
+	_, before, err := s.ListFacts(ctx, expID, 1, 0)
+	if err != nil {
+		t.Fatalf("ListFacts: %v", err)
+	}
+	var ids []int64
+	for i := range 5 {
+		id, err := s.AddNode(ctx, expID, KindFact, map[string]any{"summary": fmt.Sprint(i)}, 0, "confirmed", "worker", nil)
+		if err != nil {
+			t.Fatalf("AddNode: %v", err)
+		}
+		ids = append(ids, id)
+	}
+	if _, err := s.AddNode(ctx, expID, KindGoal, map[string]any{"text": "g"}, 0, "open", "system", nil); err != nil {
+		t.Fatalf("AddNode: %v", err)
+	}
+	if _, err := s.AddNode(ctx, otherID, KindFact, map[string]any{"summary": "other"}, 0, "confirmed", "worker", nil); err != nil {
+		t.Fatalf("AddNode: %v", err)
+	}
+
+	for _, tc := range []struct {
+		offset int
+		want   []int64
+	}{
+		{0, []int64{ids[4], ids[3]}},
+		{2, []int64{ids[2], ids[1]}},
+		{before + 5, nil},
+	} {
+		facts, total, err := s.ListFacts(ctx, expID, 2, tc.offset)
+		if err != nil {
+			t.Fatalf("ListFacts(offset %d): %v", tc.offset, err)
+		}
+		var got []int64
+		for _, f := range facts {
+			got = append(got, f.ID)
+		}
+		if !slices.Equal(got, tc.want) || total != before+5 {
+			t.Errorf("ListFacts(offset %d) = %v, total %d; want %v, total %d", tc.offset, got, total, tc.want, before+5)
+		}
+	}
+}
+
 func TestListNodes(t *testing.T) {
 	t.Parallel()
 	s := testDB(t)

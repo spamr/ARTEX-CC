@@ -925,7 +925,7 @@ func cmdServe(args []string) {
 			}
 			active := func() (int64, int64, *tools.Registry) { return srv.ActiveRegistry() }
 			pctx := plugin.EngagementContext(s, active, absPath(*dataDir), proxy)
-			if err := plugin.DiscoverAndRegister(reg, pdir, plugin.DefaultTimeout, pctx); err != nil {
+			if err := plugin.DiscoverAndRegister(ctx, reg, pdir, plugin.DefaultTimeout, pctx); err != nil {
 				slog.Warn("plugin loading failed", "dir", pdir, "err", err)
 			}
 		}

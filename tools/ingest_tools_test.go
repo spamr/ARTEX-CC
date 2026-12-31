@@ -395,6 +395,54 @@ func TestIngestScannerOutputStoreErrorRedactsUserinfo(t *testing.T) {
 	}
 }
 
+// A host whose address is not an IP is skipped and counted, and both tools say
+// so: the count is the only sign that the file had hosts the import dropped.
+func TestIngestToolsReportInvalidHosts(t *testing.T) {
+	t.Parallel()
+	ms := &ingestMockStore{insertedID: 1}
+	reg := NewRegistry()
+	RegisterIngestTools(reg, ms, 1, 1)
+
+	var invalidHosts struct {
+		InvalidHosts int `json:"invalid_hosts"`
+	}
+
+	scanner, _ := reg.Lookup("ingest_scanner_output")
+	nmap := `<?xml version="1.0"?>
+<nmaprun scanner="nmap">
+<host><status state="up" reason="syn-ack"/><address addr="1" addrtype="ipv4"/></host>
+<host><status state="up" reason="syn-ack"/><address addr="10.0.0.1" addrtype="ipv4"/></host>
+</nmaprun>`
+	r, err := scanner.Run(context.Background(), json.RawMessage(fmt.Sprintf(`{"scanner": "nmap", "output": %q}`, nmap)))
+	if err != nil || r.IsError {
+		t.Fatalf("unexpected failure: %v %s", err, r.Content)
+	}
+	if err := json.Unmarshal([]byte(r.Content), &invalidHosts); err != nil {
+		t.Fatalf("decode result: %v", err)
+	}
+	if invalidHosts.InvalidHosts != 1 {
+		t.Errorf("ingest_scanner_output invalid_hosts = %d, want 1: %s", invalidHosts.InvalidHosts, r.Content)
+	}
+
+	masscan, _ := reg.Lookup("ingest_masscan")
+	masscanXML := `<?xml version="1.0"?>
+<nmaprun scanner="masscan">
+  <host><address addr="1" addrtype="ipv4"/><ports><port protocol="tcp" portid="80"><state state="open"/></port></ports></host>
+  <host><address addr="10.0.0.2" addrtype="ipv4"/><ports><port protocol="tcp" portid="22"><state state="open"/></port></ports></host>
+</nmaprun>`
+	r, err = masscan.Run(context.Background(), json.RawMessage(fmt.Sprintf(`{"format": "xml", "data": %q}`, masscanXML)))
+	if err != nil || r.IsError {
+		t.Fatalf("unexpected failure: %v %s", err, r.Content)
+	}
+	invalidHosts.InvalidHosts = 0
+	if err := json.Unmarshal([]byte(r.Content), &invalidHosts); err != nil {
+		t.Fatalf("decode result: %v", err)
+	}
+	if invalidHosts.InvalidHosts != 1 {
+		t.Errorf("ingest_masscan invalid_hosts = %d, want 1: %s", invalidHosts.InvalidHosts, r.Content)
+	}
+}
+
 func TestIngestScannerOutputNmapHostStatus(t *testing.T) {
 	t.Parallel()
 	ms := &ingestMockStore{insertedID: 1}

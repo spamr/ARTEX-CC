@@ -111,6 +111,25 @@ Host: 10.10.10.6 ()	Ports: 8080/open/tcp//http-proxy///`
 	}
 }
 
+func TestParseNmapGreppableSkipsAnAddressThatIsNotAnIP(t *testing.T) {
+	t.Parallel()
+	data := `Host: 1 ()	Ports: 80/open/tcp//http///Ignored State: closed (999)
+Host: 10.10.10.6 ()	Ports: 8080/open/tcp//http-proxy///`
+
+	r, err := ParseNmap(data)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if r.InvalidHosts != 1 {
+		t.Errorf("expected 1 invalid host, got %d", r.InvalidHosts)
+	}
+	for _, a := range r.Assets {
+		if a.IP == "1" || strings.HasPrefix(a.URL, "http://1:") {
+			t.Errorf("imported an address that is not an IP: %+v", a)
+		}
+	}
+}
+
 func TestParseNmapGreppableEmpty(t *testing.T) {
 	t.Parallel()
 	_, err := ParseNmap("# Nmap scan report\n# No hosts found")
@@ -205,6 +224,38 @@ func TestParseHttpxEmpty(t *testing.T) {
 	_, err := ParseHttpx("")
 	if err == nil {
 		t.Error("expected error for empty httpx output")
+	}
+}
+
+func TestParseHttpxHostIPAndLegacyHost(t *testing.T) {
+	t.Parallel()
+	data := strings.Join([]string{
+		`{"url":"https://www.example.com","host":"www.example.com","host_ip":"192.0.2.10","port":"443","status_code":200}`,
+		`{"url":"https://legacy.example.com","host":"192.0.2.11","port":"443","status_code":200}`,
+		`{"url":"https://ipv6.example.com","host":"ipv6.example.com","host_ip":"2001:db8::10","port":"443","status_code":200}`,
+		`{"url":"https://noip.example.com","host":"noip.example.com","port":"443","status_code":200}`,
+		`{"url":"https://badip.example.com","host":"badip.example.com","host_ip":"not-an-ip","port":"443","status_code":200}`,
+	}, "\n")
+
+	r, err := ParseHttpx(data)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(r.Assets) != 5 {
+		t.Fatalf("expected 5 assets, got %d", len(r.Assets))
+	}
+
+	wantIPs := []string{
+		"192.0.2.10",
+		"192.0.2.11",
+		"2001:db8::10",
+		"",
+		"",
+	}
+	for i, want := range wantIPs {
+		if r.Assets[i].IP != want {
+			t.Errorf("asset[%d] (%s): got IP %q, want %q", i, r.Assets[i].URL, r.Assets[i].IP, want)
+		}
 	}
 }
 
@@ -823,6 +874,134 @@ func TestParseMasscanXML(t *testing.T) {
 	}
 }
 
+// A damaged or cut file leaves text in the address field; a host whose address
+// is not an IP is skipped and counted, not imported as an asset named "1".
+func TestParseMasscanXMLSkipsAnAddressThatIsNotAnIP(t *testing.T) {
+	t.Parallel()
+	data := `<?xml version="1.0"?>
+<nmaprun scanner="masscan">
+  <host>
+    <address addr="1" addrtype="ipv4"/>
+    <ports>
+      <port protocol="tcp" portid="80"><state state="open"/><service name="http"/></port>
+    </ports>
+  </host>
+  <host>
+    <address addr="10.0.0.2" addrtype="ipv4"/>
+    <ports>
+      <port protocol="tcp" portid="22"><state state="open"/><service name="ssh"/></port>
+    </ports>
+  </host>
+</nmaprun>`
+
+	results, err := ParseMasscanXML(strings.NewReader(data))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	r := results[0]
+	if r.InvalidHosts != 1 {
+		t.Errorf("expected 1 invalid host, got %d", r.InvalidHosts)
+	}
+	for _, a := range r.Assets {
+		if a.IP == "1" {
+			t.Error("imported an asset whose address is not an IP")
+		}
+		if a.Type == "service" && strings.Contains(a.URL, "//1:") {
+			t.Errorf("imported a service of an address that is not an IP: %s", a.URL)
+		}
+	}
+}
+
+func TestParseMasscanJSONSkipsAnAddressThatIsNotAnIP(t *testing.T) {
+	t.Parallel()
+	data := `[
+{"ip": "1", "ports": [{"port": 80, "proto": "tcp", "status": "open", "service": {"name": "http"}}]},
+{"ip": "10.0.0.2", "ports": [{"port": 22, "proto": "tcp", "status": "open", "service": {"name": "ssh"}}]}
+]`
+
+	results, err := ParseMasscanJSON(strings.NewReader(data))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	r := results[0]
+	if r.InvalidHosts != 1 {
+		t.Errorf("expected 1 invalid host, got %d", r.InvalidHosts)
+	}
+	for _, a := range r.Assets {
+		if a.IP == "1" {
+			t.Error("imported an asset whose address is not an IP")
+		}
+	}
+}
+
+// A file whose hosts are all unusable is not an empty scan: the import has to
+// report the skipped hosts instead of "no hosts found".
+func TestAnImportOfOnlyBadAddressesIsNotAnEmptyScan(t *testing.T) {
+	t.Parallel()
+
+	greppable := "Host: 1 ()\tPorts: 80/open/tcp//http///\nHost: 2 ()\tPorts: 22/open/tcp//ssh///"
+	r, err := ParseNmap("\n" + greppable)
+	if err != nil {
+		t.Fatalf("nmap greppable: unexpected error: %v", err)
+	}
+	if r.InvalidHosts != 2 || len(r.Assets) != 0 {
+		t.Errorf("nmap greppable: invalidHosts=%d assets=%d, want 2 and 0", r.InvalidHosts, len(r.Assets))
+	}
+
+	xml := `<?xml version="1.0"?>
+<nmaprun scanner="masscan">
+  <host><address addr="1" addrtype="ipv4"/><ports><port protocol="tcp" portid="80"><state state="open"/></port></ports></host>
+  <host><address addr="2" addrtype="ipv4"/><ports><port protocol="tcp" portid="22"><state state="open"/></port></ports></host>
+</nmaprun>`
+	results, err := ParseMasscanXML(strings.NewReader(xml))
+	if err != nil {
+		t.Fatalf("masscan xml: unexpected error: %v", err)
+	}
+	if results[0].InvalidHosts != 2 || len(results[0].Assets) != 0 {
+		t.Errorf("masscan xml: invalidHosts=%d assets=%d, want 2 and 0", results[0].InvalidHosts, len(results[0].Assets))
+	}
+
+	jsonData := `[
+{"ip": "1", "ports": [{"port": 80, "proto": "tcp", "status": "open", "service": {"name": "http"}}]},
+{"ip": "2", "ports": [{"port": 22, "proto": "tcp", "status": "open", "service": {"name": "ssh"}}]}
+]`
+	jsonResults, err := ParseMasscanJSON(strings.NewReader(jsonData))
+	if err != nil {
+		t.Fatalf("masscan json: unexpected error: %v", err)
+	}
+	if jsonResults[0].InvalidHosts != 2 || len(jsonResults[0].Assets) != 0 {
+		t.Errorf("masscan json: invalidHosts=%d assets=%d, want 2 and 0", jsonResults[0].InvalidHosts, len(jsonResults[0].Assets))
+	}
+}
+
+// masscan writes one record per port and nmap greppable can repeat a host;
+// a bad address is one skipped host, however many lines carry it.
+func TestABadAddressCountsOnce(t *testing.T) {
+	t.Parallel()
+
+	jsonData := `[
+{"ip": "1", "ports": [{"port": 80, "proto": "tcp", "status": "open"}]},
+{"ip": "1", "ports": [{"port": 443, "proto": "tcp", "status": "open"}]},
+{"ip": "1", "ports": [{"port": 22, "proto": "tcp", "status": "open"}]}
+]`
+	results, err := ParseMasscanJSON(strings.NewReader(jsonData))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if results[0].InvalidHosts != 1 {
+		t.Errorf("masscan json: invalidHosts=%d, want 1", results[0].InvalidHosts)
+	}
+
+	greppable := "Host: 1 ()\tStatus: Up\nHost: 1 ()\tPorts: 80/open/tcp//http///"
+	r, err := ParseNmap(greppable)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if r.InvalidHosts != 1 {
+		t.Errorf("nmap greppable: invalidHosts=%d, want 1", r.InvalidHosts)
+	}
+}
+
 func TestParseMasscanXMLEmpty(t *testing.T) {
 	t.Parallel()
 	data := `<?xml version="1.0"?><nmaprun scanner="masscan"></nmaprun>`
@@ -928,5 +1107,60 @@ func TestParseMasscanXMLNoService(t *testing.T) {
 	}
 	if svc.ServiceName != "unknown-9999" {
 		t.Errorf("expected service name unknown-9999, got %s", svc.ServiceName)
+	}
+}
+
+func TestNucleiStripsURLLoginFromFinding(t *testing.T) {
+	t.Parallel()
+	data := `{"template-id":"creds-detect","info":{"name":"Credential Found","severity":"high","tags":["creds"]},"host":"http://scanuser:scanpass@target.htb","matched-at":"http://scanuser:scanpass@target.htb/config?x=1","extracted-results":["http://founduser:foundpass@target.htb"]}
+{"template-id":"exposed-panel","info":{"name":"Exposed Panel","severity":"medium","tags":["panel"]},"host":"https://hostuser:hostpass@panel.htb/login"}
+{"template-id":"port-check","info":{"name":"Port Open","severity":"low","tags":["port"]},"host":"10.0.0.5:8443"}
+{"template-id":"path-check","info":{"name":"Path Read","severity":"medium","tags":["lfi"]},"host":"http://[2001:db8::1]:8080","matched-at":"http://[2001:db8::1]:8080/@fs/etc/passwd"}`
+
+	r, err := ParseNuclei(data)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(r.Findings) != 4 {
+		t.Fatalf("expected 4 findings, got %d", len(r.Findings))
+	}
+
+	wantHosts := []string{
+		"http://target.htb/config?x=1",
+		"https://panel.htb/login",
+		"10.0.0.5:8443",
+		"http://[2001:db8::1]:8080/@fs/etc/passwd",
+	}
+	for i, want := range wantHosts {
+		f := r.Findings[i]
+		if f.Host != want {
+			t.Errorf("finding %d host = %q, want %q", i, f.Host, want)
+		}
+		if !strings.Contains(f.Evidence, "host: "+want) {
+			t.Errorf("finding %d evidence should name host %q, got: %s", i, want, f.Evidence)
+		}
+	}
+	for _, secret := range []string{"scanuser", "scanpass", "hostuser", "hostpass"} {
+		for j, f := range r.Findings {
+			if strings.Contains(f.Host, secret) || strings.Contains(f.Evidence, secret) {
+				t.Errorf("finding %d still contains login %q: host=%q evidence=%q", j, secret, f.Host, f.Evidence)
+			}
+		}
+	}
+	if !strings.Contains(r.Findings[0].Evidence, "extracted: http://founduser:foundpass@target.htb") {
+		t.Errorf("extracted results should be kept verbatim, got: %s", r.Findings[0].Evidence)
+	}
+
+	if len(r.Assets) != 3 {
+		t.Fatalf("expected 3 service assets, got %d", len(r.Assets))
+	}
+	if r.Assets[0].URL != "http://target.htb" {
+		t.Errorf("asset 0 URL = %q, want http://target.htb", r.Assets[0].URL)
+	}
+	if r.Assets[1].URL != "https://panel.htb" {
+		t.Errorf("asset 1 URL = %q, want https://panel.htb", r.Assets[1].URL)
+	}
+	if r.Assets[2].URL != "http://[2001:db8::1]:8080" {
+		t.Errorf("asset 2 URL = %q, want http://[2001:db8::1]:8080", r.Assets[2].URL)
 	}
 }

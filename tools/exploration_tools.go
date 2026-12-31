@@ -342,14 +342,16 @@ func makeListFacts(store Store, explorationID int64) Tool {
 		Name:     "list_facts",
 		Category: CategoryExploration,
 		Description: "Page through the exploration facts/conclusions, newest first (compact: id+summary+state+origin+source). " +
-			"All parameters optional: limit (default 20, max 100). Returns {facts, total}.",
+			"All parameters optional: limit (default 20, max 100), offset (number of newest facts to skip). Returns {facts, total}.",
 		ReadOnly: true,
 		Schema: obj(map[string]any{
-			"limit": intp("number of entries to return, default 20, max 100"),
+			"limit":  intp("number of entries to return, default 20, max 100"),
+			"offset": intp("number of newest facts to skip, default 0"),
 		}),
 		Run: func(ctx context.Context, in json.RawMessage) (Result, error) {
 			var a struct {
-				Limit int `json:"limit"`
+				Limit  int `json:"limit"`
+				Offset int `json:"offset"`
 			}
 			if err := json.Unmarshal(in, &a); err != nil {
 				return errResult("invalid input: " + err.Error()), nil
@@ -360,7 +362,10 @@ func makeListFacts(store Store, explorationID int64) Tool {
 			if a.Limit > 100 {
 				a.Limit = 100
 			}
-			nodes, err := store.ListNodes(ctx, explorationID, KindFact, a.Limit)
+			if a.Offset < 0 {
+				a.Offset = 0
+			}
+			nodes, total, err := store.ListFacts(ctx, explorationID, a.Limit, a.Offset)
 			if err != nil {
 				return errResult(err.Error()), nil
 			}
@@ -378,7 +383,7 @@ func makeListFacts(store Store, explorationID int64) Tool {
 				}
 				out = append(out, m)
 			}
-			return jsonResult(map[string]any{"facts": out, "total": len(out)})
+			return jsonResult(map[string]any{"facts": out, "total": total})
 		},
 	}
 }

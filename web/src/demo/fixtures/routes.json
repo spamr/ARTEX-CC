@@ -1890,13 +1890,17 @@
   },
   {
    "name": "list_facts",
-   "description": "Page through the exploration facts/conclusions, newest first (compact: id+summary+state+origin+source). All parameters optional: limit (default 20, max 100). Returns {facts, total}.",
+   "description": "Page through the exploration facts/conclusions, newest first (compact: id+summary+state+origin+source). All parameters optional: limit (default 20, max 100), offset (number of newest facts to skip). Returns {facts, total}.",
    "read_only": true,
    "category": "graph",
    "schema": {
     "properties": {
      "limit": {
       "description": "number of entries to return, default 20, max 100",
+      "type": "integer"
+     },
+     "offset": {
+      "description": "number of newest facts to skip, default 0",
       "type": "integer"
      }
     },
@@ -2970,7 +2974,7 @@
   },
   {
    "name": "ingest_scanner_output",
-   "description": "Parse output from common security scanners and import the results as assets and/or findings. Supported scanners: nmap (XML or greppable), nuclei (JSONL), httpx (JSONL), ffuf (JSON). nmap hosts not reported up are skipped and counted in hosts_down, which means no probe got an answer from them, not that they have no open ports. A -Pn host with no open, closed or unfiltered ports, at least a tenth of whose filtered ports gave an unreachable reason (host-unreach, admin-prohibited, no-route and similar), is not imported: the scan may never have reached it, so it is not known to have no open ports. Each such host is listed in inconclusive_hosts and recorded as a fact (the first 100 of inconclusive_count). The product, version, extra info and CPE names that nmap -sV detects are kept in the service's software field, from XML (-oX) only: greppable output joins them into one string without the CPE names, so nothing is kept from it. A scan that detects none leaves the stored ones alone.\nEach nuclei match of severity low or above becomes a finding without any check, and info matches are dropped. They are stored as leads, and prove_goal refuses a lead until recorded evidence backs it: reproduce each one through the recording proxy and bind it with bind_finding_traffic using role proof or verification, or run the reproduction with capture_command_output and bind its output with bind_finding_evidence, or dismiss_finding it as a false positive. Run nuclei with -duc -ni, an explicit -rl, -proxy set to the recording proxy and -jsonl.",
+   "description": "Parse output from common security scanners and import the results as assets and/or findings. Supported scanners: nmap (XML or greppable), nuclei (JSONL), httpx (JSONL), ffuf (JSON). nmap hosts not reported up are skipped and counted in hosts_down, which means no probe got an answer from them, not that they have no open ports. A host whose address is not an IP, as a damaged or cut file leaves it, is skipped and counted in invalid_hosts. A -Pn host with no open, closed or unfiltered ports, at least a tenth of whose filtered ports gave an unreachable reason (host-unreach, admin-prohibited, no-route and similar), is not imported: the scan may never have reached it, so it is not known to have no open ports. Each such host is listed in inconclusive_hosts and recorded as a fact (the first 100 of inconclusive_count). The product, version, extra info and CPE names that nmap -sV detects are kept in the service's software field, from XML (-oX) only: greppable output joins them into one string without the CPE names, so nothing is kept from it. A scan that detects none leaves the stored ones alone.\nEach nuclei match of severity low or above becomes a finding without any check, and info matches are dropped. They are stored as leads, and prove_goal refuses a lead until recorded evidence backs it: reproduce each one through the recording proxy and bind it with bind_finding_traffic using role proof or verification, or run the reproduction with capture_command_output and bind its output with bind_finding_evidence, or dismiss_finding it as a false positive. Run nuclei with -duc -ni, an explicit -rl, -proxy set to the recording proxy and -jsonl.",
    "read_only": false,
    "category": "enrichment",
    "schema": {
@@ -2999,7 +3003,7 @@
   },
   {
    "name": "ingest_masscan",
-   "description": "Parse masscan output (XML or JSON) and import discovered hosts and open ports as assets. Masscan produces nmap-compatible XML or its own JSON list format.",
+   "description": "Parse masscan output (XML or JSON) and import discovered hosts and open ports as assets. Masscan produces nmap-compatible XML or its own JSON list format. A host whose address is not an IP is skipped and counted in invalid_hosts.",
    "read_only": false,
    "category": "enrichment",
    "schema": {

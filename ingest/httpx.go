@@ -3,6 +3,7 @@ package ingest
 import (
 	"encoding/json"
 	"fmt"
+	"net/netip"
 	"strings"
 )
 
@@ -14,8 +15,22 @@ type httpxResult struct {
 	Tech          []string `json:"tech"`
 	WebServer     string   `json:"webserver"`
 	Host          string   `json:"host"`
+	HostIP        string   `json:"host_ip"`
 	Port          string   `json:"port"`
 	Scheme        string   `json:"scheme"`
+}
+
+func parseHttpxIP(hostIP, host string) string {
+	for _, candidate := range []string{hostIP, host} {
+		candidate = strings.TrimSpace(candidate)
+		if candidate == "" {
+			continue
+		}
+		if addr, err := netip.ParseAddr(candidate); err == nil {
+			return addr.String()
+		}
+	}
+	return ""
 }
 
 // ParseHttpx parses httpx JSONL output into service asset results.
@@ -64,7 +79,7 @@ func ParseHttpx(data string) (*Result, error) {
 		r.Assets = append(r.Assets, Asset{
 			Type:          "service",
 			URL:           svcURL,
-			IP:            hr.Host,
+			IP:            parseHttpxIP(hr.HostIP, hr.Host),
 			Port:          port,
 			Technologies:  techs,
 			StatusCode:    hr.StatusCode,

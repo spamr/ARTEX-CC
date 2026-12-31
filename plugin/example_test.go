@@ -26,7 +26,7 @@ func runExamplePlugin(t *testing.T, cfg PluginConfig, input string) (tools.Resul
 	reg := tools.NewRegistry()
 	tools.RegisterAll(reg, store, 1, 1)
 	ctxFn := func(context.Context) (PluginConfig, *tools.Registry, error) { return cfg, reg, nil }
-	if err := DiscoverAndRegister(reg, "../examples/plugins", 30*time.Second, ctxFn); err != nil {
+	if err := DiscoverAndRegister(context.Background(), reg, "../examples/plugins", 30*time.Second, ctxFn); err != nil {
 		t.Fatal(err)
 	}
 	tool, ok := reg.Lookup("httpprobe_probe")

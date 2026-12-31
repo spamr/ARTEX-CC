@@ -49,7 +49,7 @@ cat > '`+capture+`'
 echo '{"content":[{"type":"text","text":"ok"}]}'
 `)
 	reg := tools.NewRegistry()
-	if err := DiscoverAndRegister(reg, dir, 10*time.Second, contextFn); err != nil {
+	if err := DiscoverAndRegister(context.Background(), reg, dir, 10*time.Second, contextFn); err != nil {
 		t.Fatal(err)
 	}
 	tool, ok := reg.Lookup("cap_run")

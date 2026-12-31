@@ -142,6 +142,7 @@ func parseNmapXML(data string) (*Result, error) {
 			}
 		}
 		if ip == "" {
+			r.InvalidHosts++
 			continue
 		}
 
@@ -323,6 +324,8 @@ func nmapServiceAsset(ip string, port int, proto, name, tunnel string, probed bo
 // extra info into one string that cannot be split again.
 func parseNmapGreppable(data string) (*Result, error) {
 	r := &Result{}
+	// One host can be reported on more than one line; a bad address counts once.
+	invalid := map[string]bool{}
 	for _, line := range strings.Split(data, "\n") {
 		line = strings.TrimSpace(line)
 		if !strings.HasPrefix(line, "Host:") {
@@ -333,7 +336,15 @@ func parseNmapGreppable(data string) (*Result, error) {
 		if len(fields) < 2 {
 			continue
 		}
-		ip := fields[1]
+		addr, addrErr := netip.ParseAddr(fields[1])
+		if addrErr != nil {
+			if !invalid[fields[1]] {
+				invalid[fields[1]] = true
+				r.InvalidHosts++
+			}
+			continue
+		}
+		ip := addr.String()
 
 		if strings.Contains(line, "\tStatus: ") && !strings.Contains(line, "\tStatus: Up") {
 			r.HostsDown++
@@ -384,7 +395,9 @@ func parseNmapGreppable(data string) (*Result, error) {
 		}
 	}
 
-	if len(r.Assets) == 0 && r.HostsDown == 0 {
+	// A file whose hosts were all skipped is not an empty file: the caller has
+	// to see how many were skipped, not "no hosts found".
+	if len(r.Assets) == 0 && r.HostsDown == 0 && r.InvalidHosts == 0 {
 		return nil, fmt.Errorf("no hosts found in nmap greppable output")
 	}
 	return r, nil

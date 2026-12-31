@@ -14,21 +14,21 @@ import (
 // DiscoverAndRegister scans dir for plugins and registers their tools into
 // the registry. Each tool is namespaced as pluginname_toolname.
 // If dir does not exist, it returns nil. contextFn, when non-nil, supplies
-// the invocation config at call time.
-func DiscoverAndRegister(registry *tools.Registry, dir string, timeout time.Duration, contextFn ContextFunc) error {
-	ctx := context.Background()
+// the invocation config at call time. When ctx ends, running plugins are
+// killed: they are in process groups of their own, so Ctrl-C does not reach them.
+func DiscoverAndRegister(ctx context.Context, registry *tools.Registry, dir string, timeout time.Duration, contextFn ContextFunc) error {
 	plugins, err := Discover(ctx, dir)
 	if err != nil {
 		return fmt.Errorf("plugin discovery: %w", err)
 	}
 
 	for _, p := range plugins {
-		registerPlugin(registry, p, timeout, contextFn)
+		registerPlugin(ctx, registry, p, timeout, contextFn)
 	}
 	return nil
 }
 
-func registerPlugin(registry *tools.Registry, p discovered, timeout time.Duration, contextFn ContextFunc) {
+func registerPlugin(serveCtx context.Context, registry *tools.Registry, p discovered, timeout time.Duration, contextFn ContextFunc) {
 	for _, mt := range p.Manifest.Tools {
 		toolName := p.Manifest.Name + "_" + mt.Name
 		schema, err := schemaToMap(mt.Schema)
@@ -45,13 +45,13 @@ func registerPlugin(registry *tools.Registry, p discovered, timeout time.Duratio
 			Name:        toolName,
 			Description: mt.Description,
 			Schema:      schema,
-			Run:         makeHandler(registry, binPath, pluginToolName, timeout, contextFn),
+			Run:         makeHandler(serveCtx, registry, binPath, pluginToolName, timeout, contextFn),
 		})
 		slog.Debug("registered plugin tool", "tool", toolName, "plugin", p.Manifest.Name)
 	}
 }
 
-func makeHandler(registry *tools.Registry, binPath, toolName string, timeout time.Duration, contextFn ContextFunc) func(context.Context, json.RawMessage) (tools.Result, error) {
+func makeHandler(serveCtx context.Context, registry *tools.Registry, binPath, toolName string, timeout time.Duration, contextFn ContextFunc) func(context.Context, json.RawMessage) (tools.Result, error) {
 	return func(ctx context.Context, input json.RawMessage) (tools.Result, error) {
 		inv := Invocation{
 			Tool:  toolName,
@@ -66,7 +66,10 @@ func makeHandler(registry *tools.Registry, binPath, toolName string, timeout tim
 			inv.Config = cfg
 			target = reg
 		}
-		result, err := Exec(ctx, binPath, inv, timeout)
+		execCtx, cancelExec := context.WithCancel(ctx)
+		defer cancelExec()
+		defer context.AfterFunc(serveCtx, cancelExec)()
+		result, err := Exec(execCtx, binPath, inv, timeout)
 		if err != nil {
 			return tools.Result{}, err
 		}

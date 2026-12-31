@@ -1,9 +1,11 @@
 package tools
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -25,6 +27,8 @@ type explorationMockStore struct {
 	intentsResult *IntentsResult
 	gotIntents    []IntentInput
 	gotOrigins    []string
+	gotLimit      int
+	gotOffset     int
 }
 
 func (m *explorationMockStore) AddGoals(ctx context.Context, explorationID int64, goals []GoalInput, appendGoals bool) (*GoalsResult, error) {
@@ -92,6 +96,24 @@ func (m *explorationMockStore) ExplorationNode(ctx context.Context, _, id int64)
 
 func (m *explorationMockStore) ListNodes(_ context.Context, _ int64, _ string, _ int) ([]Node, error) {
 	return m.listNodes, m.listErr
+}
+
+func (m *explorationMockStore) ListFacts(_ context.Context, _ int64, limit, offset int) ([]Node, int, error) {
+	m.gotLimit, m.gotOffset = limit, offset
+	if m.listErr != nil {
+		return nil, 0, m.listErr
+	}
+	all := append([]Node(nil), m.listNodes...)
+	slices.SortFunc(all, func(x, y Node) int { return cmp.Compare(y.ID, x.ID) })
+	total := len(all)
+	if offset >= total {
+		return nil, total, nil
+	}
+	all = all[offset:]
+	if limit > 0 && len(all) > limit {
+		all = all[:limit]
+	}
+	return all, total, nil
 }
 
 func (m *explorationMockStore) AddEdge(_ context.Context, _ int64, _ string, _ int64) error {
@@ -379,6 +401,42 @@ func TestListFactsHappyPath(t *testing.T) {
 	}
 }
 
+func TestListFactsPassesLimitAndOffset(t *testing.T) {
+	t.Parallel()
+	ms := newExplorationMockStore()
+	ms.listNodes = []Node{
+		{ID: 1, Kind: KindFact, State: "confirmed", Payload: map[string]any{"summary": "oldest"}},
+		{ID: 2, Kind: KindFact, State: "confirmed", Payload: map[string]any{"summary": "middle"}},
+		{ID: 3, Kind: KindFact, State: "confirmed", Payload: map[string]any{"summary": "newest"}},
+	}
+	reg := NewRegistry()
+	RegisterExplorationTools(reg, ms, 1)
+
+	tool, ok := reg.Lookup("list_facts")
+	if !ok {
+		t.Fatal("list_facts not found")
+	}
+	r, err := tool.Run(context.Background(), json.RawMessage(`{"limit":2,"offset":1}`))
+	if err != nil || r.IsError {
+		t.Fatalf("list_facts = %+v, %v", r, err)
+	}
+	if ms.gotLimit != 2 || ms.gotOffset != 1 {
+		t.Fatalf("store got limit=%d offset=%d, want 2 and 1", ms.gotLimit, ms.gotOffset)
+	}
+	var got struct {
+		Facts []struct {
+			ID int64 `json:"id"`
+		} `json:"facts"`
+		Total int `json:"total"`
+	}
+	if err := json.Unmarshal([]byte(r.Content), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Total != 3 || len(got.Facts) != 2 || got.Facts[0].ID != 2 || got.Facts[1].ID != 1 {
+		t.Fatalf("second page = %+v, want ids [2 1] and total 3", got)
+	}
+}
+
 func TestListFactsStoreError(t *testing.T) {
 	t.Parallel()
 	ms := newExplorationMockStore()
@@ -409,6 +467,56 @@ func TestListFactsInvalidJSON(t *testing.T) {
 	}
 	if !r.IsError {
 		t.Fatal("expected error for invalid JSON")
+	}
+}
+
+func TestListFactsNewestFirstWithTotalAndOffset(t *testing.T) {
+	t.Parallel()
+	ms := newExplorationMockStore()
+	ms.listNodes = []Node{
+		{ID: 1, Kind: KindFact, State: "confirmed", Payload: map[string]any{"summary": "first"}},
+		{ID: 2, Kind: KindFact, State: "confirmed", Payload: map[string]any{"summary": "second"}},
+		{ID: 3, Kind: KindFact, State: "confirmed", Payload: map[string]any{"summary": "third"}},
+	}
+	reg := NewRegistry()
+	RegisterExplorationTools(reg, ms, 1)
+	tool, ok := reg.Lookup("list_facts")
+	if !ok {
+		t.Fatal("list_facts not found")
+	}
+
+	r, err := tool.Run(context.Background(), json.RawMessage(`{"limit":2}`))
+	if err != nil || r.IsError {
+		t.Fatalf("list_facts = %+v, %v", r, err)
+	}
+	var first struct {
+		Facts []struct {
+			ID int64 `json:"id"`
+		} `json:"facts"`
+		Total int `json:"total"`
+	}
+	if err := json.Unmarshal([]byte(r.Content), &first); err != nil {
+		t.Fatal(err)
+	}
+	if first.Total != 3 || len(first.Facts) != 2 || first.Facts[0].ID != 3 || first.Facts[1].ID != 2 {
+		t.Fatalf("newest-first page = %+v, want ids [3 2] and total 3", first)
+	}
+
+	r, err = tool.Run(context.Background(), json.RawMessage(`{"limit":2,"offset":2}`))
+	if err != nil || r.IsError {
+		t.Fatalf("list_facts offset = %+v, %v", r, err)
+	}
+	var last struct {
+		Facts []struct {
+			ID int64 `json:"id"`
+		} `json:"facts"`
+		Total int `json:"total"`
+	}
+	if err := json.Unmarshal([]byte(r.Content), &last); err != nil {
+		t.Fatal(err)
+	}
+	if last.Total != 3 || len(last.Facts) != 1 || last.Facts[0].ID != 1 {
+		t.Fatalf("offset page = %+v, want id [1] and total 3", last)
 	}
 }
 

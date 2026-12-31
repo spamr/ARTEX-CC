@@ -290,6 +290,61 @@ func TestMockListNodes_WithKindAndLimit(t *testing.T) {
 	}
 }
 
+func TestMockListFacts_NewestFirstAndTotal(t *testing.T) {
+	t.Parallel()
+	s, mock := newRegexpMockStore(t)
+	ctx := context.Background()
+	now := time.Now()
+
+	mock.ExpectQuery(`SELECT COUNT\(\*\) FROM exploration_nodes`).
+		WithArgs(int64(1), "fact").
+		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(120))
+	rows := nodeRows().
+		AddRow(int64(120), "fact", []byte(`{"summary":"newest"}`), 1, "confirmed", "worker", "", "", "", "[]", now, now, nil).
+		AddRow(int64(119), "fact", []byte(`{"summary":"older"}`), 1, "confirmed", "worker", "", "", "", "[]", now, now, nil)
+	mock.ExpectQuery(`SELECT .+ FROM exploration_nodes .+ ORDER BY n\.id DESC LIMIT \$3`).
+		WithArgs(int64(1), "fact", 2).
+		WillReturnRows(rows)
+
+	nodes, total, err := s.ListFacts(ctx, 1, 2, 0)
+	if err != nil {
+		t.Fatalf("ListFacts: %v", err)
+	}
+	if total != 120 || len(nodes) != 2 || nodes[0].ID != 120 || nodes[1].ID != 119 {
+		t.Fatalf("ListFacts = %d nodes, total %d; want newest first [120 119], total 120", len(nodes), total)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestMockListFacts_SecondPage(t *testing.T) {
+	t.Parallel()
+	s, mock := newRegexpMockStore(t)
+	ctx := context.Background()
+	now := time.Now()
+
+	mock.ExpectQuery(`SELECT COUNT\(\*\) FROM exploration_nodes`).
+		WithArgs(int64(1), "fact").
+		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(3))
+	rows := nodeRows().
+		AddRow(int64(1), "fact", []byte(`{"summary":"oldest"}`), 1, "confirmed", "worker", "", "", "", "[]", now, now, nil)
+	mock.ExpectQuery(`SELECT .+ FROM exploration_nodes .+ ORDER BY n\.id DESC LIMIT \$3 OFFSET \$4`).
+		WithArgs(int64(1), "fact", 2, 2).
+		WillReturnRows(rows)
+
+	nodes, total, err := s.ListFacts(ctx, 1, 2, 2)
+	if err != nil {
+		t.Fatalf("ListFacts: %v", err)
+	}
+	if total != 3 || len(nodes) != 1 || nodes[0].ID != 1 {
+		t.Fatalf("second page = %d nodes, total %d; want [1], total 3", len(nodes), total)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Error(err)
+	}
+}
+
 func TestMockAddEdges_Empty(t *testing.T) {
 	t.Parallel()
 	s, _ := newRegexpMockStore(t)

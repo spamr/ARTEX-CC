@@ -544,6 +544,44 @@ func (s *Store) ListNodes(ctx context.Context, explorationID int64, kind string,
 	return out, nil
 }
 
+// ListFacts returns the newest facts first and the total number of facts in
+// the exploration, so callers can page past the first limit rows.
+func (s *Store) ListFacts(ctx context.Context, explorationID int64, limit, offset int) ([]tools.Node, int, error) {
+	var total int
+	if err := s.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM exploration_nodes WHERE exploration_id = $1 AND kind = $2`,
+		explorationID, tools.KindFact,
+	).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	query := `SELECT ` + nodeSelectCols + `
+		FROM exploration_nodes n WHERE n.exploration_id = $1 AND n.kind = $2
+		ORDER BY n.id DESC`
+	args := []any{explorationID, tools.KindFact}
+	if limit > 0 {
+		query += ` LIMIT $3`
+		args = append(args, limit)
+		if offset > 0 {
+			query += ` OFFSET $4`
+			args = append(args, offset)
+		}
+	}
+	rows, err := s.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	nodes, err := scanNodes(rows)
+	if err != nil {
+		return nil, 0, err
+	}
+	out := make([]tools.Node, len(nodes))
+	for i, n := range nodes {
+		out[i] = nodeToTools(n)
+	}
+	return out, total, nil
+}
+
 func scanNodes(rows *sql.Rows) ([]Node, error) {
 	var out []Node
 	for rows.Next() {

@@ -115,6 +115,10 @@ func (m *mockStore) ListNodes(_ context.Context, _ int64, _ string, _ int) ([]No
 	return nil, nil
 }
 
+func (m *mockStore) ListFacts(_ context.Context, _ int64, _, _ int) ([]Node, int, error) {
+	return nil, 0, nil
+}
+
 func (m *mockStore) NodeDetail(_ context.Context, _ int64) (*Node, error) {
 	return &Node{ID: 1, Kind: "fact", State: "confirmed"}, nil
 }

@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"time"
 )
@@ -63,12 +62,12 @@ func loadManifest(ctx context.Context, path string) (Manifest, error) {
 	ctx, cancel := context.WithTimeout(ctx, manifestTimeout)
 	defer cancel()
 
-	cmd := exec.CommandContext(ctx, path, "--manifest")
+	cmd := pluginCommand(ctx, path, "--manifest")
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 
-	if err := cmd.Run(); err != nil {
+	if err := ignoreWaitDelay(cmd.Run()); err != nil {
 		return Manifest{}, fmt.Errorf("exec %s --manifest: %w (stderr: %s)", path, err, stderr.String())
 	}
 

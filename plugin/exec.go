@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os/exec"
@@ -22,6 +23,10 @@ const MaxOutputBytes = 8 << 20
 // quoted in an error. Excess stderr is drained and discarded so the plugin
 // never blocks on a full pipe.
 const MaxErrorTextBytes = 4 << 10
+
+// pipeWaitDelay is how long a plugin's pipes may stay open once it was killed
+// or has exited, when a program it started still holds them.
+const pipeWaitDelay = 2 * time.Second
 
 type cappedBuffer struct {
 	buf     bytes.Buffer
@@ -56,6 +61,24 @@ func quoteOutput(b []byte) string {
 	return truncateNote(string(b[:MaxErrorTextBytes]), len(b)-MaxErrorTextBytes)
 }
 
+// pluginCommand returns the command that runs the plugin at path. When ctx
+// ends, the programs the plugin started are killed with it.
+func pluginCommand(ctx context.Context, path string, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, path, args...)
+	cmd.WaitDelay = pipeWaitDelay
+	setProcessGroup(cmd)
+	return cmd
+}
+
+// ignoreWaitDelay drops the error for a plugin that succeeded but left a
+// program running that holds its pipes. What the plugin wrote still counts.
+func ignoreWaitDelay(err error) error {
+	if errors.Is(err, exec.ErrWaitDelay) {
+		return nil
+	}
+	return err
+}
+
 // Exec calls the plugin binary at path, sending inv as JSON on stdin and
 // parsing the JSON result from stdout. The timeout caps the total wall time.
 func Exec(ctx context.Context, path string, inv Invocation, timeout time.Duration) (Result, error) {
@@ -67,7 +90,7 @@ func Exec(ctx context.Context, path string, inv Invocation, timeout time.Duratio
 		return Result{}, fmt.Errorf("marshaling invocation: %w", err)
 	}
 
-	cmd := exec.CommandContext(ctx, path)
+	cmd := pluginCommand(ctx, path)
 	cmd.Stdin = bytes.NewReader(payload)
 	var stderr cappedBuffer
 	cmd.Stderr = &stderr
@@ -78,13 +101,19 @@ func Exec(ctx context.Context, path string, inv Invocation, timeout time.Duratio
 	if err := cmd.Start(); err != nil {
 		return Result{}, fmt.Errorf("plugin %s failed: %w", path, err)
 	}
+	// Wait closes stdout only once the read below is done, so a program that
+	// left the process group and still holds it would keep the call open.
+	stopClose := context.AfterFunc(ctx, func() {
+		time.AfterFunc(pipeWaitDelay, func() { _ = pipe.Close() })
+	})
+	defer stopClose()
 	stdout, readErr := io.ReadAll(io.LimitReader(pipe, MaxOutputBytes+1))
 	if len(stdout) > MaxOutputBytes {
 		cancel()
 		_ = cmd.Wait()
 		return Result{}, fmt.Errorf("plugin %s wrote more than %d bytes to stdout", path, MaxOutputBytes)
 	}
-	err = cmd.Wait()
+	err = ignoreWaitDelay(cmd.Wait())
 	if err == nil && readErr != nil {
 		err = readErr
 	}

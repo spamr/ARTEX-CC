@@ -73,7 +73,7 @@ echo '{"content":[{"type":"text","text":"ok"}],"assets":[{"type":"subdomain","do
 	tools.RegisterAll(reg, store, 1, 10)
 	var srv *mcpserver.Server
 	pctx := plugin.EngagementContext(store, func() (int64, int64, *tools.Registry) { return srv.ActiveRegistry() }, "", nil)
-	if err := plugin.DiscoverAndRegister(reg, dir, 10*time.Second, pctx); err != nil {
+	if err := plugin.DiscoverAndRegister(context.Background(), reg, dir, 10*time.Second, pctx); err != nil {
 		t.Fatal(err)
 	}
 	srv = mcpserver.New(reg, mcpserver.WithEngagement(store, 1, 10))

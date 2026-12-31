@@ -20,7 +20,7 @@ func makeIngestScannerOutput(store Store, taskID, explorationID int64) Tool {
 		Category: CategoryEnrichment,
 		Description: "Parse output from common security scanners and import the results as assets and/or findings. " +
 			"Supported scanners: nmap (XML or greppable), nuclei (JSONL), httpx (JSONL), ffuf (JSON). " +
-			"nmap hosts not reported up are skipped and counted in hosts_down, which means no probe got an answer from them, not that they have no open ports. A -Pn host with no open, closed or unfiltered ports, " +
+			"nmap hosts not reported up are skipped and counted in hosts_down, which means no probe got an answer from them, not that they have no open ports. A host whose address is not an IP, as a damaged or cut file leaves it, is skipped and counted in invalid_hosts. A -Pn host with no open, closed or unfiltered ports, " +
 			"at least a tenth of whose filtered ports gave an unreachable reason (host-unreach, admin-prohibited, no-route and similar), " +
 			"is not imported: the scan may never have reached it, so it is not known to have no open ports. Each such host is listed " +
 			"in inconclusive_hosts and recorded as a fact (the first 100 of inconclusive_count). " +
@@ -142,6 +142,9 @@ func makeIngestScannerOutput(store Store, taskID, explorationID int64) Tool {
 			if result.HostsDown > 0 {
 				out["hosts_down"] = result.HostsDown
 			}
+			if result.InvalidHosts > 0 {
+				out["invalid_hosts"] = result.InvalidHosts
+			}
 			if result.FilteredPorts > 0 {
 				out["filtered_ports"] = result.FilteredPorts
 				if len(result.FilteredReasons) > 0 {
@@ -220,7 +223,7 @@ func makeIngestMasscan(store Store, taskID int64) Tool {
 		Name:     "ingest_masscan",
 		Category: CategoryEnrichment,
 		Description: "Parse masscan output (XML or JSON) and import discovered hosts and open ports as assets. " +
-			"Masscan produces nmap-compatible XML or its own JSON list format.",
+			"Masscan produces nmap-compatible XML or its own JSON list format. A host whose address is not an IP is skipped and counted in invalid_hosts.",
 		Schema: obj(map[string]any{
 			"format": enm([]string{"xml", "json"}, "output format: xml or json"),
 			"data":   str("the masscan output to parse"),
@@ -272,9 +275,17 @@ func makeIngestMasscan(store Store, taskID int64) Tool {
 				}
 			}
 
+			invalidHosts := 0
+			for _, r := range results {
+				invalidHosts += r.InvalidHosts
+			}
+
 			out := map[string]any{
 				"assets_created":   assetsCreated,
 				"findings_created": 0,
+			}
+			if invalidHosts > 0 {
+				out["invalid_hosts"] = invalidHosts
 			}
 			if len(errors) > 0 {
 				out["errors"] = errors
