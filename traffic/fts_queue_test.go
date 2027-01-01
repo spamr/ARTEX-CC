@@ -134,35 +134,22 @@ func TestDeleteClearsPendingIndexText(t *testing.T) {
 	}
 }
 
-// A reused exchange id gives the replacement a new rowid, so the replaced
-// exchange's pending text no longer matches any exchange. DeleteAll still clears it.
+// Versions before insertNew replaced an exchange whose id came up again, and its
+// pending text then matched no exchange. DeleteAll still clears what they left.
 func TestDeleteAllClearsPendingTextOfReplacedExchange(t *testing.T) {
 	tr := openTestTraffic(t)
 	if tr.ftsq == nil {
 		t.Skip("no full-text index in this build")
 	}
 	tr.ftsq.close()
-	var pending, exchanges int
-	for range 5 {
-		recordScript(tr, "/login", []byte("password=hunter2-replaced"))
-		tr.seq.Add(-1)
-		recordScript(tr, "/login", []byte("password=hunter2-replacement"))
-		if err := tr.db.QueryRow(`SELECT count(*) FROM ex_fts_pending`).Scan(&pending); err != nil {
-			t.Fatal(err)
-		}
-		if err := tr.db.QueryRow(`SELECT count(*) FROM exchanges`).Scan(&exchanges); err != nil {
-			t.Fatal(err)
-		}
-		if exchanges < pending {
-			break
-		}
-	}
-	if exchanges >= pending {
-		t.Fatalf("no exchange id was reused: %d exchanges, %d pending", exchanges, pending)
+	recordScript(tr, "/login", []byte("password=hunter2-replacement"))
+	if _, err := tr.db.Exec(`INSERT INTO ex_fts_pending(rowid,id,content) SELECT rowid+1, id, 'password=hunter2-replaced' FROM exchanges`); err != nil {
+		t.Fatal(err)
 	}
 	if _, _, err := tr.DeleteAll(); err != nil {
 		t.Fatal(err)
 	}
+	var pending int
 	if err := tr.db.QueryRow(`SELECT count(*) FROM ex_fts_pending`).Scan(&pending); err != nil || pending != 0 {
 		t.Fatalf("pending after DeleteAll = %d, %v; want 0", pending, err)
 	}
