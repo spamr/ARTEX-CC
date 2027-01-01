@@ -1277,7 +1277,11 @@ const permsMarker = "perms-tightened"
 func (t *Traffic) spill(body []byte, contentType string) storedBody {
 	sb := t.spillAt(body, contentType, maxInlineBody)
 	if sb.cut {
-		sb.inline = fmt.Appendf(inlinePreview(body, contentType), "%s%x (len=%d)", unstoredMark, sha256.Sum256(body), len(body))
+		preview := inlinePreview(body, contentType)
+		if !isBinaryBody(contentType, nil) && isBinaryBody(contentType, body) {
+			preview = bytes.Clone(sb.inline) // compressed text, whose start DecodedResponse can still read
+		}
+		sb.inline = fmt.Appendf(preview, "%s%x (len=%d)", unstoredMark, sha256.Sum256(body), len(body))
 	}
 	return sb
 }
@@ -1320,8 +1324,9 @@ func inlinePreview(body []byte, contentType string) []byte {
 // is a preview with unstoredMark. A body a target sent cannot pass for one:
 // longer than maxInlineBody, it is either in the store or a preview.
 func (t *Traffic) UnstoredBodies(id string) (req, resp bool, err error) {
-	err = t.db.QueryRow(`SELECT COALESCE(b.req_blob IS NULL AND e.req_len>?1 AND instr(b.req_body,?2)>0,0),
-COALESCE(b.resp_blob IS NULL AND e.resp_len>?1 AND instr(b.resp_body,?2)>0,0)
+	// CASE, because even reading resp_blob makes SQLite walk the body before it.
+	err = t.db.QueryRow(`SELECT CASE WHEN e.req_len>?1 THEN COALESCE(b.req_blob IS NULL AND instr(b.req_body,?2)>0,0) ELSE 0 END,
+CASE WHEN e.resp_len>?1 THEN COALESCE(b.resp_blob IS NULL AND instr(b.resp_body,?2)>0,0) ELSE 0 END
 FROM exchange_bodies b JOIN exchanges e ON e.id=b.id WHERE b.id=?3`, maxInlineBody, []byte(unstoredMark), id).Scan(&req, &resp)
 	if errors.Is(err, sql.ErrNoRows) { // recorded before bodies moved into SQLite
 		err = nil

@@ -23,9 +23,8 @@ func OpenAppend(path string, perm os.FileMode) (*os.File, error) {
 }
 
 // Append writes line, which ends in a newline, to the end of f, a file from
-// OpenAppend. Where a full disk or a crash left the
-// start of a line there, a newline comes first in the same write, so only the
-// cut line is lost. It looks at the file each time, since the cut can be from
+// OpenAppend. Where a full disk or a crash left the start of a line there, a
+// newline comes first in the same write, so only the cut line is lost. It looks at the file each time, since the cut can be from
 // an earlier run or another process. An empty line only ends a cut one.
 func Append(f *os.File, line []byte) (int, error) {
 	if endsCut(f) {

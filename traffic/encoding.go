@@ -79,11 +79,9 @@ func indexBody(header http.Header, body []byte) (text string, ok bool) {
 }
 
 // DecodedResponse returns the stored head and decoded body of a compressed
-// text response, with ok false for anything else.
+// text response, with ok false for anything else. Where only the start of the
+// body could be stored, its text ends with unstoredMark as well.
 func (t *Traffic) DecodedResponse(id string) (head string, body []byte, ok bool) {
-	if _, cut, err := t.UnstoredBodies(id); err != nil || cut {
-		return "", nil, false // the text would come back without saying that it is cut
-	}
 	// Check the head first so uncompressed exchanges never load their blobs.
 	var respHead string
 	if err := t.db.QueryRow(`SELECT resp_head FROM exchange_bodies WHERE id=?`, id).Scan(&respHead); err != nil {
@@ -100,9 +98,17 @@ func (t *Traffic) DecodedResponse(id string) (head string, body []byte, ok bool)
 	if err != nil {
 		return "", nil, false
 	}
+	_, cut, err := t.UnstoredBodies(id)
+	if err != nil {
+		return "", nil, false
+	}
+	var mark []byte
+	if i := bytes.LastIndex(respBody, []byte(unstoredMark)); cut && i >= 0 {
+		respBody, mark = respBody[:i], respBody[i:]
+	}
 	dec, ok := decodeBody(h, respBody, maxIndexBody)
 	if !ok || isBinaryBody(ct, dec) {
 		return "", nil, false
 	}
-	return respHead, dec, true
+	return respHead, append(dec, mark...), true
 }

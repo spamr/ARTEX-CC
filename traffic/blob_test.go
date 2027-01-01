@@ -2,7 +2,7 @@ package traffic
 
 import (
 	"bytes"
-	"compress/zlib"
+	"compress/gzip"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -164,7 +164,7 @@ func recordBodies(t *testing.T, tr *Traffic, respHeader http.Header, req, resp [
 
 func TestUnstoredBodySaysSo(t *testing.T) {
 	t.Parallel()
-	text := []byte(strings.Repeat("é", 200_000))
+	text := []byte(strings.Repeat("é", 200_000) + " the very end")
 	binary := bytes.Repeat([]byte("\x89PNG\x00"), 60_000)
 	mark := func(b []byte) string {
 		return fmt.Sprintf("\n…[truncated] rest not stored, sha256:%x (len=%d)", sha256.Sum256(b), len(b))
@@ -187,6 +187,11 @@ func TestUnstoredBodySaysSo(t *testing.T) {
 	var traced []byte
 	if err := tr.db.QueryRow(`SELECT after_inline FROM exchange_rewrites WHERE exchange_id=?`, id).Scan(&traced); err != nil || !bytes.HasSuffix(traced, []byte(mark(text))) {
 		t.Errorf("the rewrite trace does not say that its value is cut (%v)", err)
+	}
+
+	tr.ftsq.resume()
+	if rows, _, err := tr.Page(t.Context(), PageQuery{Body: "the very end", RespMin: -1, RespMax: -1}, 0, 10); err != nil || len(rows) != 1 {
+		t.Errorf("search for what was not stored = %v, %v, want the exchange", rows, err)
 	}
 
 	doc, meta, err := tr.ExportHAR(PageQuery{RespMin: -1, RespMax: -1}, HARExportOptions{})
@@ -214,6 +219,7 @@ func TestUnstoredBodies(t *testing.T) {
 		{name: "response", req: "ok", resp: string(big), fail: true, wantResp: true},
 		{name: "stored", req: string(big), resp: string(big)},
 		{name: "small body with the mark", req: fake, resp: fake},
+		{name: "largest inline body with the mark", req: fake + string(big[:maxInlineBody-len(fake)]), resp: fake + string(big[:maxInlineBody-len(fake)])},
 		{name: "stored body with the mark", req: fake + string(big), resp: fake + string(big)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -251,29 +257,35 @@ func TestUnstoredBodiesNeedTheMark(t *testing.T) {
 	}
 }
 
-// Decoded, the preview of a compressed body would read as the whole text.
-func TestUnstoredCompressedBodyIsNotDecoded(t *testing.T) {
+// The start of a compressed body that could not be stored is still read as
+// text, and says that it is cut.
+func TestUnstoredCompressedBody(t *testing.T) {
 	t.Parallel()
-	var packed bytes.Buffer
-	for seed := uint64(1); packed.Len() == 0 || bytes.IndexByte(packed.Bytes()[:512], 0) >= 0; seed++ {
-		r := rand.New(rand.NewPCG(seed, seed))
-		text := make([]byte, 400_000)
-		for i := range text {
-			text[i] = byte('0' + r.IntN(64))
-		}
-		packed.Reset()
-		w := zlib.NewWriter(&packed)
-		_, _ = w.Write(text)
-		w.Close()
+	r := rand.New(rand.NewPCG(1, 1))
+	text := []byte("first line of the page\n")
+	for len(text) < 400_000 {
+		text = append(text, "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"[r.IntN(62)])
 	}
+	var packed bytes.Buffer
+	w := gzip.NewWriter(&packed)
+	_, _ = w.Write(text)
+	w.Close()
 	tr := openTestTraffic(t)
 	failBlob(t, tr, packed.Bytes())
-	id := recordBodies(t, tr, http.Header{"Content-Type": {"text/html"}, "Content-Encoding": {"deflate"}}, nil, packed.Bytes())
-	if _, text, ok := tr.DecodedResponse(id); ok {
-		t.Errorf("decoded to %d bytes with nothing that says it is cut", len(text))
+	id := recordBodies(t, tr, http.Header{"Content-Type": {"text/html"}, "Content-Encoding": {"gzip"}}, nil, packed.Bytes())
+	_, got, ok := tr.DecodedResponse(id)
+	start, mark, cut := bytes.Cut(got, []byte(unstoredMark))
+	if !ok || !cut || len(start) < 4096 || !bytes.HasPrefix(text, start) {
+		t.Fatalf("decoded = %v, %d bytes, cut %v, want the start of the text and the mark", ok, len(start), cut)
 	}
-	if _, resp, err := tr.Get(id); err != nil || !strings.Contains(resp, unstoredMark) {
-		t.Errorf("the response does not say that it is cut (%v)", err)
+	if want := fmt.Sprintf("%x (len=%d)", sha256.Sum256(packed.Bytes()), packed.Len()); string(mark) != want {
+		t.Errorf("mark ends %q, want %q", mark, want)
+	}
+	last := string(text[len(text)-20:]) // search also covers what was not stored
+	tr.ftsq.resume()
+	rows, _, err := tr.Page(t.Context(), PageQuery{Body: last, RespMin: -1, RespMax: -1}, 0, 10)
+	if err != nil || len(rows) != 1 {
+		t.Errorf("search for the end of the text = %v, %v, want the exchange", rows, err)
 	}
 }
 
