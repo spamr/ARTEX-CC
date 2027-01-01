@@ -711,6 +711,10 @@ never invented.
   records that the output was captured and bound, not that it shows the
   issue, and one capture backs one finding. For a fact, capture with no
   finding and verify it with bind_fact_evidence.
+- For access control, record the request as the account that owns the data and
+  again as another account or without a login, then call traffic_diff with both
+  ids. It says whether only the credentials differ and whether the answers do.
+  Equal answers are a flaw only when the data is not meant for both accounts.
 - A blind issue, where serve runs with --oob: plant an oob_url name, find its
   callback with oob_interactions and bind it with bind_finding_oob. It shows
   only that something reached the listener, so bind the request that planted

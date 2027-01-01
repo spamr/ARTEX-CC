@@ -3369,6 +3369,29 @@
    }
   },
   {
+   "name": "traffic_diff",
+   "description": "Compare two recorded HTTP exchanges, for access control tests: the same request sent as the account that owns the data (baseline) and as another account or without a login (comparison). Sends nothing. requests says whether the two differ only in credentials (same_except_credentials), credentials which cookies, login headers and login parameters differ and which are the same in both, and bodies whether the responses are identical, the same JSON in another order or spacing (same_json), or different, then with the JSON fields that differ. It shows names, not values: no cookie, header or body apart from Content-Type and Location, and addresses with their path but without their query values. Record both requests first, for example with traffic_replay and modify_headers, and read warnings, which name what can mislead. It is a comparison, not a verdict: the same answer for two accounts is a flaw only when the data is not meant for both.",
+   "read_only": true,
+   "category": "traffic",
+   "schema": {
+    "properties": {
+     "baseline_id": {
+      "description": "exchange id of the request as the account that may see the data",
+      "type": "string"
+     },
+     "comparison_id": {
+      "description": "exchange id of the same request as another account, or without a login",
+      "type": "string"
+     }
+    },
+    "required": [
+     "baseline_id",
+     "comparison_id"
+    ],
+    "type": "object"
+   }
+  },
+  {
    "name": "traffic_hosts",
    "description": "List all recorded target hosts with their exchange counts (count) and raw TCP stream counts (tcp_streams, when there are any), most recent activity first.",
    "read_only": true,
