@@ -191,7 +191,7 @@ func (t *Traffic) RecordRawTCPStream(rec RawTCPCapture, previewBytes int) (strin
 
 	id := t.newRawTCPStreamID(started)
 	trunc := 0
-	if rec.Truncated {
+	if rec.Truncated || (c2sBlob == "" && len(c2sPrev) < len(rec.C2SData)) || (s2cBlob == "" && len(s2cPrev) < len(rec.S2CData)) {
 		trunc = 1
 	}
 

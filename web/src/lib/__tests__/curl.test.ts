@@ -145,6 +145,7 @@ describe('buildCurl', () => {
   it.each([
     ['not text', 'POST / HTTP/1.1\n\n\uFFFD'],
     ['in full', `POST / HTTP/1.1\n\nabc\n…[truncated] @blob sha256:${'0'.repeat(64)} (len=300000)`],
+    ['in full', `POST / HTTP/1.1\n\nabc\n…[truncated] rest not stored, sha256:${'0'.repeat(64)} (len=300000)`],
     ['in full', 'POST / HTTP/1.1\nContent-Length: 5\n\nabc'],
     ['address or headers', 'GET / HTTP/1.1\nX: \uFFFD\n\n'],
     ['not recorded', 'GET / HTTP/1.1\nHost: a\n[original request unavailable]\n\n'],

@@ -206,7 +206,7 @@ func (l *Log) heartbeat() {
 }
 
 func (f *file) open(now time.Time) error {
-	fd, err := os.OpenFile(f.path, os.O_RDWR|os.O_CREATE|os.O_APPEND, fileMode)
+	fd, err := jsonl.OpenAppend(f.path, fileMode)
 	if err != nil {
 		return fmt.Errorf("open audit file: %w", err)
 	}

@@ -8,7 +8,7 @@ import (
 
 func openAppend(t *testing.T, path string) *os.File {
 	t.Helper()
-	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_APPEND, 0o600)
+	f, err := OpenAppend(path, 0o600)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -37,5 +37,24 @@ func TestAppend(t *testing.T) {
 				t.Errorf("file = %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestOpenAppendWithoutReadPermission(t *testing.T) {
+	if os.Geteuid() <= 0 {
+		t.Skip("root and Windows read any file")
+	}
+	p := filepath.Join(t.TempDir(), "f.jsonl")
+	if err := os.WriteFile(p, []byte("{}\n"), 0o200); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Append(openAppend(t, p), []byte("{}\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(p, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(p); string(got) != "{}\n{}\n" {
+		t.Errorf("file = %q", got)
 	}
 }

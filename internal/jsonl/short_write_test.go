@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 
 	"github.com/SREsAreHumanToo/ARTEX-CC/internal/shortwrite"
@@ -94,5 +95,32 @@ func TestAppendBesideAnotherWriter(t *testing.T) {
 	// A writer held up in the middle of a write for long can still cost one.
 	if records != 2*each || blank > each/100 {
 		t.Errorf("%d records and %d blank lines, want %d and next to none", records, blank, 2*each)
+	}
+}
+
+// Opened for reading too, a FIFO would keep what no one else reads, and block
+// once it is full.
+func TestOpenAppendFIFO(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "fifo")
+	if err := syscall.Mkfifo(p, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reader := make(chan *os.File, 1)
+	go func() {
+		r, _ := os.Open(p)
+		reader <- r
+	}()
+	f := openAppend(t, p)
+	r := <-reader
+	defer r.Close()
+	if n, err := Append(f, []byte("{}\n")); n != 3 || err != nil {
+		t.Fatalf("Append = %d, %v", n, err)
+	}
+	if n, err := syscall.Read(int(f.Fd()), make([]byte, 3)); err == nil {
+		t.Fatalf("the writer could read %d bytes back", n)
+	}
+	got := make([]byte, 3)
+	if _, err := r.Read(got); err != nil || string(got) != "{}\n" {
+		t.Errorf("the reader got %q, %v", got, err)
 	}
 }

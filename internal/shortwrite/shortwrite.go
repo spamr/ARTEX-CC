@@ -12,7 +12,9 @@ import (
 
 // Limit lets no file grow past n bytes until restore runs: a write stores what
 // fits and fails. The limit holds for the whole process, so Limit panics in a
-// parallel test, and parallel tests wait while any other runs.
+// parallel test, and parallel tests wait while any other runs. macOS checks it
+// against the offset of the descriptor, also with O_APPEND, so there it does not
+// cut an append through a descriptor that has written nothing yet.
 func Limit(t *testing.T, n int64) (restore func()) {
 	t.Helper()
 	t.Setenv("ARTEX_TEST_FILE_LIMIT", "on") // panics in a parallel test

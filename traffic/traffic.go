@@ -1254,7 +1254,14 @@ type storedBody struct {
 	inline []byte
 	hash   string
 	index  string
+	// cut marks a body that could not be written to the store, of which only
+	// inline is left.
+	cut bool
 }
+
+// unstoredMark ends the preview of an exchange's body that could not be
+// written to the store.
+const unstoredMark = "\n…[truncated] rest not stored, sha256:"
 
 // permsMarker, under _index, records that the one-time tightening of what
 // earlier versions wrote (0755 directories, 0644 files, including legacy host
@@ -1268,7 +1275,11 @@ const permsMarker = "perms-tightened"
 // are handed to the full-text index in full (up to maxIndexBody) — indexing is
 // independent of where the bytes end up.
 func (t *Traffic) spill(body []byte, contentType string) storedBody {
-	return t.spillAt(body, contentType, maxInlineBody)
+	sb := t.spillAt(body, contentType, maxInlineBody)
+	if sb.cut {
+		sb.inline = fmt.Appendf(inlinePreview(body, contentType), "%s%x (len=%d)", unstoredMark, sha256.Sum256(body), len(body))
+	}
+	return sb
 }
 
 // spillAt is spill with the inline threshold as a parameter: bodies up to
@@ -1292,15 +1303,30 @@ func (t *Traffic) spillAt(body []byte, contentType string, maxInline int) stored
 	h := hex.EncodeToString(sum[:])
 	if err := t.storeBlob(h, body); err != nil {
 		slog.Error("failed to write blob", "hash", h, "err", err)
-		return storedBody{inline: clipBytes(body, blobPreview), index: indexText()}
+		return storedBody{inline: clipBytes(body, blobPreview), index: indexText(), cut: true}
 	}
-	sb := storedBody{hash: h, index: indexText()}
-	if text {
-		sb.inline = []byte(truncateUTF8(body, blobPreview))
-	} else {
-		sb.inline = []byte(binaryTag(contentType, body))
+	return storedBody{inline: inlinePreview(body, contentType), hash: h, index: indexText()}
+}
+
+// inlinePreview is what stands inline for a body too large for it.
+func inlinePreview(body []byte, contentType string) []byte {
+	if isBinaryBody(contentType, body) {
+		return []byte(binaryTag(contentType, body))
 	}
-	return sb
+	return []byte(truncateUTF8(body, blobPreview))
+}
+
+// UnstoredBodies reports whether the request or response body of an exchange
+// is a preview with unstoredMark. A body a target sent cannot pass for one:
+// longer than maxInlineBody, it is either in the store or a preview.
+func (t *Traffic) UnstoredBodies(id string) (req, resp bool, err error) {
+	err = t.db.QueryRow(`SELECT COALESCE(b.req_blob IS NULL AND e.req_len>?1 AND instr(b.req_body,?2)>0,0),
+COALESCE(b.resp_blob IS NULL AND e.resp_len>?1 AND instr(b.resp_body,?2)>0,0)
+FROM exchange_bodies b JOIN exchanges e ON e.id=b.id WHERE b.id=?3`, maxInlineBody, []byte(unstoredMark), id).Scan(&req, &resp)
+	if errors.Is(err, sql.ErrNoRows) { // recorded before bodies moved into SQLite
+		err = nil
+	}
+	return req, resp, err
 }
 
 // storeBlob writes body to the content-addressed store under its hash, unless

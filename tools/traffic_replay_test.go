@@ -129,6 +129,30 @@ func TestTrafficReplaySchemeAndHost(t *testing.T) {
 	}
 }
 
+// The start of a body must not go to the target as if it were the recorded one.
+func TestTrafficReplayOfUnstoredBody(t *testing.T) {
+	target, hits := replayTarget(t, "target", false)
+	tr := startReplayProxy(t)
+	insertExchange(t, tr, "cut", target.URL+"/a", "POST /a HTTP/1.1\nHost: "+hostOfURL(t, target.URL)+"\n")
+	if _, err := tr.DB().Exec(`UPDATE exchanges SET req_len=3000000 WHERE id='cut'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tr.DB().Exec(`UPDATE exchange_bodies SET req_body=? WHERE id='cut'`, []byte("abc\n…[truncated] rest not stored, sha256:00 (len=3000000)")); err != nil {
+		t.Fatal(err)
+	}
+	reg := NewRegistry()
+	RegisterTrafficTools(reg, tr, nil, 1, 1, nil)
+	tool, _ := reg.Lookup("traffic_replay")
+	r, err := tool.Run(context.Background(), json.RawMessage(`{"id":"cut"}`))
+	if err != nil || !r.IsError || !strings.Contains(r.Content, "modify_body") || len(*hits) != 0 {
+		t.Errorf("replay = %q, %v, target got %q", r.Content, err, *hits)
+	}
+	r, err = tool.Run(context.Background(), json.RawMessage(`{"id":"cut","modify_body":"whole"}`))
+	if err != nil || r.IsError || len(*hits) != 1 {
+		t.Errorf("replay with modify_body = %q, %v, target got %q", r.Content, err, *hits)
+	}
+}
+
 func TestTrafficReplayCredentialsStayWithTheirOrigin(t *testing.T) {
 	var got http.Header
 	h := http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { got = r.Header.Clone() })

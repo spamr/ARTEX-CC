@@ -611,7 +611,7 @@ func (a *anthropicStream) store(id string, x anthropicExchange, ev audit.Event, 
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	f, err := os.OpenFile(filepath.Join(a.dir, now.UTC().Format(time.DateOnly)+".jsonl"), os.O_RDWR|os.O_APPEND|os.O_CREATE, 0o600)
+	f, err := jsonl.OpenAppend(filepath.Join(a.dir, now.UTC().Format(time.DateOnly)+".jsonl"), 0o600)
 	if err != nil {
 		return err
 	}

@@ -2,12 +2,28 @@
 package jsonl
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"time"
 )
 
-// Append writes line, which ends in a newline, to the end of f, which must be
-// open for reading and with O_APPEND. Where a full disk or a crash left the
+// OpenAppend opens the file at path for Append, creating it with perm. One that
+// may only be written, or that is no regular file, such as a FIFO, is opened
+// write-only, and Append cannot see a cut line in it.
+func OpenAppend(path string, perm os.FileMode) (*os.File, error) {
+	const flags = os.O_CREATE | os.O_APPEND
+	if st, err := os.Stat(path); err != nil || st.Mode().IsRegular() {
+		f, err := os.OpenFile(path, flags|os.O_RDWR, perm)
+		if !errors.Is(err, fs.ErrPermission) {
+			return f, err
+		}
+	}
+	return os.OpenFile(path, flags|os.O_WRONLY, perm)
+}
+
+// Append writes line, which ends in a newline, to the end of f, a file from
+// OpenAppend. Where a full disk or a crash left the
 // start of a line there, a newline comes first in the same write, so only the
 // cut line is lost. It looks at the file each time, since the cut can be from
 // an earlier run or another process. An empty line only ends a cut one.

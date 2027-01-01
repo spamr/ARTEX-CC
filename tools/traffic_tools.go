@@ -412,6 +412,15 @@ func makeTrafficReplay(t *traffic.Traffic, store Store, taskID int64) Tool {
 			if err != nil {
 				return errResult("read exchange: " + err.Error()), nil
 			}
+			if a.ModifyBody == nil {
+				cut, _, err := t.UnstoredBodies(a.ID)
+				if err != nil {
+					return errResult("read exchange: " + err.Error()), nil
+				}
+				if cut {
+					return errResult("replay not sent: only the start of this request's body was recorded, since storing all of it failed; give the whole body in modify_body"), nil
+				}
+			}
 			scheme, err := t.RecordedScheme(a.ID)
 			if err != nil {
 				return errResult("read exchange: " + err.Error()), nil

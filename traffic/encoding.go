@@ -81,6 +81,9 @@ func indexBody(header http.Header, body []byte) (text string, ok bool) {
 // DecodedResponse returns the stored head and decoded body of a compressed
 // text response, with ok false for anything else.
 func (t *Traffic) DecodedResponse(id string) (head string, body []byte, ok bool) {
+	if _, cut, err := t.UnstoredBodies(id); err != nil || cut {
+		return "", nil, false // the text would come back without saying that it is cut
+	}
 	// Check the head first so uncompressed exchanges never load their blobs.
 	var respHead string
 	if err := t.db.QueryRow(`SELECT resp_head FROM exchange_bodies WHERE id=?`, id).Scan(&respHead); err != nil {

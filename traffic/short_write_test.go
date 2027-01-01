@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -36,6 +37,9 @@ func TestBodyOnFullDisk(t *testing.T) {
 }
 
 func TestAnthropicStoreOnFullDisk(t *testing.T) {
+	if runtime.GOOS == "darwin" {
+		t.Skip("the store opens the file for each record, which the limit does not cut on macOS")
+	}
 	a := &anthropicStream{dir: t.TempDir()}
 	u, _ := url.Parse("https://api.anthropic.com/v1/messages")
 	now := time.Now()
