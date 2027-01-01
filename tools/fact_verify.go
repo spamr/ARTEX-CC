@@ -122,7 +122,7 @@ func makeBindFactTraffic(store Store, explorationID int64, exchangeText func(id 
 			"A raw TCP stream (tcp- id) cannot verify a fact: run the session with capture_command_output and use bind_fact_evidence, or report a finding and bind the stream to it.",
 		Schema: obj(map[string]any{
 			"fact_id":    intp("fact node id"),
-			"traffic_id": str("exchange id from traffic_search/traffic_get whose request or response contains the fact's evidence"),
+			"traffic_id": str("exchange id from traffic_search, traffic_get or traffic_replay whose request or response contains the fact's evidence"),
 		}, "fact_id", "traffic_id"),
 		Run: func(ctx context.Context, in json.RawMessage) (Result, error) {
 			var a struct {
