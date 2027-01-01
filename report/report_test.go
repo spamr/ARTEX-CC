@@ -203,58 +203,6 @@ func TestEmptyReport(t *testing.T) {
 	}
 }
 
-func TestFindingsCSV(t *testing.T) {
-	t.Parallel()
-	fs := []*ExportFinding{
-		{ID: 1, Name: "SQLi", Severity: "critical", Status: "confirmed", Summary: "injection found"},
-		{ID: 2, Name: "XSS", Severity: "high", Status: "pending", Summary: "reflected"},
-	}
-	data := FindingsCSV(fs)
-	out := string(data)
-	if !strings.HasPrefix(out, "\xEF\xBB\xBF") {
-		t.Error("CSV should start with UTF-8 BOM")
-	}
-	lines := strings.Split(strings.TrimSpace(out), "\n")
-	if len(lines) < 3 {
-		t.Fatalf("expected at least 3 lines (header + 2 data); got %d", len(lines))
-	}
-	header := lines[0]
-	for _, col := range []string{"ID", "Name", "Severity", "Status", "Summary"} {
-		if !strings.Contains(header, col) {
-			t.Errorf("header missing column %q", col)
-		}
-	}
-	if !strings.Contains(out, "SQLi") {
-		t.Error("CSV missing SQLi finding")
-	}
-	if !strings.Contains(out, "XSS") {
-		t.Error("CSV missing XSS finding")
-	}
-}
-
-func TestSingleFindingMarkdown(t *testing.T) {
-	t.Parallel()
-	f := &ExportFinding{
-		ID:       42,
-		Name:     "SSRF",
-		Severity: "high",
-		Summary:  "Server-side request forgery",
-		Evidence: "curl output",
-		Status:   "confirmed",
-	}
-	out := SingleFindingMarkdown(f, time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC))
-	for _, want := range []string{
-		"[HIGH] SSRF",
-		"Server-side request forgery",
-		"curl output",
-		"confirmed",
-	} {
-		if !strings.Contains(out, want) {
-			t.Errorf("single finding markdown missing %q", want)
-		}
-	}
-}
-
 func TestCSVInjectionSanitization(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
@@ -400,38 +348,6 @@ func TestVerificationLabels(t *testing.T) {
 	}
 }
 
-func TestSortExportFindings(t *testing.T) {
-	t.Parallel()
-	now := time.Now()
-	fs := []*ExportFinding{
-		{ID: 1, Severity: "low", CreatedAt: now.Add(-time.Hour)},
-		{ID: 2, Severity: "critical", CreatedAt: now},
-		{ID: 3, Severity: "low", CreatedAt: now},
-		{ID: 4, Severity: "high", CreatedAt: now},
-	}
-	sortExportFindings(fs)
-	if fs[0].ID != 2 || fs[1].ID != 4 || fs[2].ID != 3 || fs[3].ID != 1 {
-		t.Errorf("sort order wrong: %d,%d,%d,%d", fs[0].ID, fs[1].ID, fs[2].ID, fs[3].ID)
-	}
-}
-
-func TestSortExportFindingsUnknownSeverityLast(t *testing.T) {
-	t.Parallel()
-	now := time.Now()
-	fs := []*ExportFinding{
-		{ID: 1, Severity: "info", CreatedAt: now},
-		{ID: 2, Severity: "", CreatedAt: now},
-		{ID: 3, Severity: "low", CreatedAt: now},
-		{ID: 4, Severity: " High ", CreatedAt: now},
-		{ID: 5, Severity: "CRITICAL", CreatedAt: now},
-	}
-	sortExportFindings(fs)
-	got := []int64{fs[0].ID, fs[1].ID, fs[2].ID, fs[3].ID, fs[4].ID}
-	if got[0] != 5 || got[1] != 4 || got[2] != 3 {
-		t.Errorf("sort order = %v, want 5, 4, 3 then the unknown severities", got)
-	}
-}
-
 func TestMarkdownUnknownSeveritySortsLast(t *testing.T) {
 	t.Parallel()
 	out := Markdown(Input{Findings: []ReportFinding{
@@ -442,54 +358,6 @@ func TestMarkdownUnknownSeveritySortsLast(t *testing.T) {
 	major, minor, odd := strings.Index(out, "Major"), strings.Index(out, "Minor"), strings.Index(out, "Odd")
 	if major < 0 || minor < 0 || odd < 0 || major > minor || minor > odd {
 		t.Errorf("want Major, Minor, Odd in order, got:\n%s", out)
-	}
-}
-
-func TestFindingsMarkdownCountsMixedCaseSeverity(t *testing.T) {
-	t.Parallel()
-	out := FindingsMarkdown([]*ExportFinding{{ID: 1, Severity: "High"}, {ID: 2, Severity: "high"}}, time.Now())
-	if !strings.Contains(out, "| High | 2 |") {
-		t.Errorf("want High counted twice, got:\n%s", out)
-	}
-}
-
-func TestFindingsMarkdownEmpty(t *testing.T) {
-	t.Parallel()
-	out := FindingsMarkdown(nil, time.Now())
-	if !strings.Contains(out, "No matching vulnerabilities") {
-		t.Error("empty findings should show no matching")
-	}
-}
-
-func TestFindingsMarkdownWithDetails(t *testing.T) {
-	t.Parallel()
-	now := time.Now()
-	fs := []*ExportFinding{
-		{ID: 1, Name: "SQLi", Severity: "critical", Summary: "injection", Evidence: "proof", Status: "confirmed", VulnClass: "injection", TaskDescription: "pentest acme", CreatedAt: now, Report: "detailed analysis"},
-	}
-	out := FindingsMarkdown(fs, now)
-	for _, want := range []string{"[CRITICAL]", "SQLi", "injection", "proof", "confirmed", "Class", "Task", "pentest acme", "detailed analysis"} {
-		if !strings.Contains(out, want) {
-			t.Errorf("findings markdown missing %q", want)
-		}
-	}
-}
-
-func TestFindingFilename(t *testing.T) {
-	t.Parallel()
-	cases := []struct {
-		f    *ExportFinding
-		want string
-	}{
-		{&ExportFinding{ID: 1, Severity: "high", Name: "SQL Injection"}, "high_SQL_Injection__1.md"},
-		{&ExportFinding{ID: 2, Severity: "", Name: ""}, "info_Uncategorized__2.md"},
-		{&ExportFinding{ID: 3, Severity: "low", Name: "", VulnClass: "xss"}, "low_xss__3.md"},
-	}
-	for _, c := range cases {
-		got := FindingFilename(c.f)
-		if got != c.want {
-			t.Errorf("FindingFilename(%+v) = %q, want %q", c.f, got, c.want)
-		}
 	}
 }
 
@@ -679,12 +547,9 @@ func TestFencedBlockLength(t *testing.T) {
 func TestEvidenceWithFenceStaysInBlock(t *testing.T) {
 	t.Parallel()
 	ev := "HTTP/1.1 200 OK\n\n```\n# injected heading\n[click](http://evil.example)"
-	f := &ExportFinding{ID: 7, Name: "x", Severity: "high", Evidence: ev, CreatedAt: time.Unix(1, 0)}
 	for name, md := range map[string]string{
-		"report":  Markdown(Input{Findings: []ReportFinding{{ID: 7, Name: "x", Severity: "high", Evidence: ev}}}),
-		"lead":    Markdown(Input{Findings: []ReportFinding{{ID: 7, Name: "x", Severity: "high", Evidence: ev, Status: FindingStatusLead}}}),
-		"summary": FindingsMarkdown([]*ExportFinding{f}, time.Unix(2, 0)),
-		"single":  SingleFindingMarkdown(f, time.Unix(2, 0)),
+		"report": Markdown(Input{Findings: []ReportFinding{{ID: 7, Name: "x", Severity: "high", Evidence: ev}}}),
+		"lead":   Markdown(Input{Findings: []ReportFinding{{ID: 7, Name: "x", Severity: "high", Evidence: ev, Status: FindingStatusLead}}}),
 	} {
 		i := strings.Index(md, ev)
 		if i < 0 {

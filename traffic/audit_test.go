@@ -167,45 +167,6 @@ func TestProxyEmitsHTTPEvent(t *testing.T) {
 	}
 }
 
-// A CONNECT passed through unrecorded yields one artex.tunnel event when it
-// closes and no artex.http event.
-func TestProxyEmitsTunnelEvent(t *testing.T) {
-	target := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte("ok"))
-	}))
-	t.Cleanup(target.Close)
-	u, _ := url.Parse(target.URL)
-	tr := startProxy(t)
-	fa := &fakeAuditor{}
-	tr.SetAudit(fa)
-	tr.pass.Store(u.Hostname(), time.Now().Add(time.Minute))
-
-	res, err := proxyClient(t, tr).Get(target.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	res.Body.Close()
-
-	ev := fa.wait(t, audit.EventTunnel, 1)[0]
-	port, _ := strconv.Atoi(u.Port())
-	if ev.Severity != audit.SeverityInfo || ev.Attrs["server.address"] != u.Hostname() || ev.Attrs["server.port"] != port ||
-		ev.Attrs["artex.tunnel.reason"] != TunnelReasonMITMFailed {
-		t.Errorf("tunnel event = %+v", ev)
-	}
-	if _, ok := ev.Attrs["error.type"]; ok {
-		t.Errorf("successful tunnel has error.type %v", ev.Attrs["error.type"])
-	}
-	if d, _ := ev.Attrs["artex.duration_ns"].(int64); d <= 0 {
-		t.Errorf("artex.duration_ns = %v", ev.Attrs["artex.duration_ns"])
-	}
-	if n := fa.count(audit.EventHTTP); n != 0 {
-		t.Errorf("passthrough produced %d http events", n)
-	}
-	if n, _ := tr.Count(); n != 0 {
-		t.Errorf("passthrough recorded %d exchanges", n)
-	}
-}
-
 // A tunnel copied as raw bytes, which leaves no exchange, yields one
 // artex.tunnel event, and one whose content is recorded none.
 func TestProxyEmitsRawTunnelEvent(t *testing.T) {
@@ -231,11 +192,12 @@ func TestProxyEmitsRawTunnelEvent(t *testing.T) {
 	}{
 		{"whole request", false, []string{request("")}, false},
 		{"WebSocket", false, []string{upgradeRequest(host, "/")}, false},
-		{"split request", false, split(request("")), true},
-		{"split WebSocket", false, split(upgradeRequest(host, "/")), true},
-		{"long header", false, []string{request("Cookie: a=" + strings.Repeat("x", 6000) + "\r\n")}, true},
+		{"split request", false, split(request("")), false},
+		{"split WebSocket", false, split(upgradeRequest(host, "/")), false},
+		{"long header", false, []string{request("Cookie: a=" + strings.Repeat("x", 6000) + "\r\n")}, false},
+		{"malformed header", false, []string{request("no colon\r\n")}, true},
 		{"empty line first", false, []string{"\r\n" + request("")}, true},
-		{"after a plain request", true, split(request("")), true},
+		{"after a plain request", true, split(request("")), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tr := startProxy(t)
@@ -285,33 +247,5 @@ func TestProxyEmitsRawTunnelEvent(t *testing.T) {
 				t.Errorf("%d tunnel events, the first %+v", n, ev)
 			}
 		})
-	}
-}
-
-// A passthrough CONNECT whose target refuses the connection is reported at
-// once, as a failed tunnel.
-func TestProxyEmitsFailedTunnelEvent(t *testing.T) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	addr := ln.Addr().String()
-	ln.Close()
-	tr := startProxy(t)
-	fa := &fakeAuditor{}
-	tr.SetAudit(fa)
-	tr.pass.Store("127.0.0.1", time.Now().Add(time.Minute))
-
-	if res, err := proxyClient(t, tr).Get("https://" + addr + "/"); err == nil {
-		res.Body.Close()
-		t.Fatal("request to a closed port succeeded")
-	}
-	ev := fa.wait(t, audit.EventTunnel, 1)[0]
-	if ev.Severity != audit.SeverityWarn || ev.Attrs["error.type"] != "connect_error" {
-		t.Errorf("failed tunnel event = %+v", ev)
-	}
-	time.Sleep(50 * time.Millisecond)
-	if n := fa.count(audit.EventTunnel); n != 1 {
-		t.Errorf("failed tunnel reported %d times", n)
 	}
 }

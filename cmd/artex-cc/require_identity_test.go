@@ -181,7 +181,7 @@ func TestWebAuthReason(t *testing.T) {
 	}{
 		{name: "loopback default", listen: "localhost:9400"},
 		{name: "executors force it", listen: "localhost:9400", executors: true, want: "executor users"},
-		{name: "flag", flag: true, listen: "localhost:9400", want: "--auth"},
+		{name: "flag", flag: true, listen: "localhost:9400", want: "ARTEX_WEB_PASSWORD_FILE"},
 		{name: "non-loopback", listen: ":9400", want: "non-loopback"},
 		{name: "allowed hosts force it", listen: "localhost:9400", allowed: []string{"artex.example.com"}, want: "reverse proxy"},
 	} {

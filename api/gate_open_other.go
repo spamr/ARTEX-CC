@@ -13,3 +13,5 @@ func asExecutor(int, int, func() error) error {
 }
 
 func realPath(path string) (string, error) { return filepath.EvalSymlinks(path) }
+
+func readOnlyMount(string) bool { return false }

@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
-	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -20,7 +19,6 @@ import (
 	"time"
 
 	"github.com/SREsAreHumanToo/ARTEX-CC/audit"
-	"github.com/SREsAreHumanToo/ARTEX-CC/egress"
 	mproxy "github.com/lqqyt2423/go-mitmproxy/proxy"
 )
 
@@ -73,7 +71,7 @@ func TestRefusalsRefused(t *testing.T) {
 		return []net.Addr{&net.IPNet{IP: net.ParseIP("127.0.0.1"), Mask: net.CIDRMask(8, 32)}, &net.IPNet{IP: own.AsSlice(), Mask: net.CIDRMask(16, 32)}}, nil
 	}
 	tr := &Traffic{}
-	if why, _, _, _ := tr.refusal(ctx, "postgres", 5432); why != "" {
+	if why, _, _ := tr.refusal(ctx, "postgres", 5432); why != "" {
 		t.Errorf("no refusals set refused %q", why)
 	}
 	inScope := []netip.Prefix{netip.MustParsePrefix("169.254.10.0/24"), netip.MustParsePrefix("100.80.80.80/32")}
@@ -123,8 +121,25 @@ func TestRefusalsRefused(t *testing.T) {
 		{"metadata.example", 443, RefusedLinkLocal},
 		{"169.254.10.5", 80, ""},
 		{"93.184.216.34", 443, ""},
+		{"64:ff9b::a9fe:a9fe", 80, RefusedLinkLocal},
+		{"64:ff9b:1::a9fe:a9fe", 80, RefusedLinkLocal},
+		{"64:ff9b:1:a9fe:a9:fe00::", 80, RefusedLinkLocal},
+		{"64:ff9b:1:a9fe:a9:fe00::1", 80, RefusedLinkLocal},
+		{"64:ff9b:1:5a9:fe:a9fe::", 80, RefusedLinkLocal},
+		{"64:ff9b:1:5:a9:fea9:fe00:0", 80, RefusedLinkLocal},
+		{"64:ff9b:1:5db8:d8:2200::", 5432, ""},
+		{"64:ff9b:1::93.184.216.34", 5432, ""},
+		{"::ffff:0:a9fe:a9fe", 80, RefusedLinkLocal},
+		{"2002:a9fe:a9fe::1", 80, RefusedLinkLocal},
+		{"::169.254.169.254", 80, RefusedLinkLocal},
+		{"64:ff9b::168.63.129.16", 80, RefusedLinkLocal},
+		{"64:ff9b::172.18.0.2", 5432, RefusedDatabase},
+		{"2002:ac12:3::1", 9400, RefusedOwnListener},
+		{"64:ff9b::169.254.10.5", 80, ""}, // in scope
+		{"64:ff9b::93.184.216.34", 443, ""},
+		{"2001:db8::a9fe:a9fe", 80, ""},
 	} {
-		if why, _, _, err := tr.refusal(ctx, tc.host, tc.port); why != tc.want || err != nil {
+		if why, _, err := tr.refusal(ctx, tc.host, tc.port); why != tc.want || err != nil {
 			t.Errorf("refusal(%s, %d) = %q, %v, want %q", tc.host, tc.port, why, err, tc.want)
 		}
 	}
@@ -134,11 +149,11 @@ func TestRefusalsRefused(t *testing.T) {
 	} {
 		a := netip.MustParseAddr(addr)
 		tr.SetRefusals(&Refusals{})
-		if why, _, _, err := tr.refusal(ctx, a.String(), 80); why != RefusedLinkLocal || err != nil {
+		if why, _, err := tr.refusal(ctx, a.String(), 80); why != RefusedLinkLocal || err != nil {
 			t.Errorf("refusal(%s) without a scope rule = %q, %v", a, why, err)
 		}
 		tr.SetRefusals(&Refusals{InScope: func(_ context.Context, in netip.Addr) bool { return in == a }})
-		if why, _, _, err := tr.refusal(ctx, a.String(), 80); why != "" || err != nil {
+		if why, _, err := tr.refusal(ctx, a.String(), 80); why != "" || err != nil {
 			t.Errorf("refusal(%s) with a scope rule = %q, %v", a, why, err)
 		}
 	}
@@ -157,14 +172,14 @@ func TestRefusalsRefused(t *testing.T) {
 		{"postgres", "::", ""},
 	} {
 		tr.SetRefusals(&Refusals{Database: []string{net.JoinHostPort(tc.db, "5432")}})
-		if why, _, _, err := tr.refusal(ctx, tc.host, 5432); why != tc.want || err != nil {
+		if why, _, err := tr.refusal(ctx, tc.host, 5432); why != tc.want || err != nil {
 			t.Errorf("database at %s: refusal(%s, 5432) = %q, %v, want %q", tc.db, tc.host, why, err, tc.want)
 		}
-		if why, _, _, _ := tr.refusal(ctx, tc.host, 5433); why != "" {
+		if why, _, _ := tr.refusal(ctx, tc.host, 5433); why != "" {
 			t.Errorf("database at %s: refusal(%s, 5433) = %q, want none", tc.db, tc.host, why)
 		}
 	}
-	if _, _, _, err := tr.refusal(ctx, "unknown.example", 443); err == nil {
+	if _, _, err := tr.refusal(ctx, "unknown.example", 443); err == nil {
 		t.Error("an unresolvable name was not refused")
 	}
 }
@@ -311,35 +326,8 @@ func TestProxyClosesConnectionToRefusedPeer(t *testing.T) {
 	}
 }
 
-// A tunnel passed through without interception is dialed to the address the
-// check saw, since nothing checks it after the dial.
-func TestAdmitConnectPinsPassthrough(t *testing.T) {
-	defer func(l func(context.Context, string, string) ([]netip.Addr, error)) { lookupNetIP = l }(lookupNetIP)
-	lookupNetIP = func(context.Context, string, string) ([]netip.Addr, error) {
-		return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
-	}
-	tr := &Traffic{}
-	tr.SetRefusals(&Refusals{})
-	connect := func() *http.Request {
-		r, _ := http.NewRequest(http.MethodConnect, "", nil)
-		r.URL = &url.URL{Host: "pinned.example:443"}
-		r.Host = r.URL.Host
-		return r
-	}
-	r := connect()
-	if ok, err := tr.admitConnect(nil, r); !ok || err != nil || r.URL.Host != "pinned.example:443" {
-		t.Errorf("intercepted CONNECT: %v %v, dials %s", ok, err, r.URL.Host)
-	}
-	tr.pass.Store("pinned.example", time.Now().Add(time.Minute))
-	r = connect()
-	if ok, err := tr.admitConnect(nil, r); !ok || err != nil || r.URL.Host != "93.184.216.34:443" || r.Host != "pinned.example:443" {
-		t.Errorf("passthrough CONNECT: %v %v, dials %s for %s", ok, err, r.URL.Host, r.Host)
-	}
-}
-
-// A passthrough tunnel to a name the check cannot resolve is refused, since
-// it would otherwise be dialed by name with nothing checking the peer.
-func TestProxyRefusesUnresolvedPassthrough(t *testing.T) {
+// A CONNECT to a name the check cannot resolve is not dialed.
+func TestProxyRefusesUnresolvedConnect(t *testing.T) {
 	db, dbConns := listen(t)
 	_, port, _ := net.SplitHostPort(db)
 	defer func(l func(context.Context, string, string) ([]netip.Addr, error)) { lookupNetIP = l }(lookupNetIP)
@@ -348,7 +336,6 @@ func TestProxyRefusesUnresolvedPassthrough(t *testing.T) {
 	}
 	tr := startProxy(t)
 	tr.SetRefusals(&Refusals{Database: []string{db}})
-	tr.pass.Store("localhost", time.Now().Add(time.Minute))
 
 	c, err := net.Dial("tcp", tr.Addr())
 	if err != nil {
@@ -540,11 +527,6 @@ func TestProxyRefusesTheDatabaseByUnspecifiedAddress(t *testing.T) {
 		if got := alerts.reasons(); len(got) != 1 || got[0] != RefusedDatabase {
 			t.Errorf("%s: alert reasons = %v, want one %q", host, got, RefusedDatabase)
 		}
-		// A tunnel passed through without interception has no check after its dial.
-		tr.pass.Store(strings.Trim(strings.Replace(host, "%25", "%", 1), "[]"), time.Now().Add(time.Minute))
-		if code, _ := rawProxyRequest(t, tr, connectReq(host+":"+port)); code != http.StatusForbidden {
-			t.Errorf("passthrough CONNECT %s = %d, want 403", host, code)
-		}
 	}
 	if n := dbConns.Load(); n != 0 {
 		t.Errorf("the proxy connected to the database %d times", n)
@@ -583,156 +565,6 @@ func TestRefusalsControl(t *testing.T) {
 	}
 	if err := r.Control(context.Background(), "tcp4", "127.0.0.1:5433", nil); err != nil {
 		t.Errorf("another port: %v", err)
-	}
-}
-
-// A host marked for passthrough between admitConnect and the intercept
-// decision is intercepted, since admitConnect did not pin its tunnel.
-func TestPassThroughOnlyWhenPinned(t *testing.T) {
-	defer func(l func(context.Context, string, string) ([]netip.Addr, error)) { lookupNetIP = l }(lookupNetIP)
-	lookupNetIP = func(context.Context, string, string) ([]netip.Addr, error) {
-		return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
-	}
-	tr := &Traffic{}
-	tr.SetRefusals(&Refusals{})
-	connect := func() *http.Request {
-		r, _ := http.NewRequest(http.MethodConnect, "", nil)
-		r.URL = &url.URL{Host: "marked.example:443"}
-		r.Host = r.URL.Host
-		return r
-	}
-	r := connect()
-	if ok, err := tr.admitConnect(nil, r); !ok || err != nil {
-		t.Fatal(ok, err)
-	}
-	tr.pass.Store("marked.example", time.Now().Add(time.Minute))
-	if tr.passThrough(r) {
-		t.Error("an unpinned CONNECT was passed through")
-	}
-	r = connect()
-	if ok, err := tr.admitConnect(nil, r); !ok || err != nil {
-		t.Fatal(ok, err)
-	}
-	if !tr.passThrough(r) {
-		t.Errorf("a pinned CONNECT to %s was intercepted", r.URL.Host)
-	}
-	tr.SetRefusals(nil)
-	if !tr.passThrough(connect()) {
-		t.Error("without refusals, a marked host was intercepted")
-	}
-}
-
-// Marking a host for passthrough while CONNECTs to it are in flight never
-// relays the database's bytes, whichever way each is decided.
-func TestPassthroughMarkRace(t *testing.T) {
-	db, _ := listen(t)
-	_, port, _ := net.SplitHostPort(db)
-	defer func(l func(context.Context, string, string) ([]netip.Addr, error)) { lookupNetIP = l }(lookupNetIP)
-	lookupNetIP = func(context.Context, string, string) ([]netip.Addr, error) {
-		return []netip.Addr{netip.MustParseAddr("127.0.0.2")}, nil
-	}
-	tr := startProxy(t)
-	tr.SetRefusals(&Refusals{Database: []string{db}})
-	var stop atomic.Bool
-	go func() {
-		for !stop.Load() {
-			tr.pass.Store("localhost", time.Now().Add(time.Minute))
-			tr.pass.Delete("localhost")
-		}
-	}()
-	defer stop.Store(true)
-	var relayed atomic.Int32
-	var wg sync.WaitGroup
-	for range 8 {
-		wg.Go(func() {
-			for range 100 {
-				c, err := net.Dial("tcp", tr.Addr())
-				if err != nil {
-					continue
-				}
-				_ = c.SetDeadline(time.Now().Add(300 * time.Millisecond))
-				_, _ = io.WriteString(c, "CONNECT localhost:"+port+" HTTP/1.1\r\nHost: localhost:"+port+"\r\n\r\n")
-				br := bufio.NewReader(c)
-				if res, err := http.ReadResponse(br, nil); err == nil && res.StatusCode == http.StatusOK {
-					if line, _ := br.ReadString('\n'); line == "hello\n" {
-						relayed.Add(1)
-					}
-				}
-				c.Close()
-			}
-		})
-	}
-	wg.Wait()
-	if n := relayed.Load(); n > 0 {
-		t.Errorf("the database's banner was relayed %d times", n)
-	}
-}
-
-func TestReachable(t *testing.T) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer ln.Close()
-	port := ln.Addr().(*net.TCPAddr).Port
-	addrs := []netip.Addr{netip.MustParseAddr("127.0.0.2"), netip.MustParseAddr("127.0.0.1")}
-	if got := reachable(context.Background(), addrs, port); got != addrs[1] {
-		t.Errorf("reachable = %s, want 127.0.0.1", got)
-	}
-}
-
-// The probes that pick a passthrough tunnel's address wait on the host's
-// pacing budget, and the choice is kept, so CONNECTs to a multi-address
-// host do not each probe the target.
-func TestPinAddrPacedAndCached(t *testing.T) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer ln.Close()
-	var accepts atomic.Int32
-	go func() {
-		for {
-			c, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			accepts.Add(1)
-			go func() { time.Sleep(3 * time.Second); c.Close() }()
-		}
-	}()
-	port := ln.Addr().(*net.TCPAddr).Port
-	lookup := lookupNetIP
-	t.Cleanup(func() { lookupNetIP = lookup })
-	lookupNetIP = func(context.Context, string, string) ([]netip.Addr, error) {
-		return []netip.Addr{netip.MustParseAddr("127.0.0.1"), netip.MustParseAddr("127.0.0.3")}, nil
-	}
-	tr := startProxy(t)
-	tr.SetRefusals(&Refusals{})
-	tr.pass.Store("probe.example", time.Now().Add(time.Hour))
-	egress.SetProfile(egress.Profile{Name: "test", RPS: 1, Burst: 1, MaxPerHost: 1, MaxGlobal: 1})
-	t.Cleanup(func() { egress.SetProfile(egress.Profile{Name: "off"}) })
-
-	var wg sync.WaitGroup
-	hp := "probe.example:" + strconv.Itoa(port)
-	for range 20 {
-		wg.Go(func() {
-			c, err := net.Dial("tcp", tr.Addr())
-			if err != nil {
-				return
-			}
-			defer c.Close()
-			_, _ = io.WriteString(c, "CONNECT "+hp+" HTTP/1.1\r\nHost: "+hp+"\r\n\r\n")
-			time.Sleep(time.Second)
-		})
-	}
-	time.Sleep(700 * time.Millisecond)
-	if n := accepts.Load(); n > 2 {
-		t.Errorf("the target accepted %d connections within 700ms at 1 request/s", n)
-	}
-	wg.Wait()
-	if v, ok := tr.pinned.Load(hp); !ok || v.(pinnedAddr).addr != netip.MustParseAddr("127.0.0.1") {
-		t.Errorf("pinned = %v", v)
 	}
 }
 
@@ -780,7 +612,7 @@ func TestRefusalsLetConfiguredAnthropicHostsThrough(t *testing.T) {
 		{"local-gw.internal", 9400, RefusedOwnListener},
 		{"local-gw.internal", 5432, RefusedDatabase},
 	} {
-		if why, _, _, err := tr.refusal(ctx, tc.host, tc.port); why != tc.want || err != nil {
+		if why, _, err := tr.refusal(ctx, tc.host, tc.port); why != tc.want || err != nil {
 			t.Errorf("%s:%d refused %q (%v), want %q", tc.host, tc.port, why, err, tc.want)
 		}
 	}
@@ -818,53 +650,4 @@ func (r *streamRecorder) named(stream audit.Stream, name string) int {
 		}
 	}
 	return n
-}
-
-// A passthrough tunnel to an Anthropic host belongs to the anthropic stream
-// although admitConnect pointed it at the address it checked.
-func TestPinnedAnthropicTunnelStaysInItsStream(t *testing.T) {
-	target := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte("ok"))
-	}))
-	t.Cleanup(target.Close)
-	u, _ := url.Parse(target.URL)
-	defer func(l func(context.Context, string, string) ([]netip.Addr, error)) { lookupNetIP = l }(lookupNetIP)
-	lookupNetIP = func(_ context.Context, _, host string) ([]netip.Addr, error) {
-		if host == "api.anthropic.com" {
-			return []netip.Addr{netip.MustParseAddr(u.Hostname())}, nil
-		}
-		return nil, &net.DNSError{Err: "no such host", Name: host, IsNotFound: true}
-	}
-	tr := startProxy(t)
-	rec := &streamRecorder{}
-	tr.SetAudit(rec)
-	if err := tr.SetAnthropic(AnthropicConfig{Hosts: DefaultAnthropicHosts}); err != nil {
-		t.Fatal(err)
-	}
-	tr.SetRefusals(&Refusals{})
-	tr.pass.Store("api.anthropic.com", time.Now().Add(time.Minute))
-
-	c, err := net.Dial("tcp", tr.Addr())
-	if err != nil {
-		t.Fatal(err)
-	}
-	authority := net.JoinHostPort("api.anthropic.com", u.Port())
-	_ = c.SetDeadline(time.Now().Add(5 * time.Second))
-	_, _ = io.WriteString(c, "CONNECT "+authority+" HTTP/1.1\r\nHost: "+authority+"\r\n\r\n")
-	res, err := http.ReadResponse(bufio.NewReader(c), nil)
-	if err != nil || res.StatusCode != http.StatusOK {
-		t.Fatalf("CONNECT: %v %v", res, err)
-	}
-	c.Close()
-
-	deadline := time.Now().Add(5 * time.Second)
-	for rec.named(audit.StreamAnthropic, audit.EventTunnel) == 0 && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
-	if n := rec.named(audit.StreamAnthropic, audit.EventTunnel); n != 1 {
-		t.Errorf("%d tunnel events on the anthropic stream, want 1", n)
-	}
-	if n := rec.named(audit.StreamTarget, audit.EventTunnel); n != 0 {
-		t.Errorf("the pinned Anthropic tunnel was written to the target stream %d times", n)
-	}
 }

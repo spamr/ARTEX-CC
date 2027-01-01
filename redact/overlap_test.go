@@ -3,6 +3,7 @@ package redact
 import (
 	"context"
 	"math/rand"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -249,6 +250,35 @@ func TestEngineStopsWithItsContext(t *testing.T) {
 			cancel()
 			if strings.Contains(string(out), "Secret") {
 				t.Errorf("%s, ended after %v: a password is left", name, after)
+			}
+		}
+	}
+}
+
+// TestPageHidesValuesAtItsEdges compares Page with a search for the whole
+// values in the text around the page.
+func TestPageHidesValuesAtItsEdges(t *testing.T) {
+	t.Parallel()
+	e, err := Compile([]Rule{{ID: "v", In: []string{"body"}, Values: []string{"Secret!", "!-Horse", "密码 1"}, Marker: "#"}}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hidden := regexp.MustCompile("#+")
+	for body, want := range map[string]string{ // hidden bytes as #
+		"a Secret! b":       "a ####### b",
+		"Secret!Secret!":    "##############",
+		"a Secret!-Horse b": "a ############# b",
+		"a xSecret! !-Hor":  "a xSecret! !-Hor",
+		"密码 1.":             "########.",
+		"none":              "none",
+	} {
+		for from := 0; from <= len(body); from++ {
+			for to := from + 1; to <= len(body); to++ {
+				got := e.Page(body, from, to)
+				out := hidden.ReplaceAllString(want[from:to], "#")
+				if got != out {
+					t.Fatalf("Page(%q, %d, %d) = %q, want %q", body, from, to, got, out)
+				}
 			}
 		}
 	}

@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"path/filepath"
 	"runtime"
 	"runtime/debug"
 	"strconv"
@@ -293,6 +294,9 @@ func (a *API) handleSystem(w http.ResponseWriter, r *http.Request) {
 	dataDir := ""
 	if a.files != nil {
 		dataDir = a.files.root
+		if abs, err := filepath.Abs(dataDir); err == nil {
+			dataDir = abs
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"version":    version,

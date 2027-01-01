@@ -92,6 +92,7 @@ func (s *sink) SSEStart(f *mproxy.Flow) {
 	if s.t.anthropicOwns(f) {
 		return
 	}
+	watchOf(f).events = true
 	st, start := s.prepareStream(f, "sse")
 	st.tap, st.parser = newSSETap(&s.t.recorders), newSSEParser(maxStreamPayload, false)
 	if !s.t.goRecord(f, st.tap, func() { cutClient(f) }, func() { s.recordSSE(f, st, start) }, func() { s.abandonStream(f) }) {
@@ -144,7 +145,8 @@ func (s *sink) recordSSE(f *mproxy.Flow, st *streamState, start func()) {
 	keep := func(events []sseEvent, size int) {
 		st.mu.Lock()
 		defer st.mu.Unlock()
-		rows, late := eventRows(events, st), s.t.recorders.late()
+		st.respBytes += int64(size)
+		rows, late := eventRows(events), s.t.recorders.late()
 		for i := range rows {
 			rows[i].lost = late
 		}
@@ -306,10 +308,9 @@ func messageRows(msgs []*mproxy.WebSocketMessage, st *streamState) []streamRow {
 	return rows
 }
 
-func eventRows(events []sseEvent, st *streamState) []streamRow {
+func eventRows(events []sseEvent) []streamRow {
 	rows := make([]streamRow, 0, len(events))
 	for _, e := range events {
-		st.respBytes += int64(e.size)
 		rows = append(rows, streamRow{ts: e.at.Unix(), direction: "s2c", event: e.event, eventID: e.id,
 			retry: e.retry, size: e.dataSize, payload: e.data, truncated: e.truncated, ctype: "text/event-stream"})
 	}
@@ -690,8 +691,11 @@ func (t *Traffic) StreamMessagePageByDirection(exchangeID, direction string, off
 		Scan(&page.Total, &page.MessageTotal); err != nil {
 		return StreamMessagePage{}, err
 	}
-	name := strconv.Itoa(maxStreamName + 1)
-	rows, err := t.db.Query(`SELECT seq,ts,direction,kind,substr(event,1,`+name+`),substr(event_id,1,`+name+`),retry,size,payload,payload_blob,truncated
+	// Read as text, substr would end at a NUL byte.
+	name := func(col string) string {
+		return "COALESCE(substr(CAST(" + col + " AS BLOB),1," + strconv.Itoa(maxStreamName+1) + "),'')"
+	}
+	rows, err := t.db.Query(`SELECT seq,ts,direction,kind,`+name("event")+`,`+name("event_id")+`,retry,size,payload,payload_blob,truncated
 FROM stream_messages WHERE exchange_id=?`+cond+` ORDER BY seq LIMIT ? OFFSET ?`, append(args, limit, offset)...)
 	if err != nil {
 		return StreamMessagePage{}, err

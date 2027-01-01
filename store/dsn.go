@@ -15,7 +15,9 @@ import (
 const redactedPassword = "***"
 
 var (
-	urlPasswordParam = regexp.MustCompile(`([?&](?:ssl)?password=)[^&#]*`)
+	// pgx reads a # as part of the value, ignores spaces around the key and
+	// decodes it, so the value of any key with an escape in it is masked too.
+	urlPasswordParam = regexp.MustCompile(`(?i)([?&](?:\s*(?:ssl)?password\s*|[^?&=]*%[^?&=]*)=)[^&]*`)
 	// A backslash escapes the next character in both quoted and unquoted
 	// values, so password=pa\ ss is one value. An unterminated quote runs to
 	// the end: a malformed DSN must not show the rest of its secret.
@@ -26,9 +28,12 @@ var (
 // string, in either URL form (userinfo, ?password= or ?sslpassword=) or
 // key=value form, keeping the rest intact.
 func RedactDSN(dsn string) string {
+	if !strings.HasPrefix(dsn, "postgres://") && !strings.HasPrefix(dsn, "postgresql://") {
+		dsn = kvPassword.ReplaceAllString(dsn, "${1}"+redactedPassword)
+	}
 	start, _ := tools.URLAuthority(dsn)
 	if start < 0 {
-		return kvPassword.ReplaceAllString(dsn, "${1}"+redactedPassword)
+		return dsn
 	}
 	if stripped, userinfo, found := tools.SplitURLUserinfo(dsn); found {
 		if user, _, hasPass := strings.Cut(userinfo, ":"); hasPass {

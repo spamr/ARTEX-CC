@@ -65,8 +65,8 @@ func (t *Traffic) constantRoutes(host string) ([]ConstantRoute, error) {
 WHERE path = '' AND method NOT IN ('HEAD', 'OPTIONS') AND max(length(host), length(method), length(url_template)) <= %d`, maxListField)
 	var args []any
 	if h := strings.TrimSpace(host); h != "" {
-		q += " AND host LIKE ?"
-		args = append(args, "%"+h+"%")
+		q += ` AND host LIKE ? ESCAPE '\'`
+		args = append(args, containsPattern(h))
 	}
 	type route struct {
 		ConstantRoute

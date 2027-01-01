@@ -293,21 +293,21 @@ func TestStreamMessagesClipStoredNames(t *testing.T) {
 		200, "text/event-stream", 0, 0,
 		"GET /events HTTP/1.1\n", nil, "HTTP/1.1 200\n", nil)
 	long := strings.Repeat("\u00e9", 1<<19)
-	for i, names := range [][2]string{{"short", "1"}, {long, "2"}, {"name", long}, {strings.Repeat("n", maxStreamName), "4"}} {
+	for i, names := range [][2]string{{"short", "1"}, {long, "2"}, {"name", long}, {strings.Repeat("n", maxStreamName), "4"}, {"a\x00name", "an\x00id"}} {
 		if _, err := tr.DB().Exec(`INSERT INTO stream_messages(exchange_id,seq,ts,direction,kind,event,event_id,size,payload) VALUES(?,?,?,?,?,?,?,?,?)`,
 			"sse-long", i+1, 1000, "s2c", 0, names[0], names[1], 1, []byte("x")); err != nil {
 			t.Fatal(err)
 		}
 	}
 	msgs, _, err := tr.StreamMessages("sse-long", 0, 50)
-	if err != nil || len(msgs) != 4 {
+	if err != nil || len(msgs) != 5 {
 		t.Fatalf("%d messages, %v", len(msgs), err)
 	}
 	clipped := long[:maxStreamName]
 	for i, want := range []struct {
 		event, id string
 		truncated bool
-	}{{"short", "1", false}, {clipped, "2", true}, {"name", clipped, true}, {strings.Repeat("n", maxStreamName), "4", false}} {
+	}{{"short", "1", false}, {clipped, "2", true}, {"name", clipped, true}, {strings.Repeat("n", maxStreamName), "4", false}, {"a\x00name", "an\x00id", false}} {
 		if m := msgs[i]; m.Event != want.event || m.EventID != want.id || m.Truncated != want.truncated {
 			t.Errorf("message %d: name of %d bytes, id of %d bytes, truncated %v", i+1, len(m.Event), len(m.EventID), m.Truncated)
 		}

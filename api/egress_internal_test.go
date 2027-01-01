@@ -29,6 +29,7 @@ func TestScopeEgressDropsInternalAddresses(t *testing.T) {
 		"db.test":     {"10.9.0.2"},
 		"lab.test":    {"172.18.0.9"},
 		"public.test": {"203.0.113.5"},
+		"nat64.test":  {"64:ff9b::a9fe:a9fe", "64:ff9b::10.9.0.2", "2002:ac12:3::1", "64:ff9b::203.0.113.5"},
 	}
 	lookup := func(_ context.Context, host string) ([]netip.Addr, error) {
 		var out []netip.Addr
@@ -51,7 +52,7 @@ func TestScopeEgressDropsInternalAddresses(t *testing.T) {
 		for _, p := range s.Allow(context.Background(), rules, lookup) {
 			got = append(got, p.String())
 		}
-		want := []string{"100.80.80.80/32", "172.18.0.2/32", "172.18.0.8/30", "172.18.0.9/32", "198.51.100.1/32", "203.0.113.5/32"}
+		want := []string{"100.80.80.80/32", "172.18.0.2/32", "172.18.0.8/30", "172.18.0.9/32", "198.51.100.1/32", "203.0.113.5/32", "64:ff9b::cb00:7105/128"}
 		if !slices.Equal(got, want) {
 			t.Fatalf("allowed %v, want %v", got, want)
 		}
@@ -69,6 +70,10 @@ func TestScopeEgressDropsInternalAddresses(t *testing.T) {
 		"172.18.0.3":      InternalOwnAddress,
 		"224.0.0.251":     InternalMulticast,
 		"10.9.0.2":        InternalDatabase,
+
+		"64:ff9b::a9fe:a9fe": InternalLinkLocal,
+		"64:ff9b::a09:2":     InternalDatabase,
+		"2002:ac12:3::1":     InternalOwnAddress,
 	}
 	if len(drops) != len(want) || len(reasons) != len(want) {
 		t.Fatalf("drops %v, want one each of %v", drops, want)

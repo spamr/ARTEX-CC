@@ -10,11 +10,16 @@ import (
 	"strings"
 
 	"github.com/andybalholm/brotli"
+	"github.com/klauspost/compress/zstd"
 )
 
-// decodeBody undoes one Content-Encoding layer (gzip, deflate or br). The proxy
-// stores bodies as they crossed the wire, so compressed text has to be decoded
-// before it can be searched. Output is capped at limit because the target
+// maxZstdWindow is the largest window RFC 9659 allows for the zstd encoding.
+// The decoder allocates what a frame declares, up to this.
+const maxZstdWindow = 8 << 20
+
+// decodeBody undoes one Content-Encoding layer (gzip, deflate, br or zstd). The
+// proxy stores bodies as they crossed the wire, so compressed text has to be
+// decoded before it can be searched. Output is capped at limit because the target
 // controls the input. A truncated or corrupt stream yields whatever decoded
 // before the error.
 func decodeBody(header http.Header, body []byte, limit int) (out []byte, ok bool) {
@@ -39,6 +44,13 @@ func decodeBody(header http.Header, body []byte, limit int) (out []byte, ok bool
 		}
 	case "br":
 		zr = brotli.NewReader(bytes.NewReader(body))
+	case "zstd":
+		z, err := zstd.NewReader(bytes.NewReader(body), zstd.WithDecoderConcurrency(1), zstd.WithDecoderMaxWindow(maxZstdWindow))
+		if err != nil {
+			return nil, false
+		}
+		defer z.Close()
+		zr = z
 	default:
 		return nil, false
 	}

@@ -1,5 +1,7 @@
 # Opt-in overlay for SELinux hosts (Fedora, RHEL):
 #   docker compose -f docker-compose.yml -f docker-compose.selinux.yml up
+# With -f, Compose does not read docker-compose.override.yml by itself: if you
+# have one, add -f docker-compose.override.yml at the end.
 # The named volumes are labeled by Docker already; only the bind mounts need
 # relabeling. They use the shared :z label, not the private :Z, because :Z
 # would label your real ~/.claude for this one container and lock out the

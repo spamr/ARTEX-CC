@@ -136,7 +136,7 @@ func TestWorkspaceDenySettingsLeaveOnlyTheOwnWorkspace(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	data, err := workspaceDenySettings(dataDir, id)
+	data, err := workspaceDenySettings(dataDir, id, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -194,7 +194,7 @@ func TestWorkspaceDenySettingsCoverSymlinkTarget(t *testing.T) {
 	if err := os.Symlink(real, link); err != nil {
 		t.Skip(err)
 	}
-	got, err := workspaceDenySettings(link, "ab-cd")
+	got, err := workspaceDenySettings(link, "ab-cd", "")
 	if err != nil {
 		t.Fatal(err)
 	}

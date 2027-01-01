@@ -178,6 +178,39 @@ func TestHandleTCPStreams(t *testing.T) {
 	}
 }
 
+func TestHandleTraffic_FilterThatCannotBeApplied(t *testing.T) {
+	tr, err := traffic.Open(t.TempDir(), "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { tr.Close() })
+	h := New(&mockStore{}, tr, 1, 10).Handler()
+	for query, want := range map[string]string{
+		"/api/traffic?body=id":          "body",
+		"/api/traffic?body=+++":         "body",
+		"/api/traffic?status=4x":        "status",
+		"/api/traffic?tag=claimed":      "tag",
+		"/api/traffic?resp_min=1k":      "resp_min",
+		"/api/traffic?resp_max=-5":      "resp_max",
+		"/api/traffic/streams?tag=x":    "tag",
+		"/api/traffic/streams?port=ssh": "port",
+		"/api/traffic/streams?port=0":   "port",
+		"/api/traffic?body=密码箱&status=4XX&tag=Valid&resp_min=0&resp_max=10": "",
+		"/api/traffic?q=id":            "",
+		"/api/traffic/streams?port=22": "",
+	} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, query, nil))
+		code := http.StatusOK
+		if want != "" {
+			code = http.StatusBadRequest
+		}
+		if rec.Code != code || !strings.Contains(rec.Body.String(), want) {
+			t.Errorf("%s = %d %s, want %d naming %q", query, rec.Code, rec.Body, code, want)
+		}
+	}
+}
+
 func TestHandleTraffic_LongSearch(t *testing.T) {
 	tr, err := traffic.Open(t.TempDir(), "127.0.0.1:0")
 	if err != nil {

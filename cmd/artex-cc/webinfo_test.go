@@ -57,11 +57,18 @@ func TestPrintWebInfo(t *testing.T) {
 	buf.Reset()
 	printWebInfo(&buf, webInfo{URL: "http://localhost:9400", AuthRequired: true, PasswordSet: true, DataDir: dir})
 	out = buf.String()
-	if strings.Contains(out, "Setup token") || !strings.Contains(out, "password chosen at first login") || !strings.Contains(out, filepath.Join(dir, "auth.json")) {
+	if strings.Contains(out, "Setup token") || !strings.Contains(out, "password chosen at first login") || !strings.Contains(out, "Forgot it:    artex-cc web-password --data "+dir+"\n") {
 		t.Errorf("password set:\n%s", out)
 	}
 	if strings.Contains(out, "Proxy:") || strings.Contains(out, "docker compose") || strings.Contains(out, "Egress:") {
 		t.Errorf("unexpected proxy, docker or egress hint:\n%s", out)
+	}
+
+	buf.Reset()
+	printWebInfo(&buf, webInfo{URL: "http://localhost:9400", AuthRequired: true, PasswordSet: true, PasswordFile: "/run/secrets/pw", DataDir: dir, Container: "docker"})
+	out = buf.String()
+	if !strings.Contains(out, "with the password in /run/secrets/pw (ARTEX_WEB_PASSWORD_FILE)") || !strings.Contains(out, "file on the host") || strings.Contains(out, "web-password") || strings.Contains(out, "etup token") {
+		t.Errorf("password file:\n%s", out)
 	}
 }
 

@@ -17,9 +17,8 @@ import (
 
 func shortHandshakes(t *testing.T) {
 	t.Helper()
-	prev := upstreamHandshakeTimeout
-	upstreamHandshakeTimeout = 400 * time.Millisecond
-	t.Cleanup(func() { upstreamHandshakeTimeout = prev })
+	prev := upstreamHandshakeTimeout.Swap(int64(400 * time.Millisecond))
+	t.Cleanup(func() { upstreamHandshakeTimeout.Store(prev) })
 }
 
 // serveConns runs serve on each connection to a loopback listener.
@@ -69,7 +68,7 @@ func upgradeRequest(host, path string) string {
 
 // A target that never completes its TLS handshake or WebSocket upgrade, or
 // sends it a byte at a time, is given up on after the limit, with the client
-// gone or not, and stays intercepted.
+// gone or not.
 func TestUpstreamHandshakeTimeout(t *testing.T) {
 	shortHandshakes(t)
 	cert := httptest.NewUnstartedServer(nil)
@@ -166,9 +165,6 @@ func TestUpstreamHandshakeTimeout(t *testing.T) {
 					waitFor(t, "the log names the host", func() bool {
 						return strings.Contains(logs.String(), "did not complete its handshake") && strings.Contains(logs.String(), "host=127.0.0.1")
 					})
-					if tr.tunneling("127.0.0.1") {
-						t.Error("the host is no longer intercepted")
-					}
 				})
 			}
 		}
@@ -209,7 +205,7 @@ func TestUpgradeResponseSize(t *testing.T) {
 // has none, is left alone.
 func TestHandshakeTimeoutSparesSlowTraffic(t *testing.T) {
 	shortHandshakes(t)
-	wait := 3 * upstreamHandshakeTimeout
+	wait := 3 * time.Duration(upstreamHandshakeTimeout.Load())
 
 	slow := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		time.Sleep(wait)
@@ -293,9 +289,7 @@ func TestHandshakeTimeoutSparesSlowTraffic(t *testing.T) {
 			waitFor(t, "the stream has ended", func() bool { return nothingOpen(tr) })
 		})
 	}
-	// The second first message reads as an upgrade, but only once it is whole,
-	// so the proxy passes the tunnel through.
-	for _, first := range [][]string{{"SSH-2.0-x\r\n"}, {"\x16\x03\x04"}, {upgradeRequest("x", "/")[:40], upgradeRequest("x", "/")[40:]}} {
+	for _, first := range [][]string{{"SSH-2.0-x\r\n"}, {"\x16\x03\x04"}, {"EHLO", " x\r\n"}} {
 		t.Run(fmt.Sprintf("raw tunnel/%.3q", first[0]), func(t *testing.T) {
 			target := serveConns(t, func(c net.Conn) {
 				_, _ = io.ReadFull(c, make([]byte, len(strings.Join(first, ""))))

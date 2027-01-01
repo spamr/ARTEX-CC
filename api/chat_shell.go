@@ -854,7 +854,11 @@ const maxBindFlagLookBack = 64
 // hostScan sets them, each of these to what the gate could not read; and
 // unreadScript names a script it runs that the gate cannot read, unreadPath
 // where it looked first, and scriptTwice one that the command may write
-// before it runs it. changed and names keep what scriptChanged found.
+// before it runs it; sourceOption is an option of source or ., and
+// sourceUnsure a name they may look up in another PATH than the server's, with
+// pathSets and linesPath what setsPath and linesSetPath found, and pathFiles the
+// text of each file the command sources that may set PATH.
+// changed and names keep what scriptChanged found.
 // stdinCode is the text interpreters such as python3 read on standard input.
 // cfg is the state of the config files and config command lines read for the
 // whole command, shared with the command lines those run. outer are the
@@ -904,6 +908,11 @@ type shellCommand struct {
 	unreadNote    bool
 	unreadPath    string
 	scriptTwice   string
+	sourceOption  string
+	sourceUnsure  string
+	pathSets      map[string]bool
+	linesPath     *bool
+	pathFiles     map[string]bool
 	changed       map[string]bool
 	names         map[string]int
 	err           error
@@ -2722,12 +2731,13 @@ func (c *shellCommand) configCommand(line string) []string {
 	c.cfg.checked[key] = true
 	sub := shellCommand{ctx: c.ctx, cmd: line, ws: c.ws, cache: c.cache, depth: c.depth + 1, reads: c.reads, readBytes: c.readBytes, cfg: c.cfg}
 	sub.around, sub.record, sub.outer = c.around, c.record, slices.Concat(c.outer, c.lines)
+	sub.pathFiles = c.pathFiles
 	sub.lines = sub.commandLines()
 	sub.visitAll(sub.lines, "")
 	sub.scripts = sub.executedScripts()
 	sub.cfgTargets = sub.configFileTargets()
 	c.reads, c.readBytes = sub.reads, sub.readBytes
-	c.around, c.record = sub.around, sub.record
+	c.around, c.record, c.pathFiles = sub.around, sub.record, sub.pathFiles
 	c.tooManyReads = c.tooManyReads || sub.tooManyReads
 	c.wideGlob = c.wideGlob || sub.wideGlob
 	c.tooManyConfigCommands = c.tooManyConfigCommands || sub.tooManyConfigCommands
@@ -2736,6 +2746,8 @@ func (c *shellCommand) configCommand(line string) []string {
 	first(&c.unbalancedAt, sub.unbalancedAt)
 	c.manySegments = c.manySegments || sub.manySegments
 	c.scriptTwice = cmp.Or(c.scriptTwice, sub.scriptTwice)
+	first(&c.sourceOption, sub.sourceOption)
+	first(&c.sourceUnsure, sub.sourceUnsure)
 	first(&c.stdinUnread, sub.stdinUnread)
 	first(&c.substUnread, sub.substUnread)
 	if c.unreadScript == "" {

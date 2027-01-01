@@ -54,25 +54,8 @@ func (e *Engine) apply(mask, allow []*compiled, value string) (out string, drop 
 	if len(mask) == 0 {
 		return value, false, rep
 	}
-	if len(value) > e.maxBody {
-		return SkippedMarker, false, Report{Skipped: 1}
-	}
-
-	var spans []span
-	for _, rules := range [][]*compiled{allow, mask} {
-		for _, c := range rules {
-			spans = append(spans, c.spans(value, e.done)...)
-		}
-	}
-	if e.cuts != nil {
-		if at := e.cuts(value); len(at) > 0 {
-			for _, c := range mask {
-				spans = append(spans, c.cutSpans(value, at, e.done)...)
-			}
-		}
-	}
-	hits := settle(spans, e.done)
-	if ended(e.done) {
+	hits, ok := e.hits(mask, allow, value)
+	if !ok {
 		return SkippedMarker, false, Report{Skipped: 1}
 	}
 	if len(hits) == 0 {
@@ -93,6 +76,75 @@ func (e *Engine) apply(mask, allow []*compiled, value string) (out string, drop 
 	}
 	b.WriteString(value[last:])
 	return b.String(), false, Report{Redacted: len(hits)}
+}
+
+// hits returns the parts of value to mask, in order. ok is false when value is
+// too large or the engine's context has ended.
+func (e *Engine) hits(mask, allow []*compiled, value string) (hits []span, ok bool) {
+	if len(value) > e.maxBody {
+		return nil, false
+	}
+	var spans []span
+	for _, rules := range [][]*compiled{allow, mask} {
+		for _, c := range rules {
+			spans = append(spans, c.spans(value, e.done)...)
+		}
+	}
+	if e.cuts != nil {
+		if at := e.cuts(value); len(at) > 0 {
+			for _, c := range mask {
+				spans = append(spans, c.cutSpans(value, at, e.done)...)
+			}
+		}
+	}
+	hits = settle(spans, e.done)
+	return hits, !ended(e.done)
+}
+
+// Page returns body[from:to], a page of a longer text, with the marker in place
+// of each masked value, also of the part of one that reaches in from before from
+// or on past to. body needs LongestValue bytes on either side of the page, and a
+// few for the boundary.
+func (e *Engine) Page(body string, from, to int) string {
+	mask := e.selected(LocBody, "", nil)
+	var allow []*compiled
+	for _, c := range e.allow {
+		if c.selects(LocBody, "", nil) {
+			allow = append(allow, c)
+		}
+	}
+	hits, ok := e.hits(mask, allow, body)
+	if !ok {
+		return SkippedMarker
+	}
+	var b strings.Builder
+	last := from
+	for i := 0; i < len(hits); i++ {
+		// Values that overlap are settled as parts side by side.
+		h := hits[i]
+		for i+1 < len(hits) && hits[i+1].start == h.end {
+			i++
+			h.end = hits[i].end
+		}
+		if h.end <= from || h.start >= to {
+			continue
+		}
+		b.WriteString(body[last:max(h.start, from)])
+		b.WriteString(e.replace(h.rule, body[h.start:h.end]))
+		last = min(h.end, to)
+	}
+	return b.String() + body[last:to]
+}
+
+// LongestValue is the length of the longest literal value the rules mask.
+func (e *Engine) LongestValue() int {
+	longest := 0
+	for _, c := range e.mask {
+		for _, v := range c.values {
+			longest = max(longest, len(v))
+		}
+	}
+	return longest
 }
 
 func (e *Engine) selected(loc Location, key string, path []pathSeg) []*compiled {

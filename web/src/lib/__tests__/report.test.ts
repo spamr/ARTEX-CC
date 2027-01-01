@@ -239,6 +239,7 @@ describe('short fields in the Markdown reports', () => {
     for (const text of ['Reflected XSS in q, see issue #3 (CVE-2026-1234).', 'user_id 7 -> admin & 10.0.0.0/24; 50% of a/b?c=d', '密码 Käse "quoted" it\'s fine!']) {
       expect(escapeInline(text)).toBe(text)
     }
+    expect(escapeInline('XSS <img src=x>')).toBe('XSS &lt;img src=x>')
     expect(escapeInline('See (https://app.example.com/a_b?c=1&d=2).')).toBe('See (`https://app.example.com/a_b?c=1&d=2`).')
     expect(escapeInline('a'.repeat(2000))).toBe('a'.repeat(2000))
     expect(escapeInline(`${'a'.repeat(1999)}\u{1F600}b`)).toBe(`${'a'.repeat(1999)}... (cut, 2002 characters in all)`)
@@ -316,6 +317,7 @@ describe('longer texts in the Markdown reports', () => {
       expect(flat(parse(md).map(textOf).join(' ')), 'Markdown').toBe(flat(text))
       expect(flat(new DOMParser().parseFromString(markdownToHtml(md), 'text/html').body.textContent ?? ''), 'HTML').toBe(flat(text))
     }
+    expect(formatText('a <b>x</b> 1 < 2 \\<i>')).toBe('a &lt;b>x&lt;/b> 1 < 2 \\\\&lt;i>')
     expect(formatText('curl a \\\n  -H b')).toBe('curl a \\\\\\\n-H b')
     expect(formatText('> \\\\srv\\a\n> \\\\srv\\b')).toBe('> \\\\\\srv\\a\n> \\\\\\srv\\b')
   })

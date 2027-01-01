@@ -11,7 +11,7 @@ function printfFormat(s: string, special: RegExp) {
 // Inside "$(...)" everything but plain characters is escaped: bash 3.2, the
 // bash and sh of macOS, does not see the single quotes there when it expands
 // the history, so an exclamation mark or a quote would change the command.
-function quote(s: string) {
+export function quote(s: string) {
   if (CONTROL.test(s)) return `"$(printf ${printfFormat(s, /^-|[^\w :.,/=-]/gu)})"`
   return `'${s.replaceAll("'", "'\\''")}'`
 }

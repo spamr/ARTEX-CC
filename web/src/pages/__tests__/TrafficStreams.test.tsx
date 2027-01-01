@@ -92,7 +92,7 @@ describe('Traffic TCP streams', () => {
 
   it('says when the stream is gone', async () => {
     show('/traffic?selected=tcp-1767268800000-0009')
-    expect(await screen.findByText(/Failed to load this stream: 404/)).toBeInTheDocument()
+    expect(await screen.findByText(/Failed to load this stream:.*404/)).toBeInTheDocument()
   })
 
   it.each([['HTTP', '/traffic', 'web.example'], ['TCP', '/traffic?view=tcp', 'db.example']])('keeps the height the %s detail panel was dragged to', async (_, path, host) => {

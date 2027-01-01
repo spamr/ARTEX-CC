@@ -324,3 +324,188 @@ func (c *shellCommand) writesWith(name string, writer func(command) bool) bool {
 	}
 	return false
 }
+
+// sourceRun is the source or . command at segs[seg] of line, given name, and
+// files are what it may run. again is set when a loop, a function or a trap in
+// the line may run it after what follows it.
+type sourceRun struct {
+	line, name string
+	segs       []segment
+	seg        int
+	again      bool
+	files      []string
+}
+
+var (
+	// pathSet matches PATH where a command may give it a value, not as $PATH, and
+	// ${!n:=x} and (( $n = x )), which set the variable that n names.
+	pathSet = regexp.MustCompile(`(?:^|[^\w${]|(?:^|[^$])\{)PATH(?:\W|$)|\$\{PATH(?:\[[^\]]*\])?:?=|\$\{!\w+(?:\[[^\]]*\])?:?=|\(\([^()]*\$\{?\w+\}?\s*(?:[-+*/%&|^]|<<|>>)?=(?:[^=]|$)`)
+	// zshPathSet matches path, which zsh keeps the same as PATH.
+	zshPathSet = regexp.MustCompile(`(?:^|[^\w$])path\+?=`)
+)
+
+// pathSetAt is the first segment of text, parsed as segs, up to whose end it
+// may give PATH a value, also under a name the shell puts together, as in
+// export "$n=x", or len(segs) when none does.
+func (c *shellCommand) pathSetAt(text string, segs []segment) int {
+	sets := []*regexp.Regexp{pathSet}
+	if strings.Contains(c.cmd, "zsh") || strings.Contains(text, "zsh") {
+		sets = append(sets, zshPathSet)
+	}
+	at := len(text)
+	for _, re := range sets {
+		if m := re.FindStringIndex(text); m != nil {
+			at = min(at, m[0])
+		}
+	}
+	for i, s := range segs {
+		if at < len(text) && (len(s.spans) == 0 || s.spans[len(s.spans)-1][1] > at) ||
+			slices.ContainsFunc(s.words, func(w string) bool {
+				return slices.ContainsFunc(sets, func(re *regexp.Regexp) bool { return re.MatchString(w) })
+			}) || setsComputed(s) {
+			return i
+		}
+	}
+	return len(segs)
+}
+
+// computed reports whether the shell puts w, a word of s, together, or the name
+// before the = in it.
+func computed(s segment, w string) bool {
+	name, _, _ := strings.Cut(w, "=")
+	return strings.Contains(name, "$") || s.flags[w]&wordGlobs != 0 && strings.ContainsAny(name, "*?[")
+}
+
+// setsComputed reports whether s sets a variable whose name the text does not
+// show, or runs a program with one.
+func setsComputed(s segment) bool {
+	if k := slices.IndexFunc(s.words, setsEnv); k >= 0 && slices.ContainsFunc(s.words[k:], func(w string) bool { return strings.Contains(w, "=") && computed(s, w) }) {
+		return true
+	}
+	prog, args := simpleCommand(s.words)
+	switch {
+	case hasName(prog, "export", "readonly", "declare", "typeset", "local", "read", "mapfile", "readarray", "let"):
+	case hasName(prog, "getopts") && len(args) > 1:
+		args = args[1:]
+	case hasName(prog, "printf") && (len(args) > 0 && strings.HasPrefix(args[0], "-v") || slices.ContainsFunc(args, printfCount.MatchString)):
+	default:
+		return false
+	}
+	ref := hasName(prog, "declare", "typeset", "local") && slices.ContainsFunc(args, nameref.MatchString)
+	return slices.ContainsFunc(args, func(a string) bool { return computed(s, a) || ref && strings.Contains(a, "$") })
+}
+
+// setsEnv reports whether w is a program that takes variables to set as
+// operands.
+func setsEnv(w string) bool { return hasName(w, "env", "sudo", "doas") }
+
+// nameref matches the options of declare that make a variable name another.
+var nameref = regexp.MustCompile(`^-[A-Za-z]*n`)
+
+// setsPath reports whether text, a command line or a script, may give PATH a
+// value.
+func (c *shellCommand) setsPath(text string) bool {
+	sets, done := c.pathSets[text]
+	if !done {
+		segs, _ := c.cache.parse(text, false)
+		sets = c.pathSetAt(text, segs) < len(segs)
+		if c.pathSets == nil {
+			c.pathSets = map[string]bool{}
+		}
+		c.pathSets[text] = sets
+	}
+	return sets
+}
+
+// startsMoved reports whether text, a script or a command line that a program
+// runs, may start with another PATH: a command line gives it one, or a file
+// that one sources, other than text itself.
+func (c *shellCommand) startsMoved(text string) bool {
+	for t := range c.pathFiles {
+		if t != text {
+			return true
+		}
+	}
+	return c.linesSetPath()
+}
+
+// linesSetPath is setsPath for the command lines, one of which a script or a
+// nested command line starts from.
+func (c *shellCommand) linesSetPath() bool {
+	if c.linesPath == nil {
+		sets := slices.ContainsFunc(slices.Concat(c.outer, c.lines), c.setsPath)
+		c.linesPath = &sets
+	}
+	return *c.linesPath
+}
+
+// sourceOperand reports whether source and . may take w, a word of s, for an
+// option, also once the shell has matched it against file names.
+func sourceOperand(s segment, w string) bool {
+	return strings.HasPrefix(w, "-") || s.flags[w]&wordGlobs != 0 && globStart.MatchString(w)
+}
+
+var globStart = regexp.MustCompile(`^(?:[*?[]|[@+!]\()`)
+
+// searchesPath reports whether source and . look name up in PATH.
+func searchesPath(name string) bool { return !strings.Contains(name, "/") }
+
+// unsureSource is the name of one of runs whose file may be in a directory the
+// gate does not look in, or empty: PATH may have another value there, from the
+// text before it, a command line around it or a file sourced before it. texts
+// holds what the files hold. It adds to pathFiles
+// those that may set PATH.
+func (c *shellCommand) unsureSource(runs []sourceRun, texts map[string]string) string {
+	outer := len(c.outer) > 0 && c.startsMoved("")
+	// from is the first segment of a line that runs with another PATH, and
+	// moved the lines where a file it sources gives it one.
+	from, moved := map[string]int{}, map[string]bool{}
+	for _, r := range runs {
+		if _, ok := from[r.line]; !ok {
+			from[r.line] = c.pathSetAt(r.line, r.segs)
+		}
+		for _, p := range r.files {
+			if t := texts[p]; c.setsPath(t) || c.sources(t) {
+				from[r.line], moved[r.line] = min(from[r.line], r.seg+1), true
+				if c.pathFiles == nil {
+					c.pathFiles = map[string]bool{}
+				}
+				c.pathFiles[t] = true
+			}
+		}
+	}
+	for _, r := range runs {
+		if !searchesPath(r.name) {
+			continue
+		}
+		own := from[r.line] <= r.seg || r.again && (from[r.line] < len(r.segs) || moved[r.line])
+		if own || len(moved) > 1 || len(moved) == 1 && !moved[r.line] || outer || r.line != c.cmd && c.linesSetPath() {
+			return r.name
+		}
+	}
+	return ""
+}
+
+// sources reports whether text sources a file.
+func (c *shellCommand) sources(text string) bool {
+	segs, _ := c.cache.parse(text, false)
+	return slices.ContainsFunc(segs, func(s segment) bool { return sourcesFile(s.words) })
+}
+
+// sourcePaths is scriptPaths for a file that source or . runs, which they look
+// for in the directories of PATH before the current one.
+func (c *shellCommand) sourcePaths(name string) []string {
+	paths := c.scriptPaths(name)
+	if !searchesPath(name) {
+		return paths
+	}
+	var found []string
+	for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
+		for _, p := range paths {
+			if dir != "" {
+				found = append(found, c.ws.path(filepath.Join(dir, filepath.Base(p))))
+			}
+		}
+	}
+	return c.alternatives(name, paths, found)
+}

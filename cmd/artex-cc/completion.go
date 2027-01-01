@@ -28,7 +28,7 @@ const bashCompletion = `_artex_cc() {
     COMPREPLY=()
     cur="${COMP_WORDS[COMP_CWORD]}"
     prev="${COMP_WORDS[COMP_CWORD-1]}"
-    commands="serve init health tools identity web-info wrapup traffic claude-account credentials assets version completion help"
+    commands="serve init health tools identity web-info web-password wrapup traffic claude-account credentials assets version completion help"
 
     if [[ ${COMP_CWORD} -eq 1 ]]; then
         COMPREPLY=( $(compgen -W "${commands}" -- "${cur}") )
@@ -50,6 +50,9 @@ const bashCompletion = `_artex_cc() {
             ;;
         web-info)
             COMPREPLY=( $(compgen -W "--data" -- "${cur}") )
+            ;;
+        web-password)
+            COMPREPLY=( $(compgen -W "--data --hash" -- "${cur}") )
             ;;
         identity)
             if [[ ${COMP_CWORD} -eq 2 ]]; then
@@ -162,6 +165,7 @@ _artex_cc() {
         'tools:List the MCP tool catalog'
         'identity:Issue, rotate or inspect client identity tokens'
         'web-info:Show the web UI URL and how to log in'
+        'web-password:Set the web UI password from a prompt or stdin'
         'wrapup:Send a usage-limit wrap-up signal'
         'traffic:Purge recorded traffic older than a date'
         'claude-account:Add, list, check or remove Claude accounts'
@@ -214,6 +218,11 @@ _artex_cc() {
                     ;;
                 web-info)
                     _arguments '--data[Data directory]:dir:_files -/'
+                    ;;
+                web-password)
+                    _arguments \
+                        '--data[Data directory]:dir:_files -/' \
+                        '--hash[Print the bcrypt hash and change nothing]'
                     ;;
                 identity)
                     _arguments -C \
@@ -398,6 +407,10 @@ complete -c artex-cc -n '__fish_seen_subcommand_from health' -l timeout -d 'Heal
 
 complete -c artex-cc -n '__fish_use_subcommand' -a web-info -d 'Show the web UI URL and how to log in'
 complete -c artex-cc -n '__fish_seen_subcommand_from web-info' -l data -d 'Data directory' -r -F
+
+complete -c artex-cc -n '__fish_use_subcommand' -a web-password -d 'Set the web UI password from a prompt or stdin'
+complete -c artex-cc -n '__fish_seen_subcommand_from web-password' -l data -d 'Data directory' -r -F
+complete -c artex-cc -n '__fish_seen_subcommand_from web-password' -l hash -d 'Print the bcrypt hash and change nothing'
 
 complete -c artex-cc -n '__fish_use_subcommand' -a identity -d 'Issue, rotate or inspect client identity tokens'
 complete -c artex-cc -n '__fish_seen_subcommand_from identity; and not __fish_seen_subcommand_from issue rotate show proxy-tag' -a issue -d 'Print a signed identity token'

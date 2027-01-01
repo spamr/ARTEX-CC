@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
-import { cn, relativeTime, formatBytes, truncate } from '../utils'
+import { cn, relativeTime, formatBytes, isLoopbackHost, truncate } from '../utils'
 
 describe('cn', () => {
   it('merges class names', () => {
@@ -83,6 +83,19 @@ describe('formatBytes', () => {
   it('rounds values >= 10', () => {
     expect(formatBytes(10240)).toBe('10 KB')
   })
+})
+
+describe('isLoopbackHost', () => {
+  it.each(['localhost', 'artex.localhost', '127.0.0.1', '127.1.2.3', '[::1]'])('accepts %s', host => {
+    expect(isLoopbackHost(host)).toBe(true)
+  })
+
+  it.each(['artex.example.com', 'localhost.example.com', 'notlocalhost', '127.0.0.1.example.com', '192.0.2.7', '[2001:db8::1]'])(
+    'rejects %s',
+    host => {
+      expect(isLoopbackHost(host)).toBe(false)
+    },
+  )
 })
 
 describe('truncate', () => {

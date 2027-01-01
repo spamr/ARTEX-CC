@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/url"
@@ -337,16 +338,18 @@ const (
 	TagFilterUntagged = "untagged"
 )
 
-func tagFilterSQL(s string) (cond string, ok bool) {
+func tagFilterSQL(s string) (cond string, err error) {
 	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "":
+		return "", nil
 	case TagFilterValid:
-		return "tag_valid=1", true
+		return "tag_valid=1", nil
 	case TagFilterInvalid:
-		return "tag_valid=0", true
+		return "tag_valid=0", nil
 	case TagFilterUntagged:
-		return "tag_valid IS NULL", true
+		return "tag_valid IS NULL", nil
 	}
-	return "", false
+	return "", fmt.Errorf("%w: tag %q is not %s, %s or %s", ErrFilter, s, TagFilterValid, TagFilterInvalid, TagFilterUntagged)
 }
 
 // ExchangeAttribution returns the attribution recorded with an exchange.

@@ -109,9 +109,6 @@ type ReplayResult struct {
 	Raw        string // status line, headers and (possibly truncated) body
 	DurationMS int64
 	Truncated  bool // the body exceeded maxReplayResponse and was cut
-	// Recorded reports whether the proxy records this exchange: false for an
-	// https host the proxy tunnels without interception (passthrough).
-	Recorded bool
 }
 
 // replayDropped are the headers the client must not send as given: hop-by-hop
@@ -148,15 +145,6 @@ func (t *Traffic) RecordedScheme(id string) (string, error) {
 	return "", nil
 }
 
-// replayRecorded reports whether the proxy records a request to scheme://host:
-// plain http is always intercepted, https is unless the host is in passthrough.
-func (t *Traffic) replayRecorded(scheme, host string) bool {
-	if scheme != "https" {
-		return true
-	}
-	return !t.tunneling(hostOnly(host))
-}
-
 func replayInvalid(format string, args ...any) error {
 	return fmt.Errorf("%w: %s", ErrReplayInvalid, fmt.Sprintf(format, args...))
 }
@@ -179,9 +167,7 @@ func validHeaderName(name string) bool {
 }
 
 // Replay sends req through the recording proxy and returns the response. The
-// proxy's sink records the exchange; Replay never calls record() itself. A host
-// the proxy tunnels without interception (passthrough, see maybePassthrough)
-// still answers, but that exchange is not recorded (Recorded is false).
+// proxy's sink records the exchange; Replay never calls record() itself.
 //
 // Redirects are not followed, no cookie jar is kept, and compression is not
 // negotiated: the edited headers go out as given, without an Accept-Encoding
@@ -285,7 +271,7 @@ func (t *Traffic) Replay(ctx context.Context, req ReplayRequest) (ReplayResult, 
 		httpReq.Host = host
 	}
 
-	if !req.ApplyRules && t.replayRecorded(target.Scheme, target.Host) {
+	if !req.ApplyRules {
 		nonce, err := registerReplayNonce()
 		if err != nil {
 			return ReplayResult{}, err
@@ -305,7 +291,7 @@ func (t *Traffic) Replay(ctx context.Context, req ReplayRequest) (ReplayResult, 
 	if err != nil {
 		return ReplayResult{}, fmt.Errorf("replay %s %s: reading response: %w", method, target.Redacted(), err)
 	}
-	res := ReplayResult{Status: resp.StatusCode, Recorded: t.replayRecorded(target.Scheme, target.Host)}
+	res := ReplayResult{Status: resp.StatusCode}
 	keys := make([]string, 0, len(resp.Header))
 	for k := range resp.Header {
 		keys = append(keys, k)
@@ -327,8 +313,7 @@ func (t *Traffic) Replay(ctx context.Context, req ReplayRequest) (ReplayResult, 
 }
 
 // replayClient builds a one-shot client that goes through the local proxy and
-// trusts its CA. The system roots stay trusted too, so a passthrough host (whose
-// real certificate reaches the client) still verifies.
+// trusts its CA.
 func (t *Traffic) replayClient() (*http.Client, func(), error) {
 	proxyURL, err := url.Parse(t.InternalProxyAddr(TagReplay))
 	if err != nil {
@@ -341,10 +326,7 @@ func (t *Traffic) replayClient() (*http.Client, func(), error) {
 	if err != nil {
 		return nil, nil, fmt.Errorf("proxy CA: %w", err)
 	}
-	roots, err := x509.SystemCertPool()
-	if err != nil || roots == nil {
-		roots = x509.NewCertPool()
-	}
+	roots := x509.NewCertPool()
 	if !roots.AppendCertsFromPEM(pem) {
 		return nil, nil, fmt.Errorf("proxy CA: no certificate in %s", t.CACertPath())
 	}

@@ -192,8 +192,11 @@ func (r *clientReader) Read(p []byte) (int, error) {
 }
 
 // upstreamHandshakeTimeout bounds an upstream's TLS handshake and WebSocket
-// upgrade, together for wss://. A variable so tests can shorten it.
-var upstreamHandshakeTimeout = 30 * time.Second
+// upgrade, together for wss://. A variable so tests can shorten it, and atomic
+// since a proxy of an earlier test can still read it then.
+var upstreamHandshakeTimeout atomic.Int64
+
+func init() { upstreamHandshakeTimeout.Store(int64(30 * time.Second)) }
 
 // upstreamConn is the connection to a server that go-mitmproxy uses for a
 // CONNECT tunnel or a WebSocket. The library waits for a TLS handshake or
@@ -208,6 +211,7 @@ type upstreamConn struct {
 	meter   messageMeter
 	written atomic.Bool
 	waiting atomic.Bool // for the end of a handshake
+	watched bool        // its client has an upstreamTransport; guarded by sink.clientMu
 }
 
 func (c *upstreamConn) Read(p []byte) (int, error) {
@@ -247,7 +251,7 @@ func (c *upstreamConn) startHandshake(first []byte) {
 	}
 	c.waiting.Store(true)
 	c.meter.set(true) // the library reads an upgrade's response headers without a limit
-	_ = c.SetDeadline(time.Now().Add(upstreamHandshakeTimeout))
+	_ = c.SetDeadline(time.Now().Add(time.Duration(upstreamHandshakeTimeout.Load())))
 	if !tls {
 		c.client.tunnel.Store(c)
 	}
@@ -265,7 +269,7 @@ func (c *upstreamConn) endHandshake() bool {
 
 func (c *upstreamConn) noteTimeout(err error) {
 	if errors.Is(err, os.ErrDeadlineExceeded) && c.waiting.Swap(false) {
-		slog.Warn("upstream did not complete its handshake in time, closing the connection", "host", c.host, "limit", upstreamHandshakeTimeout)
+		slog.Warn("upstream did not complete its handshake in time, closing the connection", "host", c.host, "limit", time.Duration(upstreamHandshakeTimeout.Load()))
 	}
 }
 
@@ -308,7 +312,7 @@ func (s *sink) noteRawTunnel(f *mproxy.Flow) {
 		return
 	}
 	if r, ok := s.clients.Load(f.ConnContext.ClientConn); ok {
-		r.(*clientReader).raw = func() { s.t.openTunnel(f, TunnelReasonRawBytes) }
+		r.(*clientReader).raw = func() { s.t.openTunnel(f) }
 	}
 }
 

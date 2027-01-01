@@ -71,6 +71,39 @@ func LinkLocalOrMetadata(a netip.Addr) bool {
 	return a.IsLinkLocalUnicast() || cloudMetadata[a]
 }
 
+var (
+	nat64Local = netip.MustParsePrefix("64:ff9b:1::/48")
+	sixToFour  = netip.MustParsePrefix("2002::/16")
+	// ipv4Ends hold the IPv4 address in the last 32 bits: NAT64,
+	// IPv4-compatible and IPv4-translated.
+	ipv4Ends = []netip.Prefix{netip.MustParsePrefix("64:ff9b::/96"), netip.MustParsePrefix("::/96"), netip.MustParsePrefix("::ffff:0:0:0/96")}
+)
+
+// EmbeddedIPv4 returns the IPv4 addresses that a gateway or relay may connect
+// to for the IPv6 address a. A NAT64 gateway for the local-use prefix reads the
+// address in one of four places, depending on how it is set up (RFC 6052, 2.2).
+func EmbeddedIPv4(a netip.Addr) (v4 []netip.Addr) {
+	if !a.Is6() || a.IsLoopback() {
+		return nil
+	}
+	var at [][4]int
+	switch {
+	case nat64Local.Contains(a):
+		at = [][4]int{{6, 7, 9, 10}, {7, 9, 10, 11}, {9, 10, 11, 12}, {12, 13, 14, 15}}
+	case sixToFour.Contains(a):
+		at = [][4]int{{2, 3, 4, 5}}
+	case slices.ContainsFunc(ipv4Ends, func(p netip.Prefix) bool { return p.Contains(a) }):
+		at = [][4]int{{12, 13, 14, 15}}
+	}
+	b := a.As16()
+	for _, i := range at {
+		if e := netip.AddrFrom4([4]byte{b[i[0]], b[i[1]], b[i[2]], b[i[3]]}); !e.IsUnspecified() {
+			v4 = append(v4, e)
+		}
+	}
+	return v4
+}
+
 // refusalLookupTimeout bounds a name lookup the refusal check makes.
 const refusalLookupTimeout = 5 * time.Second
 
@@ -82,32 +115,36 @@ var (
 // SetRefusals sets the destinations the proxy refuses; nil refuses none.
 func (t *Traffic) SetRefusals(r *Refusals) { t.refusals.Store(r) }
 
-// refusal is why the proxy refuses host:port, empty when it does not, the
-// address that decided it, and every address host resolved to, none when
-// there are no refusals. err is a failed lookup of a name, which fails
-// closed: a passthrough tunnel is dialed only to an address checked here.
-func (t *Traffic) refusal(ctx context.Context, host string, port int) (why string, addr netip.Addr, addrs []netip.Addr, err error) {
+// refusal is why the proxy refuses host:port, empty when it does not, and the
+// address that decided it. err is a failed lookup of a name.
+func (t *Traffic) refusal(ctx context.Context, host string, port int) (why string, addr netip.Addr, err error) {
 	r := t.refusals.Load()
 	if r == nil {
-		return "", netip.Addr{}, nil, nil
+		return "", netip.Addr{}, nil
 	}
-	addrs, err = resolveHost(ctx, host)
+	addrs, err := resolveHost(ctx, host)
 	if err != nil {
-		return "", netip.Addr{}, nil, err
+		return "", netip.Addr{}, err
 	}
 	gateway := t.anthropicConfigured(host, port)
 	for _, a := range addrs {
 		if why := r.refused(ctx, a, port, gateway); why != "" {
-			return why, a, addrs, nil
+			return why, a, nil
 		}
 	}
-	return "", netip.Addr{}, addrs, nil
+	return "", netip.Addr{}, nil
 }
 
-// refused is why r refuses a:port, empty when it does not. gateway lets a
-// link-local address through for an Anthropic host the operator named.
+// refused is why r refuses a:port, or an IPv4 address in a, empty when it does
+// not. gateway lets a link-local address through for an Anthropic host the
+// operator named.
 func (r *Refusals) refused(ctx context.Context, a netip.Addr, port int, gateway bool) string {
 	a = a.Unmap().WithZone("")
+	for _, v4 := range EmbeddedIPv4(a) {
+		if why := r.refused(ctx, v4, port, gateway); why != "" {
+			return why
+		}
+	}
 	if LinkLocalOrMetadata(a) && !gateway && (r.InScope == nil || !r.InScope(ctx, a)) {
 		return RefusedLinkLocal
 	}
@@ -235,6 +272,7 @@ func (t *Traffic) guardSeparateClient(p *mproxy.Proxy) error {
 		return errors.New("go-mitmproxy's separate client has an unexpected transport")
 	}
 	tr.DialContext = t.dialChecked
+	c.Transport = upstreamTransport{tr}
 	return nil
 }
 
@@ -298,7 +336,7 @@ func (t *Traffic) refuseRequest(f *mproxy.Flow) bool {
 		ctx = raw.Context()
 	}
 	host, port := u.Hostname(), portOf(u)
-	why, addr, _, err := t.refusal(ctx, host, port)
+	why, addr, err := t.refusal(ctx, host, port)
 	var status int
 	var msg string
 	switch {

@@ -21,7 +21,7 @@ ARTEX_TEST_PG="postgres://localhost/ccartex_test" go test -p 1 ./store/... ./api
 ## Project structure
 
 ```
-cmd/artex-cc/      CLI entrypoint: serve, init, health, tools, identity, web-info, wrapup, traffic, claude-account, credentials, claude-login-server, completion, version (plus internal hook, exec-shell)
+cmd/artex-cc/      CLI entrypoint: serve, init, health, tools, identity, web-info, web-password, wrapup, traffic, claude-account, credentials, claude-login-server, completion, version (plus internal hook, exec-shell)
 store/             PostgreSQL data layer (assets, graph, findings, credentials, coverage)
 store/migrations/  Numbered SQL migrations, embedded at build time
 mcpserver/         MCP protocol server (stdio and HTTP transports)

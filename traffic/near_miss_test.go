@@ -197,7 +197,15 @@ func TestNearMissLocations(t *testing.T) {
 		tr, fa := startTaggedProxy(t)
 		tr.SetScope(nearScopeOf(1, "localhost"))
 		client := taggedClient(t, tr, "chat/a")
-		get(t, stayPut(client), redirectURL("http://localhost:"+port, tc.location, tc.code)) // 502 for one the proxy cannot parse
+		req, err := http.NewRequest(http.MethodGet, redirectURL("http://localhost:"+port, tc.location, tc.code), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := client.Transport.RoundTrip(req) // a Client fails on a Location it cannot parse
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
 		get(t, client, "http://"+out)
 		if got := severities(scopeAlerts(fa)); got != "127.0.0.1="+tc.want {
 			t.Errorf("%d to %q: %s, want %s", tc.code, tc.location, got, tc.want)

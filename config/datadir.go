@@ -20,6 +20,7 @@ var artexPaths = []string{
 	IdentityKeyFile,
 	ownerLabelKeyFile,
 	"auth.json",
+	"auth.lock",
 	"mcp_servers.json",
 	"mcp-config.json",
 	"mcp-token",

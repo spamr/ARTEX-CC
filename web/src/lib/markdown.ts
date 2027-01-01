@@ -38,8 +38,9 @@ function escapeWord(word: string, inTable: boolean): string {
     return parts[0] + code + parts[2]
   }
   return word
-    .replace(/[\\`*[\]<~|]|(?<![\p{L}\p{N}])_|_(?![\p{L}\p{N}])|&(?=#?\w+;)/gu, '\\$&')
+    .replace(/[\\`*[\]~|]|(?<![\p{L}\p{N}])_|_(?![\p{L}\p{N}])|&(?=#?\w+;)/gu, '\\$&')
     .replace(/^(?:>|#{1,6}$)/, '\\$&')
+    .replaceAll('<', '&lt;') // Python-Markdown has no \<
 }
 
 // A title, a name or a line of the activity log is short. The time to read a
@@ -78,7 +79,8 @@ const writer = unified().use(remarkGfm, { tablePipeAlign: false }).use(remarkStr
   bulletOther: '+',
   handlers: {
     text: (node: Text, _parent, state, info) =>
-      state.safe(node.value, info).replace(/(?<=[\p{L}\p{N}])\\_(?=[\p{L}\p{N}])/gu, '_'),
+      state.safe(node.value, info).replace(/(?<=[\p{L}\p{N}])\\_(?=[\p{L}\p{N}])/gu, '_')
+        .replace(/\\+</g, m => (m.length % 2 ? m : `${m.slice(0, -2)}&lt;`)),
   },
 })
 

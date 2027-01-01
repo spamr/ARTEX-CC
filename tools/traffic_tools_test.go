@@ -190,7 +190,29 @@ func TestTrafficMessagesInvalidJSON(t *testing.T) {
 	}
 }
 
-func TestTrafficMessagesMessageTotalExcludesLimitMarker(t *testing.T) {
+func TestTrafficFiltersThatCannotBeApplied(t *testing.T) {
+	t.Parallel()
+	tr, err := traffic.Open(t.TempDir(), "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { tr.Close() })
+	reg := NewRegistry()
+	RegisterTrafficTools(reg, tr, &mockStore{}, 1, 1, nil)
+	for _, tt := range []struct{ tool, in, want string }{
+		{"traffic_search", `{"host":"a.test","body_contains":"id"}`, "body"},
+		{"traffic_search", `{"host":"a.test","body_contains":"   "}`, "body"},
+		{"traffic_har_export", `{"status":"4x"}`, "status"},
+	} {
+		tool, _ := reg.Lookup(tt.tool)
+		r, err := tool.Run(t.Context(), json.RawMessage(tt.in))
+		if err != nil || !r.IsError || !strings.Contains(r.Content, tt.want) {
+			t.Errorf("%s %s = %s, %v; want an error naming %s", tt.tool, tt.in, r.Content, err, tt.want)
+		}
+	}
+}
+
+func TestTrafficMessagesRows(t *testing.T) {
 	t.Parallel()
 	tr, err := traffic.Open(t.TempDir(), "127.0.0.1:0")
 	if err != nil {
@@ -203,7 +225,7 @@ func TestTrafficMessagesMessageTotalExcludesLimitMarker(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i, dir := range []string{"c2s", "s2c", "meta"} {
-		if _, err := db.Exec(`INSERT INTO stream_messages(exchange_id,seq,ts,direction,kind,event,event_id,retry,size,payload,truncated) VALUES('ws-1',?,1,?,1,'','',0,1,?,0)`,
+		if _, err := db.Exec(`INSERT INTO stream_messages(exchange_id,seq,ts,direction,kind,event,event_id,retry,size,payload,truncated) VALUES('ws-1',?,1,?,1,'','an id',5,1,?,0)`,
 			i+1, dir, []byte("x")); err != nil {
 			t.Fatal(err)
 		}
@@ -226,6 +248,9 @@ func TestTrafficMessagesMessageTotalExcludesLimitMarker(t *testing.T) {
 	}
 	if got.Total != 3 || len(got.Messages) != 3 || got.MessageTotal == nil || *got.MessageTotal != 2 {
 		t.Fatalf("result = %s; want total 3, 3 rows and message_total 2", r.Content)
+	}
+	if m := string(got.Messages[0]); !strings.Contains(m, `"id":"an id"`) || !strings.Contains(m, `"retry":5`) {
+		t.Errorf("message = %s; want its id and retry", m)
 	}
 }
 
@@ -447,7 +472,7 @@ func TestParseRawRequest(t *testing.T) {
 	}
 }
 
-func TestClip(t *testing.T) {
+func TestPageStart(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
 		name string
@@ -461,9 +486,9 @@ func TestClip(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := clip(tt.s, tt.max)
+			got := pageMask{}.start(tt.s, tt.max)
 			if !strings.HasPrefix(got, tt.want) {
-				t.Errorf("clip(%q, %d) = %q, want prefix %q", tt.s, tt.max, got, tt.want)
+				t.Errorf("start(%q, %d) = %q, want prefix %q", tt.s, tt.max, got, tt.want)
 			}
 			if tt.name == "truncated" && !strings.Contains(got, "truncated") {
 				t.Errorf("expected truncation marker, got: %s", got)

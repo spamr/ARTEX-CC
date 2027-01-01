@@ -3,6 +3,7 @@ package traffic
 import (
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -10,7 +11,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/SREsAreHumanToo/ARTEX-CC/audit"
 	mproxy "github.com/lqqyt2423/go-mitmproxy/proxy"
@@ -160,25 +160,26 @@ func TestExfilDomainsVariable(t *testing.T) {
 }
 
 // A listed destination raises dest.exfil once, whether the request is plain
-// HTTP or inside a tunnel, intercepted or not, with no scope loaded, and the
+// HTTP or inside a tunnel, recorded or not, with no scope loaded, and the
 // alert holds neither the path, the query nor the body.
 func TestDestExfilThroughTheProxy(t *testing.T) {
 	plain, _ := countingTarget(t, false)
 	secure, _ := countingTarget(t, true)
-	for _, tc := range []struct {
-		name, base  string
-		passthrough bool
-	}{
-		{"plain HTTP", plain.URL, false},
-		{"intercepted tunnel", secure.URL, false},
-		{"unrecorded tunnel", secure.URL, true},
+	raw := serveConns(t, func(c net.Conn) { _, _ = io.Copy(c, c) })
+	for _, tc := range []struct{ name, base string }{
+		{"plain HTTP", plain.URL},
+		{"intercepted tunnel", secure.URL},
+		{"unrecorded tunnel", ""},
 	} {
 		tr, fa := startTaggedProxy(t)
 		tr.SetExfilHosts(exfilHosts(t, "127.0.0.1"))
-		if tc.passthrough {
-			tr.pass.Store("127.0.0.1", time.Now().Add(time.Minute))
-		}
-		if code := post(t, taggedClient(t, tr, "chat/a"), tc.base+"/hook/PATHSECRET?k=QUERYSECRET", strings.NewReader("BODYSECRET")); code != http.StatusOK {
+		if tc.base == "" {
+			addr, err := tr.TaggedProxyAddr("chat/a")
+			if err != nil {
+				t.Fatal(err)
+			}
+			echoTunnel(t, addr, raw)
+		} else if code := post(t, taggedClient(t, tr, "chat/a"), tc.base+"/hook/PATHSECRET?k=QUERYSECRET", strings.NewReader("BODYSECRET")); code != http.StatusOK {
 			t.Fatalf("%s: POST = %d", tc.name, code)
 		}
 		alerts := alertsOf(fa, "dest.exfil")

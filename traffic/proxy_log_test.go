@@ -3,8 +3,8 @@ package traffic
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"log/slog"
 	"net"
@@ -15,7 +15,6 @@ import (
 	"testing"
 	"time"
 
-	mproxy "github.com/lqqyt2423/go-mitmproxy/proxy"
 	"github.com/sirupsen/logrus"
 )
 
@@ -81,8 +80,8 @@ func TestProxyLogJSON(t *testing.T) {
 	}
 }
 
-// go-mitmproxy logs the URL of a request whose upstream fails in an unusual
-// way.
+// go-mitmproxy logs the URL of a request to an Anthropic host whose upstream
+// fails in an unusual way. ARTEX logs the others (failed_answer.go).
 func TestProxyLogOfFailedRequest(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -106,7 +105,11 @@ func TestProxyLogOfFailedRequest(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			buf := captureProxyLog(t, start)
-			res, err := proxyClient(t, startProxy(t)).Get("http://" + ln.Addr().String() + "/reset?token=s3cret")
+			tr := startProxy(t)
+			if err := tr.SetAnthropic(AnthropicConfig{Hosts: []string{"127.0.0.1"}}); err != nil {
+				t.Fatal(err)
+			}
+			res, err := proxyClient(t, tr).Get("http://" + ln.Addr().String() + "/reset?token=s3cret")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -127,6 +130,60 @@ func TestProxyLogOfFailedRequest(t *testing.T) {
 	}
 }
 
+// A client can give up before the answer starts or while it is sent.
+func TestProxyLogOfCanceledRequest(t *testing.T) {
+	level := logrus.GetLevel()
+	t.Cleanup(func() { logrus.SetLevel(level) })
+	started := make(chan struct{})
+	targets := tunnelTargets(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/":
+			return
+		case "/stream":
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = io.WriteString(w, "data: x\n\n")
+			w.(http.Flusher).Flush()
+		}
+		started <- struct{}{}
+		<-r.Context().Done()
+	})
+	tr := startProxy(t)
+	for name, target := range targets {
+		for _, path := range []string{"/wait", "/stream"} {
+			client := proxyClient(t, tr)
+			if name != "http" {
+				client = connectTunnel(t, tr, target, name == "h2")
+			}
+			logrus.SetLevel(logrus.DebugLevel)
+			buf := captureProxyLog(t, LogProxyText)
+			ctx, cancel := context.WithCancel(t.Context())
+			req, _ := http.NewRequestWithContext(ctx, http.MethodGet, target.URL+path, nil)
+			go func() {
+				<-started
+				if path == "/wait" {
+					cancel()
+				}
+			}()
+			if res, err := client.Do(req); err == nil {
+				cancel()
+				res.Body.Close()
+			}
+			waitFor(t, "the canceled request is logged", func() bool { return strings.Contains(buf.String(), "context canceled") })
+			for line := range strings.Lines(buf.String()) {
+				if strings.Contains(line, "goroutine ") || strings.Contains(line, "context canceled") && !strings.Contains(line, "level=debug") {
+					t.Errorf("%s%s: %s", name, path, line)
+				}
+			}
+			logrus.SetLevel(level)
+		}
+	}
+
+	e := &logrus.Entry{Logger: logrus.New(), Level: logrus.DebugLevel, Message: "context canceled"}
+	if line, err := (urlRedactor{&logrus.TextFormatter{}}).Format(e); err != nil || len(line) != 0 {
+		t.Errorf("a debug entry was written at level info: %q, %v", line, err)
+	}
+}
+
 func TestRedactURLs(t *testing.T) {
 	for in, want := range map[string]string{
 		`Get "http://h.test/s?q=\"><script>&sid=s3cret": EOF`:               `Get "http://h.test/s?q=REDACTED&sid=REDACTED": EOF`,
@@ -143,19 +200,6 @@ func TestRedactURLs(t *testing.T) {
 	}
 	if got := redactURLs(strings.Repeat(`\"a://b?k=s3cret `, 1<<16)); strings.Contains(got, "s3cret") {
 		t.Error("quotes that never close left a secret")
-	}
-}
-
-// ARTEX logs the error that made it stop intercepting a host, which holds
-// the request's URL.
-func TestMITMFailureLogIsRedacted(t *testing.T) {
-	buf := captureLogs(t)
-	tr := openTestTraffic(t)
-	u, _ := url.Parse("https://h.test/reset?token=s3cret")
-	f := &mproxy.Flow{Request: &mproxy.Request{Method: http.MethodGet, URL: u}}
-	tr.maybePassthrough(f, &url.Error{Op: "Get", URL: u.String(), Err: errors.New("malformed HTTP response")})
-	if out := buf.String(); !strings.Contains(out, "MITM failed") || strings.Contains(out, "s3cret") {
-		t.Errorf("log = %s", out)
 	}
 }
 

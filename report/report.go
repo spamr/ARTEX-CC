@@ -43,8 +43,8 @@ func sevRank(s string) int {
 
 func Markdown(in Input) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "# Penetration Test Report — %s\n\n", nz(in.Title, "Unnamed task"))
-	fmt.Fprintf(&b, "- **Task goal**: %s\n", nz(in.Goal, "(unspecified)"))
+	fmt.Fprintf(&b, "# Penetration Test Report — %s\n\n", escapeInline(nz(in.Title, "Unnamed task")))
+	fmt.Fprintf(&b, "- **Task goal**: %s\n", escapeInline(nz(in.Goal, "(unspecified)")))
 	fmt.Fprintf(&b, "- **Generated at**: %s\n\n", in.GeneratedAt.Format("2006-01-02 15:04:05"))
 
 	var confirmed, leads []ReportFinding
@@ -115,7 +115,7 @@ func Markdown(in Input) string {
 		}
 		sort.SliceStable(fs, func(i, j int) bool { return sevRank(fs[i].Severity) < sevRank(fs[j].Severity) })
 		for i, f := range fs {
-			fmt.Fprintf(&b, "### %d. [%s] %s\n\n", i+1, strings.ToUpper(nz(f.Severity, "info")), nz(f.Name, nz(f.VulnClass, "Uncategorized")))
+			fmt.Fprintf(&b, "### %d. [%s] %s\n\n", i+1, escapeInline(strings.ToUpper(nz(f.Severity, "info"))), escapeInline(nz(f.Name, nz(f.VulnClass, "Uncategorized"))))
 			if f.SupersededByReopen != 0 {
 				fmt.Fprintf(&b, "_Superseded: intent #%d that produced this finding was reopened for a redo._\n\n", f.SupersededByReopen)
 			}
@@ -126,7 +126,7 @@ func Markdown(in Input) string {
 				fmt.Fprintf(&b, "**Endpoint**: %s\n\n", inlineCode(f.Endpoint))
 			}
 			if f.Summary != "" {
-				fmt.Fprintf(&b, "%s\n\n", f.Summary)
+				fmt.Fprintf(&b, "%s\n\n", escapeText(f.Summary))
 			}
 			if in.Quality != nil {
 				b.WriteString(qualityBullets(f.Q, true))
@@ -157,7 +157,7 @@ func Markdown(in Input) string {
 				fmt.Fprintf(&b, "- and %d more (see the coverage API)\n", len(c.Gaps)-reportMaxGaps)
 				break
 			}
-			fmt.Fprintf(&b, "- %s\n", g)
+			fmt.Fprintf(&b, "- %s\n", escapeInline(g.String()))
 		}
 		b.WriteString("\n")
 	}
@@ -175,12 +175,12 @@ func writeLeads(b *strings.Builder, leads []ReportFinding) {
 	leads = append([]ReportFinding(nil), leads...)
 	sort.SliceStable(leads, func(i, j int) bool { return sevRank(leads[i].Severity) < sevRank(leads[j].Severity) })
 	for i, f := range leads {
-		fmt.Fprintf(b, "### %d. [%s] %s\n\n", i+1, strings.ToUpper(nz(f.Severity, "info")), nz(f.Name, nz(f.VulnClass, "Uncategorized")))
+		fmt.Fprintf(b, "### %d. [%s] %s\n\n", i+1, escapeInline(strings.ToUpper(nz(f.Severity, "info"))), escapeInline(nz(f.Name, nz(f.VulnClass, "Uncategorized"))))
 		if f.Endpoint != "" {
 			fmt.Fprintf(b, "**Endpoint**: %s\n\n", inlineCode(f.Endpoint))
 		}
 		if f.Summary != "" {
-			fmt.Fprintf(b, "%s\n\n", f.Summary)
+			fmt.Fprintf(b, "%s\n\n", escapeText(f.Summary))
 		}
 		if f.Evidence != "" {
 			fmt.Fprintf(b, "**Scanner output:**\n\n%s\n", fencedBlock(f.Evidence))
@@ -205,11 +205,11 @@ func writeTargetChanges(b *strings.Builder, changes []TargetChange, unrestored, 
 	for _, c := range changes {
 		status := "**NOT RESTORED**"
 		if c.Restored {
-			status = fmt.Sprintf("restored by %s at %s", c.RestoredBy, c.RestoredAt.UTC().Format("2006-01-02 15:04:05"))
+			status = fmt.Sprintf("restored by %s at %s", escapeInline(c.RestoredBy), c.RestoredAt.UTC().Format("2006-01-02 15:04:05"))
 		}
-		fmt.Fprintf(b, "- #%d %s: `%s` on `%s` (%s, recorded by %s), baseline `%s`", c.ID, status, c.Resource, c.Target, c.Kind, c.RecordedBy, c.Baseline)
+		fmt.Fprintf(b, "- #%d %s: %s on %s (%s, recorded by %s), baseline %s", c.ID, status, inlineCode(c.Resource), inlineCode(c.Target), escapeInline(c.Kind), escapeInline(c.RecordedBy), inlineCode(c.Baseline))
 		if !c.Restored && c.RestoreAttempts > 0 {
-			fmt.Fprintf(b, ", last observed `%s` after %d restore attempt(s)", c.LastObserved, c.RestoreAttempts)
+			fmt.Fprintf(b, ", last observed %s after %d restore attempt(s)", inlineCode(c.LastObserved), c.RestoreAttempts)
 		}
 		if !c.Restored && c.Unowned != "" {
 			fmt.Fprintf(b, ", **no live owner** (%s)", strings.ReplaceAll(c.Unowned, "_", " "))

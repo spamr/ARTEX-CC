@@ -49,7 +49,7 @@ Without `artex.audit_pruned.store`, an `artex.audit_pruned` record is about rota
 
 `artex.traffic.deleted` and `artex.traffic.kept` count exchanges only. `artex.traffic.deleted_tcp_streams` and `artex.traffic.kept_tcp_streams` count raw TCP streams, and each is absent when it would be 0. `kept_tcp_streams`, new in `1.2`, counts the streams that were left because something cites them; before `1.2` none was ever kept.
 
-`artex.tunnel.reason` is `mitm_failed` for a host the proxy passes through after interception of it failed, and `raw_bytes`, new in `1.3`, for a tunnel it relays as raw bytes because it does not start with TLS or a whole HTTP request header.
+`artex.tunnel.reason` is `raw_bytes`, new in `1.3`, for a tunnel the proxy relays as raw bytes because it starts with neither TLS nor an HTTP/1 request with a valid header. Records written by 0.16.0 and earlier can also have `mitm_failed`, for a host that the proxy stopped recording after a request to it failed, which it no longer does.
 
 "Often present" lists the fields the schema does not require, even where every current emitter sets them: `artex.http`, `artex.tunnel` and `artex.tool_call` records always carry `artex.attribution.identity_trust` today, as do `artex.tcp` records.
 

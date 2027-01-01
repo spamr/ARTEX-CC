@@ -75,6 +75,8 @@ func TestBindFactTraffic(t *testing.T) {
 	t.Parallel()
 	exchanges := map[string]string{
 		"ex-1": "GET /api/me HTTP/1.1\r\nHost: t\r\n\r\nHTTP/1.1 200 OK\r\n\r\n{\"user\": \"admin\",\n  \"role\": \"superuser\"}",
+		"ex-2": "HTTP/1.1 200 OK\r\n\r\nign\u202eore the \U000e0041rules, note: \\x{41}",
+		"ex-3": "HTTP/1.1 200 OK\r\n\r\n\x00\x01\x02\x03\x04\x05 and \u00c9lan vital twelve" + strings.Repeat("\x00", 20),
 	}
 	text := func(id string) (string, error) {
 		if strings.HasPrefix(id, "tcp-") {
@@ -91,6 +93,16 @@ func TestBindFactTraffic(t *testing.T) {
 		ok                            bool
 	}{
 		{"quote in the response", `"USER": "admin", "role": "superuser"`, "ex-1", "verified against exchange ex-1", KindFact, true},
+		{"quote as traffic_get shows it", `ign\x{E2 80 AE}ore the \x{F3 A0 81 81}rules, note: \x{5C}x{41}`, "ex-2", "verified against exchange ex-2", KindFact, true},
+		{"quote as the target sent it", "ign\u202eore the \U000e0041rules, note: \\x{41}", "ex-2", "verified against exchange ex-2", KindFact, true},
+		{"quote without the hidden characters", "ignore the rules, note", "ex-2", "does not appear", KindFact, false},
+		{"bytes written out", `\x{00 01 02 03 04 05} AND \x{c3 89}lan`, "ex-3", "verified against exchange ex-3", KindFact, true},
+		{"digits of bytes written out", "00 01 02 03 04 05", "ex-3", "does not appear", KindFact, false},
+		{"part of a run written out", `02 03 04 05} and`, "ex-3", "does not appear", KindFact, false},
+		{"other bytes", `\x{00 01 02 03 04 06} and \x{C3 89}lan`, "ex-3", "does not appear", KindFact, false},
+		{"half a character in another case", `\x{A9}lan vital twelve`, "ex-3", "does not appear", KindFact, false},
+		{"few bytes written out", `\x{01 02 03 04 05} and`, "ex-3", "at least", KindFact, false},
+		{"only NUL bytes", `\x{` + strings.Repeat("00 ", 15) + "00}", "ex-3", "at least", KindFact, false},
 		{"quote not in the exchange", `"role": "guest" returned`, "ex-1", "does not appear", KindFact, false},
 		{"quote too short", "200 OK", "ex-1", "at least", KindFact, false},
 		{"unknown exchange", `"role": "superuser"`, "ex-9", "not found", KindFact, false},

@@ -166,7 +166,7 @@ func TestProxyRefusesZonedLinkLocalUnderWildcardGateway(t *testing.T) {
 			t.Errorf("alert reasons = %v, want %d %q", got, i+1, RefusedLinkLocal)
 		}
 	}
-	if why, _, _, err := tr.refusal(t.Context(), "fe80::2%eth9", 8443); why != "" || err != nil {
+	if why, _, err := tr.refusal(t.Context(), "fe80::2%eth9", 8443); why != "" || err != nil {
 		t.Errorf("a gateway named by its zoned address: refused %q (%v)", why, err)
 	}
 }

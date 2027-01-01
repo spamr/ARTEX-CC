@@ -119,7 +119,7 @@ This starts PostgreSQL and ARTEX together, with the [web UI](/docs/web-ui/) on. 
 ------------------------------------------------------------------------
 ```
 
-Open the **First login** link, which fills in the setup token, and choose a password. The setup token is generated on first run and kept owner-only in the `data` volume, so a restart prints the same one until a password is set; after that the banner says to log in with your password. If the containers were already running, `docker compose up` attaches without replaying earlier output, so the banner has scrolled past: print it again with `docker compose exec artex artex-cc web-info --data /app/data`, or find it in `docker compose logs artex` (plain `docker logs` needs the full container name, `artex-cc-artex-1`). A volume that already has a password, for example from an earlier run, shows a log-in line instead of a setup token. Forgot the password? `docker compose exec artex rm /app/data/auth.json`, then `docker compose restart artex` for a new setup token. Under Podman, the banner's **Show again** line reads `podman compose exec`, and the `docker compose` commands here become `podman compose`.
+Open the **First login** link, which fills in the setup token, and choose a password. The setup token is generated on first run and kept owner-only in the `data` volume, so a restart prints the same one until a password is set; after that the banner says to log in with your password. If the containers were already running, `docker compose up` attaches without replaying earlier output, so the banner has scrolled past: print it again with `docker compose exec artex artex-cc web-info --data /app/data`, or find it in `docker compose logs artex` (plain `docker logs` needs the full container name, `artex-cc-artex-1`). A volume that already has a password, for example from an earlier run, shows a log-in line instead of a setup token. Forgot the password? `docker compose exec artex artex-cc web-password --data /app/data` sets a new one. To choose it before the first start instead, use a [password file](/docs/web-ui/#password-file). Under Podman, the banner's **Show again** line reads `podman compose exec`, and the `docker compose` commands here become `podman compose`.
 
 To upgrade, back up first, then update the checkout and rebuild the image: see [Upgrade](#upgrade).
 
@@ -127,7 +127,7 @@ Both ports are published on `127.0.0.1` only. To use other host ports, set `ARTE
 
 The recording proxy listens on `localhost:8788` (or the `ARTEX_PROXY_PORT` you chose). Clients from outside the container, including the host, must send the proxy credentials the container generates on first run: read them with `docker compose exec artex cat /app/data/proxy-auth` and use them as `http://artex:<password>@localhost:8788`. To choose your own, start with `ARTEX_PROXY_AUTH=user:password docker compose up -d` (see [Docker overrides](/docs/configuration/#docker-overrides)). Tools inside the container use `http://127.0.0.1:8788` without credentials.
 
-To add [Claude accounts](/docs/configuration/#claude-accounts) by signing in from the web UI, turn on the `claude-login` service: add `COMPOSE_PROFILES=login` to `.env` next to `docker-compose.yml` and run `docker compose up -d`. It runs the sign-in in its own container and publishes the callback ports 54545-54554 on `127.0.0.1`, so open the sign-in page in a browser on the Docker host, or forward the port it uses with `ssh -L`. See [The claude-login service](/docs/configuration/#the-claude-login-service).
+To add [Claude accounts](/docs/configuration/#claude-accounts) by signing in from the web UI, turn on the `claude-login` service: add `COMPOSE_PROFILES=login` to `.env` next to `docker-compose.yml` and run `docker compose up -d`. It runs the sign-in in its own container and publishes the callback ports 54545-54554 on `127.0.0.1`, so open the sign-in page in a browser on the Docker host. From another computer, paste a code in a terminal, which does not need the service, or forward those ports with `ssh -L` first: see [Sign in from another computer](/docs/configuration/#sign-in-from-another-computer).
 
 To test a lab running on the Docker host itself, agents in the container can reach it as `host.docker.internal`, which the compose file maps to the host on Linux too. Add that name (or the host's address) to the engagement scope first, or tools refuse it like any other out-of-scope target.
 
@@ -138,6 +138,8 @@ On an SELinux host (Fedora, RHEL), the container cannot read the bind-mounted `~
 ```sh
 docker compose -f docker-compose.yml -f docker-compose.selinux.yml up
 ```
+
+If you have a `docker-compose.override.yml`, add `-f docker-compose.override.yml` at the end: with `-f`, Compose does not read it by itself.
 
 It uses the shared `:z` label rather than the private `:Z`, because `:Z` would make your real `~/.claude` readable only by this container and lock out Claude Code on the host. See [Troubleshooting](/docs/troubleshooting/#permission-denied-on-rootclaude-under-selinux).
 
@@ -206,13 +208,16 @@ From the checkout, with your settings in `.env`:
 
 ```sh
 docker compose stop artex
-docker compose exec -T postgres sh -c 'pg_dump -U "$POSTGRES_USER" -Fc "$POSTGRES_DB"' > artex-db.dump
-docker compose run --rm -T --no-deps --entrypoint tar artex -czf - -C /app/data . > artex-data.tar.gz
+(
+  umask 077
+  docker compose exec -T postgres sh -c 'pg_dump -U "$POSTGRES_USER" -Fc "$POSTGRES_DB"' > artex-db.dump
+  docker compose run --rm -T --no-deps --entrypoint tar artex -czf - -C /app/data . > artex-data.tar.gz
+)
 git pull
 docker compose up --build
 ```
 
-Both files hold credentials and captured traffic, so keep them private. If `ARTEX_PG` points at a database outside the stack, back that one up instead.
+Both files hold credentials and captured traffic, so keep them private; the subshell sets `umask 077` so new files are created readable only by you. If either file already exists, remove it first or run `chmod 600` on it. If `ARTEX_PG` points at a database outside the stack, back that one up instead.
 
 Without `--build`, compose keeps running the image it built before, and an older binary can ignore settings the new compose file relies on, such as `ARTEX_EXEC_EGRESS`. The `artex` container prints `[artex] WARNING: stale image` at start when its image was built for another release than the checkout. See [Troubleshooting](/docs/troubleshooting/#artex-warning-stale-image-at-start).
 
@@ -224,13 +229,16 @@ The image includes a Claude Code version that works with the release.
 With `serve` stopped, and `./pentest` as the data directory:
 
 ```sh
-pg_dump -Fc -f artex-db.dump "postgres://localhost/ccartex"
-cp -a ./pentest ./pentest-backup
+(
+  umask 077
+  pg_dump -Fc -f artex-db.dump "postgres://localhost/ccartex"
+  cp -a ./pentest ./pentest-backup
+)
 brew upgrade --cask artex-cc
 claude update
 ```
 
-Both backups hold credentials and captured traffic, so keep them private. For a binary, a `.deb` or a source build, install the new version the way you installed the old one. Web UI chat agents run commands only with Claude Code 2.1.295 or later; restart `serve` after you update it.
+Both backups hold credentials and captured traffic, so keep them private; the subshell sets `umask 077` so a new `artex-db.dump` is created readable only by you (`cp -a` keeps `./pentest`'s permissions). If `artex-db.dump` already exists, remove it first or run `chmod 600` on it. For a binary, a `.deb` or a source build, install the new version the way you installed the old one. Web UI chat agents run commands only with Claude Code 2.1.295 or later; restart `serve` after you update it.
 
 </TabItem>
 </Tabs>

@@ -92,16 +92,18 @@ func TestLikeMatchesSQLite(t *testing.T) {
 	}
 	matched := 0
 	for range 5000 {
-		text := pick([]string{"a", "b", "A", "é", "É", "\xff", "_", "%"}, 500)
-		pattern := pick([]string{"a", "b", "A", "é", "\xff", "_", "_", "%"}, 12)
-		switch r.IntN(3) {
+		text := pick([]string{"a", "b", "A", "é", "É", "\xff", "_", "%", `\`}, 500)
+		pattern := pick([]string{"a", "b", "A", "é", "\xff", "_", "_", "%", `\\`, `\_`, `\%`, `\a`}, 12)
+		switch r.IntN(4) {
 		case 0:
 			pattern = "%" + pattern + "%"
 		case 1:
 			pattern = "%" + strings.ToUpper(text[r.IntN(len(text)+1):]) + "%"
+		case 2:
+			pattern = containsPattern(text[r.IntN(len(text)+1):]).String
 		}
 		var want bool
-		if err := tr.db.QueryRow(`SELECT ? LIKE ?`, text, pattern).Scan(&want); err != nil {
+		if err := tr.db.QueryRow(`SELECT ? LIKE ? ESCAPE '\'`, text, pattern).Scan(&want); err != nil {
 			t.Fatal(err)
 		}
 		if got := newLikePattern(pattern).match(text); got != want {

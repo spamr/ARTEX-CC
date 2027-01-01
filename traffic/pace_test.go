@@ -2,7 +2,6 @@ package traffic
 
 import (
 	"context"
-	"crypto/tls"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -11,7 +10,6 @@ import (
 	"time"
 
 	"github.com/SREsAreHumanToo/ARTEX-CC/egress"
-	mproxy "github.com/lqqyt2423/go-mitmproxy/proxy"
 )
 
 func startProxy(t *testing.T) *Traffic {
@@ -90,9 +88,8 @@ func TestProxyPacesRequestsPerHost(t *testing.T) {
 	}
 }
 
-// An https target is paced per request inside an intercepted tunnel, and once
-// per connection when the tunnel is passed through, where the proxy only sees
-// the CONNECT. Both land in the bucket of the target host.
+// An https target is paced per request inside its tunnel, in the bucket of the
+// target host.
 func TestProxyPacesTunnels(t *testing.T) {
 	t.Cleanup(func() { egress.SetProfile(egress.Profile{Name: "off"}) })
 	target := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -100,41 +97,21 @@ func TestProxyPacesTunnels(t *testing.T) {
 	}))
 	t.Cleanup(target.Close)
 	u, _ := url.Parse(target.URL)
-	tr := startProxy(t)
-	proxyURL, _ := url.Parse("http://" + tr.Addr())
-	client := func(keepAlive bool) *http.Client {
-		return &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{
-			Proxy:             http.ProxyURL(proxyURL),
-			TLSClientConfig:   &tls.Config{InsecureSkipVerify: true}, //nolint:gosec // test target and proxy CA
-			DisableKeepAlives: !keepAlive,
-		}}
-	}
+	client := proxyClient(t, startProxy(t))
+	client.Transport.(*http.Transport).DisableKeepAlives = false
+	t.Cleanup(client.CloseIdleConnections)
 
-	for _, tc := range []struct {
-		name        string
-		passthrough bool
-	}{{"intercepted", false}, {"passthrough", true}} {
-		t.Run(tc.name, func(t *testing.T) {
-			if tc.passthrough {
-				tr.pass.Store(u.Hostname(), time.Now().Add(time.Minute))
-				t.Cleanup(func() { tr.pass.Delete(u.Hostname()) })
-			}
-			g := egress.SetProfile(egress.Profile{Name: "test", RPS: 10, Burst: 1, MaxPerHost: 1, MaxGlobal: 4})
-			// Keep-alive on an intercepted tunnel: one CONNECT, four paced
-			// requests. Off on a passthrough one: four paced CONNECTs.
-			if took := sendThroughProxy(t, client(!tc.passthrough), target.URL, 4); took < 250*time.Millisecond {
-				t.Errorf("4 requests at 10/s with a burst of 1 took %v, want about 300ms", took)
-			}
-			snap := g.Snapshot()
-			if len(snap) != 1 || snap[0].Host != egress.HostKey(u) || snap[0].RPM != 4 {
-				t.Errorf("noise counters = %+v, want 4 requests to %s", snap, egress.HostKey(u))
-			}
-		})
+	g := egress.SetProfile(egress.Profile{Name: "test", RPS: 10, Burst: 1, MaxPerHost: 1, MaxGlobal: 4})
+	if took := sendThroughProxy(t, client, target.URL, 4); took < 250*time.Millisecond {
+		t.Errorf("4 requests at 10/s with a burst of 1 took %v, want about 300ms", took)
+	}
+	snap := g.Snapshot()
+	if len(snap) != 1 || snap[0].Host != egress.HostKey(u) || snap[0].RPM != 4 {
+		t.Errorf("noise counters = %+v, want 4 requests to %s", snap, egress.HostKey(u))
 	}
 }
 
-// A CONNECT to host:443 shares the bucket of https://host, so a host that
-// switches between passthrough and interception keeps one budget.
+// A SOCKS5 CONNECT to host:443 shares the bucket of https://host.
 func TestPaceKeyOfConnect(t *testing.T) {
 	for _, tc := range []struct{ connect, same string }{
 		{"example.com:443", "https://example.com/"},
@@ -143,9 +120,8 @@ func TestPaceKeyOfConnect(t *testing.T) {
 		{"example.com:8443", "https://example.com:8443/"},
 		{"[::ffff:10.0.0.1]:443", "https://10.0.0.1/"},
 	} {
-		r := &mproxy.Request{Method: http.MethodConnect, URL: &url.URL{Host: tc.connect}}
 		same, _ := url.Parse(tc.same)
-		if got, want := paceKey(r), egress.HostKey(same); got != want {
+		if got, want := connectPaceKey(tc.connect), egress.HostKey(same); got != want {
 			t.Errorf("CONNECT %s keys as %q, want %q", tc.connect, got, want)
 		}
 	}

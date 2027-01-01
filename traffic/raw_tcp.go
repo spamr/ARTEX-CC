@@ -54,7 +54,7 @@ type RawTCPFilter struct {
 }
 
 // where returns the SQL condition of f, empty when it filters nothing.
-func (f RawTCPFilter) where() (string, []any) {
+func (f RawTCPFilter) where() (string, []any, error) {
 	var conds []string
 	var args []any
 	add := func(cond string, vs ...any) {
@@ -69,16 +69,20 @@ func (f RawTCPFilter) where() (string, []any) {
 				add("port = ?", port)
 			}
 		} else {
-			add("host LIKE ?", "%"+h+"%")
+			add(`host LIKE ? ESCAPE '\'`, containsPattern(h))
 		}
 	}
 	if f.Port > 0 {
 		add("port = ?", f.Port)
 	}
 	if id := strings.TrimSpace(f.Identity); id != "" {
-		add("identity LIKE ?", "%"+id+"%")
+		add(`identity LIKE ? ESCAPE '\'`, containsPattern(id))
 	}
-	if cond, ok := tagFilterSQL(f.Tag); ok {
+	cond, err := tagFilterSQL(f.Tag)
+	if err != nil {
+		return "", nil, err
+	}
+	if cond != "" {
 		add(cond)
 	}
 	if !f.Since.IsZero() {
@@ -88,9 +92,9 @@ func (f RawTCPFilter) where() (string, []any) {
 		add("started_at < ?", f.Until.UnixMilli())
 	}
 	if len(conds) == 0 {
-		return "", nil
+		return "", nil, nil
 	}
-	return " WHERE " + strings.Join(conds, " AND "), args
+	return " WHERE " + strings.Join(conds, " AND "), args, nil
 }
 
 func (t *Traffic) newRawTCPStreamID(started time.Time) string {
@@ -321,7 +325,10 @@ func (t *Traffic) ListRawTCPStreams(f RawTCPFilter) ([]RawTCPStream, int, error)
 		offset = 0
 	}
 
-	where, args := f.where()
+	where, args, err := f.where()
+	if err != nil {
+		return nil, 0, err
+	}
 	rows, err := t.db.Query(`
 SELECT id, protocol, host, port, started_at, ended_at, duration_ms,
        c2s_bytes, s2c_bytes, truncated, identity, tag_valid, client_addr
@@ -356,9 +363,12 @@ func (t *Traffic) CountRawTCPStreams(f RawTCPFilter) (int, error) {
 	if t == nil || t.db == nil {
 		return 0, fmt.Errorf("traffic store unavailable")
 	}
-	where, args := f.where()
+	where, args, err := f.where()
+	if err != nil {
+		return 0, err
+	}
 	var n int
-	err := t.db.QueryRow(`SELECT COUNT(*) FROM raw_tcp_streams`+where, args...).Scan(&n)
+	err = t.db.QueryRow(`SELECT COUNT(*) FROM raw_tcp_streams`+where, args...).Scan(&n)
 	return n, err
 }
 

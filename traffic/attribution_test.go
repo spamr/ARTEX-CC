@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"database/sql"
 	"encoding/base64"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -158,18 +159,45 @@ func TestTagAttributesPlainHTTP(t *testing.T) {
 	})
 }
 
-// A CONNECT passed through unrecorded reports its tag on the tunnel event.
+// echoTunnel sends something other than TLS or HTTP through a tunnel to the echo
+// server at target.
+func echoTunnel(t *testing.T, proxyURL, target string) {
+	t.Helper()
+	u, err := url.Parse(proxyURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := net.Dial("tcp", u.Host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	_ = c.SetDeadline(time.Now().Add(10 * time.Second))
+	auth := ""
+	if u.User != nil {
+		pass, _ := u.User.Password()
+		auth = "Proxy-Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte(u.User.Username()+":"+pass)) + "\r\n"
+	}
+	_, _ = fmt.Fprintf(c, "CONNECT %s HTTP/1.1\r\nHost: %[1]s\r\n%s\r\n", target, auth)
+	br := bufio.NewReader(c)
+	if res, err := http.ReadResponse(br, &http.Request{Method: http.MethodConnect}); err != nil || res.StatusCode != http.StatusOK {
+		t.Fatalf("CONNECT: %v, %v", res, err)
+	}
+	_, _ = io.WriteString(c, "SSH-2.0-x\r\n")
+	if line, err := br.ReadString('\n'); err != nil {
+		t.Fatalf("got %q, %v", line, err)
+	}
+}
+
+// A tunnel copied unrecorded reports its CONNECT's tag on the tunnel event.
 func TestTagAttributesTunnel(t *testing.T) {
-	target := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte("ok"))
-	}))
-	t.Cleanup(target.Close)
-	u, _ := url.Parse(target.URL)
+	target := serveConns(t, func(c net.Conn) { _, _ = io.Copy(c, c) })
 	tr, fa := startTaggedProxy(t)
-	tr.pass.Store(u.Hostname(), time.Now().Add(time.Minute))
-	c := taggedClient(t, tr, "chat/tunnel")
-	c.Transport.(*http.Transport).DisableKeepAlives = true
-	get(t, c, target.URL)
+	addr, err := tr.TaggedProxyAddr("chat/tunnel")
+	if err != nil {
+		t.Fatal(err)
+	}
+	echoTunnel(t, addr, target)
 
 	wantClaimed(t, fa.wait(t, audit.EventTunnel, 1)[0].Attrs, "chat/tunnel")
 }

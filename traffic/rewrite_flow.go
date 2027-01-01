@@ -502,6 +502,10 @@ func (s *sink) Response(f *mproxy.Flow) {
 	if f.Request == nil || f.Response == nil {
 		return
 	}
+	if err := failedAnswer(f); err != nil {
+		s.answerFailed(f, err)
+		return
+	}
 	if s.t.anthropicOwns(f) {
 		s.t.recordAnthropic(f)
 		return
@@ -638,15 +642,14 @@ func (s *sink) applyStreamResponse(f *mproxy.Flow, res rewrite.Result) {
 	}
 }
 
-// RequestError fires when a request through an established MITM tunnel fails. If
-// the failure looks proxy/protocol-caused (h2 quirks, HEAD-with-body, protocol
-// errors) and not a plain target-unreachable error, the host is tunneled for
-// passthroughTTL: this request has already failed, later requests in the window
-// connect straight through, and the first one after the window tries
-// interception again. A request a rule rewrote never flags its host: the rule,
-// not the interception, may be at fault. Its log names the host, the error class
-// and the rules, never the URL or the error text.
-func (s *sink) RequestError(f *mproxy.Flow, err error) {
+// RequestError fires when a request fails before its answer reaches a hook.
+// Its host stays intercepted, since a target decides how its requests fail.
+func (s *sink) RequestError(f *mproxy.Flow, err error) { s.requestFailed(f, err) }
+
+// requestFailed releases what is kept for f and reports whether a rule rewrote
+// it. The log of such a request names the host, the error class and the rules,
+// never the URL or the error text.
+func (s *sink) requestFailed(f *mproxy.Flow, err error) (rewritten bool) {
 	if f != nil {
 		s.restoreConnection(f)
 	}
@@ -660,11 +663,11 @@ func (s *sink) RequestError(f *mproxy.Flow, err error) {
 			for _, id := range ids {
 				snap.rules.NoteError(id, rewrite.ErrClassTransport)
 			}
-			slog.Warn("rewritten request failed, host stays intercepted", "host", snap.host, "rules", ids, "class", rewrite.ErrClassTransport)
-			return
+			slog.Warn("rewritten request failed", "host", snap.host, "rules", ids, "class", rewrite.ErrClassTransport)
+			return true
 		}
 	}
-	s.t.maybePassthrough(f, err)
+	return false
 }
 
 // StreamResponseModifier passes every body through as received and wraps an

@@ -38,9 +38,11 @@ jobs:
         run: go test -coverprofile=coverage.out -covermode=atomic ./...
       - name: Root-only tests
         run: |
+          go test -c -o "$RUNNER_TEMP/cmd.test" ./cmd/artex-cc
+          sudo "$RUNNER_TEMP/cmd.test" -test.v -test.run '^TestServeRefusesABadPasswordFile$'
           go test -c -o "$RUNNER_TEMP/api.test" ./api
           cd api && sudo ARTEX_TEST_LIVE_FIREWALL=1 ARTEX_TEST_IPTABLES=1 "$RUNNER_TEMP/api.test" -test.v \
-            -test.run '^(TestExecFirewallLive|TestExecFirewallIPTables|TestReadGateFileAsExecutor|TestGateExistsAsExecutor|TestGateLooksAroundAsExecutor|TestApprovalFilesAsExecutor)$'
+            -test.run '^(TestExecFirewallLive|TestExecFirewallIPTables|TestReadGateFileAsExecutor|TestGateExistsAsExecutor|TestGateLooksAroundAsExecutor|TestApprovalFilesAsExecutor|TestReadWebPasswordFileAsRoot|TestPrivatePathAsRoot)$'
       - name: Upload coverage
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:

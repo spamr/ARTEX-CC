@@ -1930,7 +1930,8 @@ func ansiCString(cmd string, i int, b *strings.Builder) (end int, ok bool) {
 	for end = i; end < len(cmd) && cmd[end] != '\''; end++ {
 		if cmd[end] == '\\' && end+1 < len(cmd) {
 			end++
-			ok = ok && !strings.HasPrefix(cmd[end:], "x{")
+			// Some versions of dash take the quote after \c as the control character.
+			ok = ok && !strings.HasPrefix(cmd[end:], "x{") && (!strings.HasPrefix(cmd[end:], "c'") || strings.IndexByte(cmd[end+2:], '\'') < 0)
 			if escaped < 0 && cmd[end] == '\'' {
 				escaped = end
 			}
@@ -3757,15 +3758,19 @@ var rshEnv = []string{
 // read something the gate does not check.
 var configEnv = []string{"BASH_ENV=", "ENV=", "PROMPT_COMMAND=", "CURL_HOME=", "WGETRC=", "GIT_CONFIG_PARAMETERS=", "GIT_CONFIG_COUNT=", "GIT_CONFIG_GLOBAL=", "GIT_CONFIG_SYSTEM=", "GIT_ALLOW_PROTOCOL="}
 
+// printfCount matches the conversion with which printf assigns a number.
+var printfCount = regexp.MustCompile(`%[-+ #'0-9.*hlLjzt]*n`)
+
 // setsProxy reports whether seg gives a proxy variable a value that an
-// assignment would show, with printf -v or read. A glob may stand for either.
+// assignment would show, with printf -v, printf %n or read. A glob may stand for
+// any of them.
 func setsProxy(seg segment) bool {
 	prog, args := simpleCommand(seg.words)
 	if !hasName(prog, "printf", "read") || len(args) == 0 {
 		return false
 	}
 	glob := func(a string) bool { return seg.flags[a]&wordGlobs != 0 }
-	if hasName(prog, "printf") && !strings.HasPrefix(args[0], "-v") && !glob(args[0]) {
+	if hasName(prog, "printf") && !strings.HasPrefix(args[0], "-v") && !glob(args[0]) && !slices.ContainsFunc(args, printfCount.MatchString) {
 		return false
 	}
 	return slices.ContainsFunc(args, func(a string) bool {
@@ -4126,13 +4131,27 @@ func (s *hostScan) run(cm command, words []string, input func() []string, budget
 			}
 		}
 	}
+	// What the shell makes of an operand of env may be a variable to set, and the
+	// program the word after it.
+	k := slices.IndexFunc(words, setsEnv)
+	operand := k >= 0 && slices.Contains(words[k+1:], cm.prog)
+	notKnown := func() {
+		if operand {
+			s.cannot(&s.unknownRun, unknownOperand+shown(cm.prog))
+			return
+		}
+		s.notKnown(cm.prog)
+	}
+	if operand && s.wordFlag(cm.prog)&wordGlobs != 0 && !strings.Contains(cm.prog, "/") {
+		notKnown()
+	}
 	if unknownProgram(cm.prog) {
 		// A program the command assigns literally runs as that program,
 		// unless it runs code or other commands, which the gate reads only
 		// for a program it sees by name.
 		if progs, ok := s.scope.resolve(cm.prog); ok && len(progs) > 0 && !slices.ContainsFunc(progs, unknownProgram) {
-			if slices.ContainsFunc(progs, runsCode) {
-				s.notKnown(cm.prog)
+			if slices.ContainsFunc(progs, runsCode) || operand && slices.ContainsFunc(progs, func(p string) bool { return strings.Contains(p, "=") }) {
+				notKnown()
 			}
 			for _, p := range progs {
 				named := slices.Clone(words)
@@ -4146,8 +4165,8 @@ func (s *hostScan) run(cm command, words []string, input func() []string, budget
 			return
 		}
 		// One that may split into words runs whatever they name.
-		if s.wordFlag(cm.prog)&wordSplits != 0 || strings.Contains(cm.prog, "$@") || strings.Contains(cm.prog, "$*") {
-			s.notKnown(cm.prog)
+		if operand || s.wordFlag(cm.prog)&wordSplits != 0 || strings.Contains(cm.prog, "$@") || strings.Contains(cm.prog, "$*") {
+			notKnown()
 		}
 		if takesInput(words, cm.prog) {
 			s.notFed("the program " + shown(cm.prog))
@@ -4182,7 +4201,7 @@ func (s *hostScan) run(cm command, words []string, input func() []string, budget
 	if slices.ContainsFunc(names, func(n string) bool { return slices.Contains(globNames, n) }) && !hasName(cm.prog, parallelNames...) {
 		return
 	}
-	k := namedProgram(cm.args)
+	k = namedProgram(cm.args)
 	if k < 0 {
 		return
 	}
@@ -4388,11 +4407,16 @@ func (s *hostScan) scriptCommand(line string) {
 				paths = []string{cm.prog}
 			}
 			for _, p := range paths {
-				if strings.ContainsAny(p, "$`") {
+				sourced := cm.prog == "." || hasName(cm.prog, "source", ".")
+				if strings.ContainsAny(p, "$`") || sourced && (sourceOperand(seg, p) || searchesPath(p) && (s.gate.setsPath(line) || s.gate.startsMoved(line))) {
 					s.cannot(&s.unreadHelper, shown(p))
 					continue
 				}
-				for _, path := range s.paths(p, false) {
+				files := s.paths(p, false)
+				if sourced {
+					files = s.gate.sourcePaths(p)
+				}
+				for _, path := range files {
 					data, ok := s.read(path)
 					switch {
 					case ok && bytes.HasPrefix(data, []byte("\x7fELF")):
@@ -4569,6 +4593,7 @@ type shellVars struct {
 	resolving  map[string]bool
 	names      map[string]int
 	inTop      bool
+	pathSet    bool // a file it sources may set PATH
 }
 
 // varDef is one literal assignment: the segment it is in, the values it
@@ -4840,13 +4865,19 @@ func (s *hostScan) sourceVars(v *shellVars, args []string, i int) {
 		return
 	}
 	f := args[0]
-	if s.sourcing >= maxSourceDepth || strings.ContainsAny(f, "$`*?[") || s.rewritten(v, f) {
+	if s.literal || s.sourcing >= maxSourceDepth || strings.ContainsAny(f, "$`*?[") || s.rewritten(v, f) || searchesPath(f) && s.pathMoved(v) {
 		v.allBad = true
 		return
 	}
-	for _, path := range s.paths(f, false) {
+	for _, path := range s.gate.sourcePaths(f) {
 		s.sourceFile(v, path, i)
 	}
+}
+
+// pathMoved reports whether PATH may have changed where v's text sources a
+// file. executedScripts blocks a command line where its own text does that.
+func (s *hostScan) pathMoved(v *shellVars) bool {
+	return v.pathSet || !slices.Contains(s.gate.lines, v.cmd) && (s.gate.setsPath(v.cmd) || s.gate.startsMoved(v.cmd))
 }
 
 // sourceFile is sourceVars for the file at path.
@@ -4875,6 +4906,7 @@ func (s *hostScan) sourceFile(v *shellVars, path string, i int) {
 		v.allBad = true
 		return
 	}
+	v.pathSet = v.pathSet || fv.pathSet || s.gate.setsPath(fv.cmd)
 	if s.varWork += len(fv.defs) + len(fv.mentions); s.varWork > maxVarWork {
 		s.limit(tooManyValues)
 		v.allBad = true
@@ -5830,6 +5862,11 @@ func (s *hostScan) toolArgs(tool hostTool, args []string, input func() []string)
 				s.targetList(tool, val, input)
 			case pair:
 				s.route(val)
+			case tool.urls && (flag == "-H" && tool.curl || flag == "--header"):
+				// The literal reading finds the host only when a blank stands before it.
+				if name, h, _ := strings.Cut(val, ":"); strings.EqualFold(strings.TrimSpace(name), "Host") && !strings.ContainsAny(h, "$`") {
+					s.host(strings.TrimSpace(h), nil)
+				}
 			case flag == "-R" && tool.envUser && !forwardsTo(val):
 				s.add("127.0.0.1")
 			case tool.hosts != nil:
@@ -6639,6 +6676,9 @@ func (s *hostScan) canonicalHosts() {
 		}
 	}
 }
+
+// unknownOperand starts unknownRun when that is an operand of env or sudo.
+const unknownOperand = "the operand "
 
 // unreadSSHConfig starts unreadConfig when that is the file of an ssh -F.
 const unreadSSHConfig = "the ssh config file "
@@ -7594,8 +7634,17 @@ func (c *shellCommand) executedScripts() []gateScript {
 	var out []gateScript
 	// at holds each path read and its index in out, or -1.
 	at := map[string]int{}
+	var runs []sourceRun
+	texts := map[string]string{}
 	read := func(script string, args []string, program, shell, slash, sourced, zsh bool) {
-		for _, path := range c.scriptPaths(script) {
+		var paths []string
+		if sourced {
+			paths = c.sourcePaths(script)
+			runs[len(runs)-1].files = paths
+		} else {
+			paths = c.scriptPaths(script)
+		}
+		for _, path := range paths {
 			if k, ok := at[path]; ok {
 				if k >= 0 && sourced {
 					out[k].sourced = true
@@ -7630,6 +7679,7 @@ func (c *shellCommand) executedScripts() []gateScript {
 			if c.system[path] {
 				continue
 			}
+			texts[path] = string(data)
 			if program {
 				shell, slash = true, false
 				if first, _, _ := strings.Cut(string(data), "\n"); strings.HasPrefix(first, "#!") {
@@ -7665,12 +7715,20 @@ func (c *shellCommand) executedScripts() []gateScript {
 		}
 		segs, _ := c.cache.parse(line, false)
 		piped := pipedStdin(segs)
+		again := runsAgain.MatchString(line) || strings.Contains(line, "trap")
 		for i, seg := range segs {
 			cmds, _ := commands(seg.words)
 			for _, cm := range cmds {
 				files, rest, _ := scriptOperands(cm.prog, cm.args)
 				interp := interpreterName(cm.prog) != ""
 				sourced := cm.prog == "." || hasName(cm.prog, "source", ".")
+				if sourced && len(files) > 0 {
+					if sourceOperand(seg, files[0]) {
+						first(&c.sourceOption, files[0])
+						continue
+					}
+					runs = append(runs, sourceRun{line: line, name: files[0], segs: segs, seg: i, again: again})
+				}
 				_, x := fedBy(seg.words, cm.prog, mayBeXargs)
 				for k, f := range files {
 					if c.ctx.Err() != nil {
@@ -7720,6 +7778,7 @@ func (c *shellCommand) executedScripts() []gateScript {
 			}
 		}
 	}
+	c.sourceUnsure = c.unsureSource(runs, texts)
 	for _, code := range c.stdinCode {
 		out = append(out, gateScript{name: stdinName, text: code})
 	}
@@ -7904,6 +7963,15 @@ func scriptOperands(prog string, args []string) (files, rest []string, stdin boo
 			}
 		}
 		return files, nil, false
+	}
+	if name == "source" || name == "." {
+		if len(args) > 0 && args[0] == "--" {
+			args = args[1:]
+		}
+		if len(args) == 0 {
+			return files, nil, true
+		}
+		return append(files, args[0]), args[1:], false
 	}
 	in, ok := interpreters[name]
 	if !ok {

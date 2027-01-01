@@ -92,7 +92,7 @@ func (f *internalFilter) internalReason(ctx context.Context, lookup func(context
 			}
 		}
 	}
-	return func(a netip.Addr) string {
+	reason := func(a netip.Addr) string {
 		switch {
 		case a.IsLoopback():
 			return InternalLoopback
@@ -106,6 +106,14 @@ func (f *internalFilter) internalReason(ctx context.Context, lookup func(context
 			return InternalOwnAddress
 		}
 		return ""
+	}
+	return func(a netip.Addr) string {
+		for _, v4 := range traffic.EmbeddedIPv4(a) {
+			if why := reason(v4); why != "" {
+				return why
+			}
+		}
+		return reason(a)
 	}
 }
 

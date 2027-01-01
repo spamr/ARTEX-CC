@@ -16,6 +16,7 @@ import (
 
 const (
 	authFile       = "auth.json"
+	authLockFile   = "auth.lock"
 	setupTokenFile = "setup-token.json"
 	sessionCookie  = "artex-session"
 	sessionTTL     = 7 * 24 * time.Hour
@@ -30,7 +31,9 @@ const (
 type sessionHashKey struct{}
 
 type AuthConfig struct {
-	PasswordHash string        `json:"password_hash"`
+	PasswordHash string `json:"password_hash"`
+	// PasswordFile is where serve took the password from at its last start.
+	PasswordFile string        `json:"password_file,omitempty"`
 	Sessions     []authSession `json:"sessions,omitempty"`
 }
 
@@ -55,6 +58,26 @@ func (a *API) loadAuth() (AuthConfig, bool) {
 		return cfg, false
 	}
 	return cfg, cfg.PasswordHash != ""
+}
+
+// lockAuth guards a read and rewrite of auth.json, against web-password in
+// another process too: a session renewal would otherwise put back the password
+// it had just replaced. web-password needs the same lock, so where the file
+// system has none it refuses to run and the mutex is enough.
+func (a *API) lockAuth() (unlock func()) {
+	a.authMu.Lock()
+	if a.files == nil {
+		return a.authMu.Unlock
+	}
+	release, err := a.files.Lock(authLockFile)
+	if err != nil {
+		slog.Warn("locking the web UI login file failed", "err", err)
+		return a.authMu.Unlock
+	}
+	return func() {
+		release()
+		a.authMu.Unlock()
+	}
 }
 
 func hashSessionToken(token string) string {
@@ -116,7 +139,7 @@ func (a *API) setSessionCookie(w http.ResponseWriter, r *http.Request, token str
 }
 
 // startSession adds a new session to cfg, writes cfg and sets the session
-// cookie. The caller holds authMu.
+// cookie. The caller holds lockAuth.
 func (a *API) startSession(w http.ResponseWriter, r *http.Request, cfg AuthConfig) error {
 	now := time.Now()
 	token, s, err := newSession(now)
@@ -142,8 +165,7 @@ func (a *API) renewSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h := hashSessionToken(c.Value)
-	a.authMu.Lock()
-	defer a.authMu.Unlock()
+	defer a.lockAuth()()
 	cfg, ok := a.loadAuth()
 	if !ok {
 		return
@@ -163,8 +185,7 @@ func (a *API) renewSession(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) endSession(hash string) error {
-	a.authMu.Lock()
-	defer a.authMu.Unlock()
+	defer a.lockAuth()()
 	cfg, ok := a.loadAuth()
 	if !ok {
 		return nil
@@ -273,8 +294,7 @@ func (a *API) handleAuthInit(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "password must be at least 8 characters")
 		return
 	}
-	a.authMu.Lock()
-	defer a.authMu.Unlock()
+	defer a.lockAuth()()
 	if _, ok := a.loadAuth(); ok {
 		writeError(w, http.StatusConflict, "already initialized")
 		return
@@ -303,9 +323,14 @@ func (a *API) IssueSetupToken() (string, error) {
 	if a.files == nil {
 		return "", nil
 	}
-	a.authMu.Lock()
-	defer a.authMu.Unlock()
-	if _, ok := a.loadAuth(); ok || !a.authRequired {
+	defer a.lockAuth()()
+	if cfg, ok := a.loadAuth(); ok || !a.authRequired {
+		if ok && cfg.PasswordFile != "" {
+			cfg.PasswordFile = ""
+			if err := a.files.WriteJSON(authFile, cfg); err != nil {
+				return "", err
+			}
+		}
 		return "", a.files.Delete(setupTokenFile)
 	}
 	if tok := readSetupToken(a.files); tok != "" {
@@ -346,7 +371,7 @@ func LoginState(dataDir string) (passwordSet bool, setupToken string) {
 }
 
 // storeAuth sets a new password with one session, the caller's, so every
-// other session ends. The caller holds authMu.
+// other session ends. The caller holds lockAuth.
 func (a *API) storeAuth(w http.ResponseWriter, r *http.Request, password string) bool {
 	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
 	if err == nil {
@@ -380,8 +405,7 @@ func (a *API) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "invalid password")
 		return
 	}
-	a.authMu.Lock()
-	defer a.authMu.Unlock()
+	defer a.lockAuth()()
 	latest, ok := a.loadAuth()
 	if !ok || latest.PasswordHash != cfg.PasswordHash {
 		writeError(w, http.StatusUnauthorized, "invalid password")
@@ -396,6 +420,10 @@ func (a *API) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) handleAuthChangePassword(w http.ResponseWriter, r *http.Request) {
+	if a.passwordFile {
+		writeError(w, http.StatusConflict, "the password comes from the file ARTEX_WEB_PASSWORD_FILE names: change that file and restart the server")
+		return
+	}
 	var body struct {
 		CurrentPassword string `json:"current_password"`
 		NewPassword     string `json:"new_password"`
@@ -404,8 +432,7 @@ func (a *API) handleAuthChangePassword(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
-	a.authMu.Lock()
-	defer a.authMu.Unlock()
+	defer a.lockAuth()()
 	cfg, ok := a.loadAuth()
 	if !ok {
 		writeError(w, http.StatusConflict, "not initialized")

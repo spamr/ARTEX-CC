@@ -30,6 +30,9 @@ go test ./tools/...
 
 # Database tests (requires a PostgreSQL instance); -p 1 because they share the database
 ARTEX_TEST_PG="postgres://localhost/ccartex_test" go test -p 1 ./store/... ./api/... ./cmd/artex-cc/...
+
+# Web UI unit tests (after npm ci in web/)
+cd web && npm test
 ```
 
 Database tests are skipped when `ARTEX_TEST_PG` is not set, so `go test ./...` is safe to run without a database.

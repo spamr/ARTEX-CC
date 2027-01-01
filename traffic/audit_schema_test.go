@@ -89,64 +89,20 @@ func TestHTTPEventsMatchSchema(t *testing.T) {
 }
 
 func TestTunnelEventsMatchSchema(t *testing.T) {
-	target := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte("ok"))
-	}))
-	t.Cleanup(target.Close)
-	u, _ := url.Parse(target.URL)
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	closed := ln.Addr().String()
-	ln.Close()
-
+	raw := serveConns(t, func(c net.Conn) { _, _ = io.Copy(c, c) })
 	tr := startProxy(t)
 	log, path := openFixtureLog(t)
 	tr.SetAudit(log)
-	tr.pass.Store("127.0.0.1", time.Now().Add(time.Minute))
-	client := proxyClient(t, tr)
 
-	res, err := client.Get(target.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	res.Body.Close()
-	schematest.ReadLines(t, path, 1)
-
-	if res, err := client.Get("https://" + closed + "/"); err == nil {
-		res.Body.Close()
-		t.Fatal("request to a closed port succeeded")
-	}
-
-	lines := schematest.ReadLines(t, path, 2)
+	echoTunnel(t, "http://"+tr.Addr(), raw)
+	lines := schematest.ReadLines(t, path, 1)
 
 	if err := tr.SetAnthropic(AnthropicConfig{Hosts: []string{"127.0.0.1"}}); err != nil {
 		t.Fatal(err)
 	}
-	res, err = proxyClient(t, tr).Get(target.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	res.Body.Close()
+	echoTunnel(t, "http://"+tr.Addr(), raw)
 	lines = append(lines, schematest.ReadLines(t, filepath.Join(filepath.Dir(path), "anthropic.jsonl"), 1)...)
-
-	raw := serveConns(t, func(c net.Conn) { _, _ = io.Copy(c, c) })
-	if err := tr.SetAnthropic(AnthropicConfig{}); err != nil {
-		t.Fatal(err)
-	}
-	tr.pass.Clear()
-	c, br := openConnect(t, tr, raw)
-	_, _ = io.WriteString(c, "SSH-2.0-x\r\n")
-	if _, err := br.ReadString('\n'); err != nil {
-		t.Fatal(err)
-	}
-	c.Close()
-	lines = append(lines, schematest.ReadLines(t, path, 3)[2])
-
-	replace := append(portReplacements(u.Host, "8443"), portReplacements(closed, "9443")...)
-	replace = append(replace, portReplacements(raw, "22")...)
-	schematest.Check(t, audit.EventTunnel, lines, replace...)
+	schematest.Check(t, audit.EventTunnel, lines, portReplacements(raw, "22")...)
 }
 
 func TestTCPEventsMatchSchema(t *testing.T) {

@@ -104,20 +104,12 @@ func staleReportNotice(stale bool) string {
 const reportMaxReportBytes = 8 << 10
 
 func detailedReport(body, heading string) string {
-	return detailedReportLimit(body, heading, reportMaxReportBytes)
-}
-
-func detailedReportFull(body, heading string) string {
-	return detailedReportLimit(body, heading, 0)
-}
-
-func detailedReportLimit(body, heading string, limit int) string {
 	s := strings.TrimSpace(body)
 	if s == "" {
 		return ""
 	}
-	if limit > 0 && len(s) > limit {
-		cut := s[:limit]
+	if len(s) > reportMaxReportBytes {
+		cut := s[:reportMaxReportBytes]
 		for len(cut) > 0 && !utf8.ValidString(cut) {
 			cut = cut[:len(cut)-1]
 		}
@@ -126,7 +118,7 @@ func detailedReportLimit(body, heading string, limit int) string {
 			cut += "\n```"
 		}
 		return heading + "\n\n" + cut +
-			fmt.Sprintf("\n\n_Detailed report truncated at %d KiB; read the full text from the finding record._\n\n", limit>>10)
+			fmt.Sprintf("\n\n_Detailed report truncated at %d KiB; read the full text from the finding record._\n\n", reportMaxReportBytes>>10)
 	}
 	return heading + "\n\n" + s + "\n\n"
 }

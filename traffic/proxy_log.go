@@ -36,6 +36,9 @@ func logProxy(w io.Writer, f logrus.Formatter) {
 type urlRedactor struct{ next logrus.Formatter }
 
 func (f urlRedactor) Format(e *logrus.Entry) ([]byte, error) {
+	if !e.Logger.IsLevelEnabled(e.Level) { // a hook lowered the level
+		return nil, nil
+	}
 	data := make(logrus.Fields, len(e.Data))
 	for k, v := range e.Data {
 		if u, ok := v.(*url.URL); ok {
@@ -50,19 +53,23 @@ func (f urlRedactor) Format(e *logrus.Entry) ([]byte, error) {
 	})
 }
 
-// shortTimeouts turns go-mitmproxy's error with a stack trace for a connection
+// shortErrors turns go-mitmproxy's error with a stack trace for a connection
 // that timed out, as one does whose client reads nothing, into one line. Over
 // HTTP/2 the error only says that the client is gone, once for each request.
-type shortTimeouts struct{}
+// A request that its client canceled is a line at debug level.
+type shortErrors struct{}
 
-var logShortTimeouts = sync.OnceFunc(func() { logrus.AddHook(shortTimeouts{}) })
+var logShortErrors = sync.OnceFunc(func() { logrus.AddHook(shortErrors{}) })
 
-func (shortTimeouts) Levels() []logrus.Level { return []logrus.Level{logrus.ErrorLevel} }
+func (shortErrors) Levels() []logrus.Level { return []logrus.Level{logrus.ErrorLevel} }
 
-func (shortTimeouts) Fire(e *logrus.Entry) error {
+func (shortErrors) Fire(e *logrus.Entry) error {
 	msg, _, traced := strings.Cut(e.Message, "\n")
 	if traced && msg == "client disconnected" {
 		e.Level, e.Message = logrus.InfoLevel, msg
+	}
+	if traced && strings.HasSuffix(msg, "context canceled") {
+		e.Level, e.Message = logrus.DebugLevel, msg
 	}
 	if traced && (strings.HasPrefix(msg, "write tcp ") || strings.HasPrefix(msg, "read tcp ")) && strings.HasSuffix(msg, ": connection timed out") {
 		e.Level, e.Message = logrus.InfoLevel, "connection through the proxy timed out: "+msg

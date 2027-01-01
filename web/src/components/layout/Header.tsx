@@ -3,6 +3,8 @@ import { Button } from '../ui/button'
 import { Separator } from '../ui/separator'
 import { Kbd } from '../ui/kbd'
 import { ConnectionStatus } from '../ConnectionStatus'
+import { IconTooltip } from './IconTooltip'
+import { LogoutButton } from './LogoutButton'
 import { useNavBadges } from '../../hooks/useNavBadges'
 import { useUnreadFindings } from '../../hooks/useUnreadFindings'
 import { usePreferences, type ThemeMode } from '../../stores/preferences'
@@ -53,16 +55,18 @@ export function Header({ onToggleSidebar, onOpenPalette }: HeaderProps) {
       </div>
       <div className="flex min-w-0 items-center gap-2">
         <ConnectionStatus />
-        <Button
-          variant="ghost"
-          size="icon"
-          onClick={() => setThemeMode(nextTheme[theme_mode])}
-          aria-label={themeLabel}
-          title={themeLabel}
-          className="max-md:size-10"
-        >
-          <ThemeIcon className="size-4" />
-        </Button>
+        <IconTooltip label={themeLabel}>
+          <Button
+            variant="ghost"
+            size="icon"
+            onClick={() => setThemeMode(nextTheme[theme_mode])}
+            aria-label={themeLabel}
+            className="max-md:size-10"
+          >
+            <ThemeIcon className="size-4" />
+          </Button>
+        </IconTooltip>
+        <LogoutButton />
       </div>
     </header>
   )

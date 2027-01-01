@@ -22,17 +22,13 @@ type AuditEmitter interface {
 
 type auditRef struct{ e AuditEmitter }
 
-// TunnelReasonMITMFailed is artex.tunnel.reason for a host passed through
-// because interception of it failed (see maybePassthrough).
-const TunnelReasonMITMFailed = "mitm_failed"
-
 // TunnelReasonRawBytes is artex.tunnel.reason for a tunnel the proxy copies as
-// it is, since it does not start with TLS or a whole HTTP request header.
+// it is, since it starts with neither TLS nor a valid HTTP/1 request header.
 const TunnelReasonRawBytes = "raw_bytes"
 
 // SetAudit sends an artex.http event to the target stream for every exchange
-// the proxy records, and an artex.tunnel event for every CONNECT it passes
-// through unrecorded. Nil stops them.
+// the proxy records, and an artex.tunnel event for every CONNECT it copies
+// unrecorded. Nil stops them.
 func (t *Traffic) SetAudit(e AuditEmitter) {
 	if e == nil {
 		t.auditor.Store(nil)
@@ -138,9 +134,8 @@ func (t *Traffic) emitStreamStart(id string, rq requestView, rs responseView, ki
 	t.emitHTTP(x)
 }
 
-// tunnel is a CONNECT being passed through unrecorded, reported when it ends.
+// tunnel is a CONNECT being copied unrecorded, reported when it ends.
 type tunnel struct {
-	reason    string
 	host      string
 	port      int
 	start     time.Time
@@ -149,10 +144,9 @@ type tunnel struct {
 	egress    egressVerdict
 }
 
-// openTunnel notes a CONNECT passed through for reason; its event is written
-// when the client connection closes, or at once when the tunnel cannot be set
-// up.
-func (t *Traffic) openTunnel(f *mproxy.Flow, reason string) {
+// openTunnel notes a CONNECT copied as raw bytes; its event is written when the
+// client connection closes.
+func (t *Traffic) openTunnel(f *mproxy.Flow) {
 	if t.auditor.Load() == nil || f.ConnContext == nil || f.ConnContext.ClientConn == nil {
 		return
 	}
@@ -160,38 +154,32 @@ func (t *Traffic) openTunnel(f *mproxy.Flow, reason string) {
 	if raw := f.Request.Raw(); raw != nil {
 		host = hostOnly(raw.Host)
 	}
-	tn := &tunnel{reason: reason, host: host, port: portOf(f.Request.URL), start: f.StartTime, attr: t.attributionOf(f), anthropic: t.anthropicOwns(f)}
+	tn := &tunnel{host: host, port: portOf(f.Request.URL), start: f.StartTime, attr: t.attributionOf(f), anthropic: t.anthropicOwns(f)}
 	if !tn.anthropic {
 		tn.egress = t.egressVerdict(tn.host, tn.port)
 	}
 	t.tunnels.Store(f.ConnContext.ClientConn, tn)
 }
 
-func (t *Traffic) closeTunnel(cc *mproxy.ClientConn, err error) {
+func (t *Traffic) closeTunnel(cc *mproxy.ClientConn) {
 	v, ok := t.tunnels.LoadAndDelete(cc)
 	if !ok {
 		return
 	}
 	tn := v.(*tunnel)
 	attrs := map[string]any{
-		"artex.tunnel.reason": tn.reason,
+		"artex.tunnel.reason": TunnelReasonRawBytes,
 		"artex.duration_ns":   time.Since(tn.start).Nanoseconds(),
 	}
 	serverAttrs(attrs, tn.host, tn.port)
 	attributionAttrs(attrs, tn.attr)
 	body := "tunneled " + net.JoinHostPort(tn.host, strconv.Itoa(tn.port)) + " unrecorded"
-	sev := audit.SeverityInfo
-	if err != nil {
-		attrs["error.type"] = connectErrorType(err)
-		body += ", failed"
-		sev = audit.SeverityWarn
-	}
 	stream := audit.StreamTarget
 	if tn.anthropic {
 		stream = audit.StreamAnthropic
 	}
 	tn.egress.addAttrs(attrs)
-	t.emitAuditTo(stream, audit.Event{Severity: sev, Name: audit.EventTunnel, Body: body, Attrs: attrs})
+	t.emitAuditTo(stream, audit.Event{Severity: audit.SeverityInfo, Name: audit.EventTunnel, Body: body, Attrs: attrs})
 }
 
 // emitTCP reports a TCP stream the SOCKS5 listener relayed and recorded

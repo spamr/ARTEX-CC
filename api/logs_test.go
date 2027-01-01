@@ -10,6 +10,8 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -163,6 +165,21 @@ func TestHandleSystem_WithDataDir(t *testing.T) {
 	body := decodeRecorder(t, rec)
 	if body["data_dir"] != dir {
 		t.Fatalf("data_dir: want %s, got %v", dir, body["data_dir"])
+	}
+}
+
+func TestHandleSystem_RelativeDataDir(t *testing.T) {
+	t.Chdir(t.TempDir())
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for dir, want := range map[string]string{".": cwd, "./pentest": filepath.Join(cwd, "pentest")} {
+		rec := httptest.NewRecorder()
+		New(&mockStore{}, nil, 1, 1, WithDataDir(dir)).Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/system", nil))
+		if got := decodeRecorder(t, rec)["data_dir"]; got != want {
+			t.Errorf("data_dir for --data %s: want %s, got %v", dir, want, got)
+		}
 	}
 }
 

@@ -20,9 +20,7 @@ const paceWaitMax = 30 * time.Second
 
 // Requestheaders runs before a request goes upstream. Every request through the
 // proxy is traffic to a target, so each one is paced by the current noise
-// profile: per request inside an intercepted tunnel and for plain HTTP, and once
-// per connection for a tunnel passed through without interception, whose
-// requests the proxy never sees.
+// profile, inside a tunnel and for plain HTTP alike.
 func (s *sink) Requestheaders(f *mproxy.Flow) {
 	if f.Request == nil {
 		return
@@ -35,18 +33,16 @@ func (s *sink) Requestheaders(f *mproxy.Flow) {
 	if f.Request.URL == nil {
 		return
 	}
-	if f.Request.Method != http.MethodConnect && s.t != nil {
+	if f.Request.Method == http.MethodConnect {
+		s.noteRawTunnel(f)
+		return
+	}
+	if s.t != nil {
 		if s.t.gateRequest(f) || s.t.refuseRequest(f) {
 			return
 		}
 		s.t.carryAttribution(f)
-	}
-	if f.Request.Method == http.MethodConnect && (f.ConnContext == nil || f.ConnContext.Intercept) {
-		s.noteRawTunnel(f)
-		return
-	}
-	if f.Request.Method == http.MethodConnect && s.t != nil {
-		s.t.openTunnel(f, TunnelReasonMITMFailed)
+		s.watchAnswer(f)
 	}
 	if otherUpstream(f) {
 		f.UseSeparateClient = true
@@ -102,6 +98,7 @@ func (s *sink) ServerConnected(cc *mproxy.ConnContext) {
 			c.client = r.(*clientReader)
 		}
 		cc.ServerConn.Conn = c
+		s.useUpstreamTransport(cc)
 	}
 }
 
@@ -109,17 +106,9 @@ func (s *sink) ClientDisconnected(cc *mproxy.ClientConn) {
 	s.clients.Delete(cc)
 	if s.t != nil {
 		s.t.snaps.requestSweep()
-		s.t.closeTunnel(cc, nil)
+		s.t.closeTunnel(cc)
 		s.t.conns.Delete(cc)
 		s.t.upstreamTLS.Delete(cc)
-	}
-}
-
-// HTTPConnectError fires when a CONNECT cannot be set up, which for a
-// passthrough tunnel means it never carried anything.
-func (s *sink) HTTPConnectError(f *mproxy.Flow, err error) {
-	if s.t != nil && f.ConnContext != nil && !f.ConnContext.Intercept {
-		s.t.closeTunnel(f.ConnContext.ClientConn, err)
 	}
 }
 
@@ -133,7 +122,7 @@ func pace(f *mproxy.Flow) {
 	}
 	ctx, cancel := context.WithTimeout(client, paceWaitMax)
 	defer cancel()
-	host := paceKey(f.Request)
+	host := egress.HostKey(f.Request.URL)
 	if err := egress.Wait(ctx, host); err != nil && client.Err() == nil {
 		if errors.Is(err, egress.ErrPaceBacklog) {
 			slog.Warn("pacing backlog over the wait limit, sending unpaced", "host", host, "limit", paceWaitMax)
@@ -143,23 +132,9 @@ func pace(f *mproxy.Flow) {
 	}
 }
 
-// paceKey is the pacing bucket of a request. A CONNECT target carries no scheme,
-// so host:443 would get a bucket apart from the https requests to the same host
-// once a tunnel is intercepted. Give it the scheme its port implies, and the
-// host the client named, which a passthrough tunnel's pinned address replaces.
-func paceKey(r *mproxy.Request) string {
-	u := r.URL
-	if r.Method == http.MethodConnect && u.Scheme == "" {
-		host := u.Host
-		if raw := r.Raw(); raw != nil && raw.Host != "" {
-			host = raw.Host
-		}
-		return connectPaceKey(host)
-	}
-	return egress.HostKey(u)
-}
-
-// connectPaceKey is the pacing bucket of a CONNECT to host:port.
+// connectPaceKey is the pacing bucket of a SOCKS5 CONNECT to host:port, which
+// names no scheme: the one its port implies, so that it shares the bucket of
+// the requests to that host.
 func connectPaceKey(hostport string) string {
 	u := &url.URL{Scheme: "https", Host: hostport}
 	if u.Port() == "80" {

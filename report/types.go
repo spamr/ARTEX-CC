@@ -104,21 +104,6 @@ func (q FindingQuality) ReportStale() bool {
 	return q.Report != "" && q.EvidenceVersion != q.ReportEvidenceVersion
 }
 
-// ExportFinding is a finding formatted for external export.
-type ExportFinding struct {
-	ID              int64
-	VulnClass       string
-	Name            string
-	Severity        string
-	Summary         string
-	Evidence        string
-	Status          string
-	ReportState     string
-	TaskDescription string
-	Report          string
-	CreatedAt       time.Time
-}
-
 const (
 	VerificationVerified      = "verified"
 	VerificationUnverified    = "unverified"

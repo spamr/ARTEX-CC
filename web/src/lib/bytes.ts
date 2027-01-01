@@ -27,8 +27,13 @@ function invisible(r: number): boolean {
     (r >= 0x202a && r <= 0x202e) ||
     (r >= 0x2060 && r <= 0x206f) ||
     (r >= 0xfff9 && r <= 0xfffb) ||
-    (r >= 0xe0000 && r <= 0xe007f)
+    (r >= 0xe0000 && r <= 0xe007f) ||
+    (r >= 0xe0100 && r <= 0xe01ef)
   )
+}
+
+function variation(r: number): boolean {
+  return r >= 0xfe00 && r <= 0xfe0f
 }
 
 function joins(r: number): boolean {
@@ -55,7 +60,7 @@ export function textDump(bytes: Uint8Array): string {
     const literalEscape = rune === 0x5c && bytes[i + 1] === 0x78 && bytes[i + 2] === 0x7b
     if (rune === 0x0d && next === 0x0a) {
       endRun()
-    } else if (control || literalEscape || (invisible(rune) && !joiner)) {
+    } else if (control || literalEscape || (variation(rune) && variation(prev)) || (invisible(rune) && !joiner)) {
       for (const b of bytes.subarray(i, i + size)) run.push(HEX[b].toUpperCase())
     } else {
       endRun()

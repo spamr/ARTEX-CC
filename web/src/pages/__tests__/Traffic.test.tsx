@@ -78,6 +78,39 @@ describe('Traffic', () => {
     expect(String(fetchMock.mock.calls[0][0])).toContain('host=app.example')
   })
 
+  it('searches bodies once the text is long enough', async () => {
+    const fetchMock = stubTraffic(() => new Response('{}', { status: 200 }))
+    const user = userEvent.setup()
+    renderTraffic()
+    await user.click(await screen.findByRole('button', { name: 'Body' }))
+    const search = screen.getByLabelText('Search request and response bodies')
+    await user.type(search, 'id')
+    expect(await screen.findByText('Type at least 3 characters to search bodies.')).toBeInTheDocument()
+    await user.type(search, '=')
+    await waitFor(() => expect(screen.queryByText('Type at least 3 characters to search bodies.')).not.toBeInTheDocument())
+    await waitFor(() => expect(String(fetchMock.mock.lastCall![0])).toContain('body=id%3D'))
+    expect(fetchMock.mock.calls.filter(([url]) => String(url).includes('body='))).toHaveLength(1)
+  })
+
+  it('filters by status once it is whole', async () => {
+    const fetchMock = stubTraffic(() => new Response('{}', { status: 200 }))
+    const user = userEvent.setup()
+    renderTraffic()
+    const status = await screen.findByLabelText('Status codes')
+    await user.type(status, '4x')
+    expect(await screen.findByText('Type a whole status, such as 404 or 4xx.')).toBeInTheDocument()
+    await user.type(status, 'x')
+    await waitFor(() => expect(String(fetchMock.mock.lastCall![0])).toContain('status=4xx'))
+    expect(screen.queryByText('Type a whole status, such as 404 or 4xx.')).not.toBeInTheDocument()
+    expect(fetchMock.mock.calls.filter(([url]) => String(url).includes('status='))).toHaveLength(1)
+  })
+
+  it('says why a filter was refused', async () => {
+    vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(new Response(JSON.stringify({ error: 'status "4y" is not a code' }), { status: 400 }))))
+    renderTraffic('/traffic?status=4y')
+    expect(await screen.findByText('Failed to load traffic: status "4y" is not a code (400)')).toBeInTheDocument()
+  })
+
   it('reports an exchange that cannot be loaded', async () => {
     stubTraffic(() => new Response('{}', { status: 404, statusText: 'Not Found' }))
     renderTraffic('/traffic?selected=x1')

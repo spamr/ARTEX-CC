@@ -1,9 +1,10 @@
 import { useQuery } from '@tanstack/react-query'
+import { responseError } from '../lib/api'
 import type { TCPStreamDetail, TCPStreamPage, TrafficDetail, TrafficPage } from '../lib/types'
 
 async function fetchJSON<T>(url: string, signal?: AbortSignal): Promise<T> {
   const res = await fetch(url, { signal })
-  if (!res.ok) throw new Error(`${res.status} ${res.statusText}`)
+  if (!res.ok) throw await responseError(res)
   return res.json() as Promise<T>
 }
 

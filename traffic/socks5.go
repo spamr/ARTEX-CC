@@ -674,7 +674,7 @@ func (s *socks5Server) dialTarget(host string, port int, attr Attribution, anthr
 	failed := func(err error) {
 		s.t.emitTCP(RawTCPCapture{Host: host, Port: port, StartedAt: startedAt, EndedAt: time.Now(), Attribution: attr}, "", anthropic, scope, err)
 	}
-	why, addr, _, err := s.t.refusal(ctx, host, port)
+	why, addr, err := s.t.refusal(ctx, host, port)
 	if err != nil {
 		slog.Warn("socks5 could not resolve a destination", "host", host, "err", err)
 		failed(err)

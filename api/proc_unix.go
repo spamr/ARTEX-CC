@@ -3,6 +3,7 @@
 package api
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"syscall"
@@ -47,4 +48,13 @@ func keepModeAndOwner(f *os.File, old os.FileInfo) error {
 		return err
 	}
 	return f.Sync()
+}
+
+// lockFile waits for an exclusive lock on f, held until f is closed.
+func lockFile(f *os.File) error {
+	for {
+		if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); !errors.Is(err, syscall.EINTR) {
+			return err
+		}
+	}
 }

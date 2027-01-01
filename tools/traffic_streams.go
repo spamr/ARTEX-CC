@@ -2,6 +2,7 @@ package tools
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"strings"
 	"time"
@@ -53,7 +54,7 @@ func streamTime(ms int64) string {
 	return time.UnixMilli(ms).UTC().Format("2006-01-02T15:04:05.000Z")
 }
 
-func readTCPStream(t *traffic.Traffic, s *traffic.RawTCPStream, direction string, offset, limit int64) (Result, error) {
+func readTCPStream(ctx context.Context, t *traffic.Traffic, s *traffic.RawTCPStream, direction string, offset, limit int64) (Result, error) {
 	if limit <= 0 || limit > maxStreamRead {
 		limit = maxStreamRead
 	}
@@ -91,7 +92,14 @@ func readTCPStream(t *traffic.Traffic, s *traffic.RawTCPStream, direction string
 		if content.Len() > 0 {
 			content.WriteString("\n\n")
 		}
-		content.WriteString("--- " + d.title + " ---\n" + printableBytes(data))
+		shown, err := maskPage(ctx, data, offset, func(offset, length int64) ([]byte, error) {
+			b, _, err := t.RawTCPRange(s, d.name, offset, length)
+			return b, err
+		})
+		if err != nil {
+			return errResult("mask the stored passwords in it: " + err.Error()), nil
+		}
+		content.WriteString("--- " + d.title + " ---\n" + printableBytes(shown))
 	}
 	if content.Len() == 0 {
 		return errResult(fmt.Sprintf("direction %q is not valid (use c2s or s2c)", direction)), nil
@@ -116,6 +124,7 @@ func printableBytes(b []byte) string {
 		case r == utf8.RuneError && n == 1,
 			unicode.IsControl(r) && r != '\n' && r != '\r' && r != '\t',
 			bytes.HasPrefix(b, []byte(`\x{`)),
+			variation(r) && variation(prev),
 			invisible(r) && (r != 0x200C && r != 0x200D || !joins(prev) || !joins(next)):
 			if escaping {
 				sb.WriteByte(' ')
@@ -149,11 +158,16 @@ func invisible(r rune) bool {
 		r >= 0x202A && r <= 0x202E,
 		r >= 0x2060 && r <= 0x206F,
 		r >= 0xFFF9 && r <= 0xFFFB,
-		r >= 0xE0000 && r <= 0xE007F:
+		r >= 0xE0000 && r <= 0xE007F,
+		r >= 0xE0100 && r <= 0xE01EF:
 		return true
 	}
 	return false
 }
+
+// variation reports whether r picks a form of the character before it, as in
+// emoji. Text needs one at a time; a run of them can carry hidden bytes.
+func variation(r rune) bool { return r >= 0xFE00 && r <= 0xFE0F }
 
 // joins reports whether r can need a zero-width joiner or non-joiner beside it.
 // Arabic, the Indic scripts and emoji, which do, all start at U+0600; Latin,

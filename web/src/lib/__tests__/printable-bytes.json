@@ -10,6 +10,8 @@
   {"name": "zero-width characters", "hex": "61e2808b62e281a063c2ad64cd8f65", "text": "a\\x{E2 80 8B}b\\x{E2 81 A0}c\\x{C2 AD}d\\x{CD 8F}e"},
   {"name": "byte order mark", "hex": "efbbbf61efbbbf", "text": "\\x{EF BB BF}a\\x{EF BB BF}"},
   {"name": "tag characters", "hex": "61f3a08181f3a081bf62", "text": "a\\x{F3 A0 81 81 F3 A0 81 BF}b"},
+  {"name": "variation selectors", "hex": "61f3a08480f3a087af62efb881efb882efb88f63", "text": "a\\x{F3 A0 84 80 F3 A0 87 AF}b\ufe01\\x{EF B8 82 EF B8 8F}c"},
+  {"name": "emoji and text styles", "hex": "e29da4efb88fe29da4efb88f20e298baefb88e2031efb88fe283a3", "text": "\u2764\ufe0f\u2764\ufe0f \u263a\ufe0e 1\ufe0f\u20e3"},
   {"name": "joiners in Latin text", "hex": "6576e2808c696ce2808d", "text": "ev\\x{E2 80 8C}il\\x{E2 80 8D}"},
   {"name": "joiners at the ends", "hex": "e2808cd985e2808d", "text": "\\x{E2 80 8C}\u0645\\x{E2 80 8D}"},
   {"name": "repeated joiners", "hex": "d985e2808ce2808dd985", "text": "\u0645\\x{E2 80 8C E2 80 8D}\u0645"},

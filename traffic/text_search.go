@@ -421,24 +421,33 @@ func (t *Traffic) bodyForms(r *recordedText) [][]byte {
 
 func longLike(term string) bool { return utf8.RuneCountInString(term) > likeTerm }
 
-// likeFilter is `column LIKE '%term%'` for any of columns, in time proportional
-// to the text searched however long term is. The condition holds until ctx ends,
-// so callers have to cancel it.
+var escapeLike = strings.NewReplacer(`\`, `\\`, "%", `\%`, "_", `\_`)
+
+// containsPattern is the pattern with which `LIKE ? ESCAPE '\'` finds term. It
+// is NULL, which matches nothing, for a term with a NUL character, since LIKE
+// would read the pattern only up to there.
+func containsPattern(term string) sql.NullString {
+	return sql.NullString{String: "%" + escapeLike.Replace(term) + "%", Valid: !strings.Contains(term, "\x00")}
+}
+
+// likeFilter is the condition that any of columns contains term, in time
+// proportional to the text searched however long term is. The condition holds
+// until ctx ends, so callers have to cancel it.
 func likeFilter(ctx context.Context, term string, columns ...string) (cond string, args []any) {
-	pattern := "%" + term + "%"
+	pattern := containsPattern(term)
 	var id int64
-	if longLike(term) {
+	if pattern.Valid && longLike(term) {
 		id = likeID.Add(1)
-		likePatterns.Store(id, newLikePattern(pattern))
+		likePatterns.Store(id, newLikePattern(pattern.String))
 		context.AfterFunc(ctx, func() { likePatterns.Delete(id) })
 	}
 	var conds []string
 	for _, c := range columns {
 		if id == 0 {
-			conds, args = append(conds, c+" LIKE ?"), append(args, pattern)
+			conds, args = append(conds, c+` LIKE ? ESCAPE '\'`), append(args, pattern)
 			continue
 		}
-		conds = append(conds, fmt.Sprintf("CASE WHEN octet_length(%s)<=%d THEN %s LIKE ? ELSE traffic_like(?,%s) END", c, likeText, c, c))
+		conds = append(conds, fmt.Sprintf(`CASE WHEN octet_length(%s)<=%d THEN %s LIKE ? ESCAPE '\' ELSE traffic_like(?,%s) END`, c, likeText, c, c))
 		args = append(args, pattern, id)
 	}
 	return "(" + strings.Join(conds, " OR ") + ")", args
@@ -462,9 +471,10 @@ func init() {
 	})
 }
 
-// likePattern is a pattern of SQLite's LIKE. Matching keeps one bit for each
-// count of leading characters that match, so 64 of them cost one or two steps
-// per character of text.
+// likePattern is a pattern of SQLite's LIKE with ESCAPE '\', which has to
+// precede a character. Matching keeps one bit for each count of leading
+// characters that match, so 64 of them cost one or two steps per character of
+// text.
 type likePattern struct {
 	n         int                 // characters other than %
 	any, stay []uint64            // where _ is, and the counts that a % follows
@@ -494,6 +504,10 @@ func newLikePattern(pattern string) *likePattern {
 		if c == '_' {
 			set(&p.any)
 		} else {
+			if c == '\\' {
+				c, size = readUTF8(b)
+				b = b[size:]
+			}
 			c = lowerASCII(c)
 			words := p.at[c]
 			if len(words) == 0 || words[len(words)-1].i != p.n/64 {

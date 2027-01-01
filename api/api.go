@@ -61,6 +61,7 @@ type API struct {
 	cookieSecure *bool
 	authMu       sync.Mutex
 	setupToken   string
+	passwordFile bool
 	authAttempts attemptLimiter
 }
 

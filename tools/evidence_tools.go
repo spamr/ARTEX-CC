@@ -18,6 +18,7 @@ import (
 
 	"github.com/SREsAreHumanToo/ARTEX-CC/evidence"
 	"github.com/SREsAreHumanToo/ARTEX-CC/internal/hostname"
+	"github.com/SREsAreHumanToo/ARTEX-CC/redact"
 )
 
 // ExecConfig controls how capture_command_output runs the child process.
@@ -504,7 +505,12 @@ func makeCaptureCommandOutput(es *evidence.Store, store Store, taskID int64, ec 
 			}
 			captureErr := store.FinishCommandCapture(ctx, captureID, ev.ID, ev.SHA256, int64(len(header)))
 
-			preview := output[:min(len(output), 500)]
+			preview, err := maskPage(ctx, output[:min(len(output), 500)], 0, func(offset, length int64) ([]byte, error) {
+				return output[offset:min(offset+length, int64(len(output)))], nil
+			})
+			if err != nil {
+				preview = []byte(redact.SkippedMarker)
+			}
 
 			res := map[string]any{
 				"evidence_id":    ev.ID,

@@ -33,12 +33,22 @@ function stubLogin(info: ClaudeLoginInfo) {
   return { fetchMock, state }
 }
 
-function renderCard() {
+const allPorts = 'ssh -L 54545:127.0.0.1:54545 -L 54546:127.0.0.1:54546 -L 54547:127.0.0.1:54547 -L 54548:127.0.0.1:54548 -L 54549:127.0.0.1:54549 -L 54550:127.0.0.1:54550 -L 54551:127.0.0.1:54551 -L 54552:127.0.0.1:54552 -L 54553:127.0.0.1:54553 -L 54554:127.0.0.1:54554 USER@DOCKER_HOST'
+const pasteInDocker = 'docker compose exec -it artex artex-cc claude-account add "Work" --data /app/data'
+const pasteNative = 'artex-cc claude-account add "Work" --data /srv/pentest'
+
+function openAt(hostname: string) {
+  vi.stubGlobal('location', { hostname })
+}
+
+function renderCard(dataDir = '/srv/pentest') {
   const client = new QueryClient()
   const invalidate = vi.spyOn(client, 'invalidateQueries')
   render(
     <QueryClientProvider client={client}>
-      <ClaudeLoginCard />
+      <main>
+        <ClaudeLoginCard dataDir={dataDir} />
+      </main>
     </QueryClientProvider>,
   )
   return { invalidate }
@@ -130,6 +140,98 @@ describe('ClaudeLoginCard', () => {
     renderCard()
     expect(await screen.findByText('COMPOSE_PROFILES=login')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Sign in' })).not.toBeInTheDocument()
+  })
+
+  it('gives the commands for another computer before a Docker sign-in starts', async () => {
+    openAt('artex.example.com')
+    stubLogin({ mode: 'sidecar', login: {} })
+    renderCard()
+    const paste = await screen.findByText(pasteInDocker)
+    expect(paste.compareDocumentPosition(screen.getByText(allPorts)) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(screen.getByText(/works with 2\.1\.354/)).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'issue 618' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Sign in' })).toBeInTheDocument()
+    expect(document.body).not.toHaveTextContent('artex.example.com')
+  })
+
+  it('gives the terminal route to another computer while the claude-login service is off', async () => {
+    openAt('artex.example.com')
+    stubLogin({ mode: 'sidecar', error: 'the claude-login service is not reachable: dial tcp', login: {} })
+    renderCard()
+    expect(await screen.findByText(pasteInDocker)).toBeInTheDocument()
+    expect(screen.getByText(/does not need the claude-login service/)).toBeInTheDocument()
+    expect(screen.getByText('COMPOSE_PROFILES=login')).toBeInTheDocument()
+    expect(screen.queryByText(allPorts)).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Sign in' })).not.toBeInTheDocument()
+  })
+
+  it('gives the terminal route to another computer without Docker', async () => {
+    openAt('artex.example.com')
+    stubLogin({ mode: 'local', login: {} })
+    renderCard()
+    expect(await screen.findByText(pasteNative)).toBeInTheDocument()
+    expect(screen.queryByText(/docker/i)).not.toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: 'issue 618' })).not.toBeInTheDocument()
+  })
+
+  it('quotes the data directory in the terminal command', async () => {
+    openAt('artex.example.com')
+    stubLogin({ mode: 'local', login: {} })
+    renderCard('/srv/my data')
+    expect(await screen.findByText(`artex-cc claude-account add "Work" --data '/srv/my data'`)).toBeInTheDocument()
+  })
+
+  it.each([
+    ['sidecar', 'USER@DOCKER_HOST'],
+    ['local', 'USER@ARTEX_HOST'],
+  ] as const)('gives another computer the port of a running %s sign-in', async (mode, host) => {
+    openAt('artex.example.com')
+    stubLogin({ mode, login: { id: 'l1', state: 'waiting', label: 'Team', url: authorize, callback_port: 54547, expires_at: expires } })
+    renderCard()
+    expect(await screen.findByText(`ssh -L 54547:127.0.0.1:54547 ${host}`)).toBeInTheDocument()
+    expect(screen.queryByText(allPorts)).not.toBeInTheDocument()
+  })
+
+  it.each([
+    ['back to its start when that is above the page', -300, 136],
+    ['not at all when its start is in view', 200, 500],
+  ])('a started sign-in scrolls the card %s', async (_, top, scrolled) => {
+    openAt('artex.example.com')
+    stubLogin({ mode: 'local', login: {} })
+    vi.spyOn(window, 'open').mockReturnValue(null)
+    renderCard()
+    await userEvent.type(await screen.findByLabelText('Label'), 'Work')
+    const main = screen.getByRole('main')
+    main.scrollTop = 500
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+      return { top: this === main ? 48 : top } as DOMRect
+    })
+    await userEvent.click(screen.getByRole('button', { name: 'Sign in' }))
+    await screen.findByRole('button', { name: 'Cancel' })
+    expect(main.scrollTop).toBe(scrolled)
+  })
+
+  it.each([
+    [{ id: 'l1', state: 'failed', label: 'Team', error: 'timed out' }, 'Sign-in for Team failed: timed out'],
+    [{ id: 'l1', state: 'canceled', label: 'Team' }, 'Sign-in for Team was canceled.'],
+  ] as [ClaudeLoginStatus, string][])('reports a sign-in that ended above the commands for another computer', async (login, text) => {
+    openAt('artex.example.com')
+    stubLogin({ mode: 'sidecar', login })
+    renderCard()
+    const result = await screen.findByText(text)
+    expect(result.compareDocumentPosition(screen.getByText(allPorts)) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
+  it.each([
+    [{ mode: 'sidecar', login: {} }, /browser on the\s+Docker host/],
+    [{ mode: 'sidecar', error: 'not reachable', login: {} }, 'COMPOSE_PROFILES=login'],
+    [{ mode: 'local', login: {} }, /machine that runs ARTEX/],
+  ] as [ClaudeLoginInfo, string | RegExp][])('keeps the commands for another computer off localhost (%j)', async (info, text) => {
+    stubLogin(info)
+    renderCard()
+    expect(await screen.findByText(text)).toBeInTheDocument()
+    expect(screen.queryByText(/claude-account add/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/ssh -L 54545/)).not.toBeInTheDocument()
   })
 
   it('says when the platform cannot sign in from the web UI', async () => {

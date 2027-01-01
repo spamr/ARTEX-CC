@@ -3,6 +3,7 @@ package api
 import (
 	"database/sql"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -16,6 +17,19 @@ func (a *API) registerTrafficRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/traffic/streams", a.handleTCPStreams)
 	mux.HandleFunc("GET /api/traffic/streams/{id}", a.handleTCPStreamDetail)
 	mux.HandleFunc("GET /api/traffic/streams/{id}/data", a.handleTCPStreamData)
+}
+
+// filterParam is the number a query parameter filters by, or unset without one.
+func filterParam(r *http.Request, name string, least, unset int64) (int64, error) {
+	v := r.URL.Query().Get(name)
+	if v == "" {
+		return unset, nil
+	}
+	n, err := strconv.ParseInt(v, 10, 64)
+	if err != nil || n < least {
+		return 0, fmt.Errorf("%w: %s %q is not a whole number of %d or more", traffic.ErrFilter, name, v, least)
+	}
+	return n, nil
 }
 
 func (a *API) handleTraffic(w http.ResponseWriter, r *http.Request) {
@@ -35,28 +49,19 @@ func (a *API) handleTraffic(w http.ResponseWriter, r *http.Request) {
 		Sort:     r.URL.Query().Get("sort"),
 		Order:    r.URL.Query().Get("order"),
 	}
-	if v := r.URL.Query().Get("resp_min"); v != "" {
-		if n, err := strconv.ParseInt(v, 10, 64); err == nil {
-			q.RespMin = n
-		} else {
-			q.RespMin = -1
-		}
-	} else {
-		q.RespMin = -1
+	var err error
+	if q.RespMin, err = filterParam(r, "resp_min", 0, -1); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
 	}
-	if v := r.URL.Query().Get("resp_max"); v != "" {
-		if n, err := strconv.ParseInt(v, 10, 64); err == nil {
-			q.RespMax = n
-		} else {
-			q.RespMax = -1
-		}
-	} else {
-		q.RespMax = -1
+	if q.RespMax, err = filterParam(r, "resp_max", 0, -1); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
 	}
 	page := parseIntParam(r, "page", 0)
 	size := parseIntParam(r, "size", 50)
 	exchanges, total, err := a.traffic.Page(r.Context(), q, page, size)
-	if errors.Is(err, traffic.ErrSearchTooLong) {
+	if errors.Is(err, traffic.ErrSearchTooLong) || errors.Is(err, traffic.ErrFilter) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -110,14 +115,23 @@ func (a *API) handleTCPStreams(w http.ResponseWriter, r *http.Request) {
 	if size <= 0 || size > 500 {
 		size = 50
 	}
+	port, err := filterParam(r, "port", 1, 0)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	rows, total, err := a.traffic.ListRawTCPStreams(traffic.RawTCPFilter{
 		Host:     r.URL.Query().Get("host"),
-		Port:     parseIntParam(r, "port", 0),
+		Port:     int(port),
 		Identity: r.URL.Query().Get("identity"),
 		Tag:      r.URL.Query().Get("tag"),
 		Limit:    size,
 		Offset:   parseIntParam(r, "page", 0) * size,
 	})
+	if errors.Is(err, traffic.ErrFilter) {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return

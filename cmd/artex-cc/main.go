@@ -66,6 +66,8 @@ func main() {
 		cmdIdentity(os.Args[2:])
 	case "web-info":
 		cmdWebInfo(os.Args[2:])
+	case "web-password":
+		cmdWebPassword(os.Args[2:])
 	case "wrapup":
 		cmdWrapup(os.Args[2:])
 	case "traffic":
@@ -103,6 +105,7 @@ func usage() {
 	fmt.Fprintln(os.Stderr, "  tools       List the MCP tool catalog (--json for machine output)")
 	fmt.Fprintln(os.Stderr, "  identity    Issue, rotate or inspect client identity tokens")
 	fmt.Fprintln(os.Stderr, "  web-info    Show the web UI URL and how to log in")
+	fmt.Fprintln(os.Stderr, "  web-password  Set the web UI password from a prompt or stdin")
 	fmt.Fprintln(os.Stderr, "  wrapup      Send a usage-limit wrap-up signal (for a statusline)")
 	fmt.Fprintln(os.Stderr, "  traffic     Purge recorded traffic older than a date")
 	fmt.Fprintln(os.Stderr, "  claude-account  Add, list, check or remove the Claude accounts web UI conversations run as")
@@ -327,7 +330,7 @@ func checkAllowedHost(h string) error {
 func webAuthReason(authFlag bool, listen string, allowed []string, executors bool) string {
 	switch {
 	case authFlag:
-		return "--auth or ARTEX_AUTH set"
+		return "--auth, ARTEX_AUTH or ARTEX_WEB_PASSWORD_FILE set"
 	case !isLoopbackAddr(listen):
 		return "non-loopback listener"
 	case len(allowed) > 0:
@@ -392,6 +395,8 @@ func mcpListenToken(addr, token string, allowed []string, executors bool) (strin
 	}
 	return "", nil
 }
+
+const webPasswordFileEnv = "ARTEX_WEB_PASSWORD_FILE"
 
 const mcpTokenFile = "mcp-token"
 
@@ -566,7 +571,15 @@ func cmdServe(args []string) {
 		fmt.Fprintln(os.Stderr, "error: invalid executor setting:", err)
 		os.Exit(1)
 	}
-	webAuth := webAuthReason(*authFlag || envEnabled("ARTEX_AUTH"), *listen, hosts, execCfg.Drop || shellCfg.Enabled)
+	var webPassword api.WebPassword
+	passwordFile := os.Getenv(webPasswordFileEnv)
+	if passwordFile != "" {
+		if webPassword, err = api.ReadWebPasswordFile(passwordFile, execCfg); err != nil {
+			fmt.Fprintf(os.Stderr, "error: %s: %v\n", webPasswordFileEnv, err)
+			os.Exit(1)
+		}
+	}
+	webAuth := webAuthReason(*authFlag || passwordFile != "" || envEnabled("ARTEX_AUTH"), *listen, hosts, execCfg.Drop || shellCfg.Enabled)
 
 	var listenToken string
 	if !*stdio && !*webUI {
@@ -986,6 +999,7 @@ func cmdServe(args []string) {
 			return taskID
 		})
 		runner.SetUserConfig(envEnabled("ARTEX_CHAT_USER_CONFIG"))
+		runner.SetPasswordFile(passwordFile)
 		chatTools, err := api.ParseChatAllowedTools(os.Getenv("ARTEX_CHAT_ALLOWED_TOOLS"))
 		if err != nil {
 			slog.Error("invalid chat allowed tools", "err", err)
@@ -1037,7 +1051,17 @@ func cmdServe(args []string) {
 			apiOpts = append(apiOpts, api.WithScopeChanged(pscope.changed))
 		}
 		restAPI = api.New(s, t, engCfg.TaskID, engCfg.ExplorationID, apiOpts...)
-		if setupToken, err = restAPI.IssueSetupToken(); err != nil {
+		if passwordFile != "" {
+			replaced, err := restAPI.UsePasswordFile(webPassword, passwordFile)
+			if err != nil {
+				slog.Error("setting the web UI password from its file failed", "err", err)
+				os.Exit(1)
+			}
+			slog.Info("the web UI password comes from "+webPasswordFileEnv, "file", passwordFile)
+			if replaced {
+				slog.Info("that password is new, so every web UI session has ended")
+			}
+		} else if setupToken, err = restAPI.IssueSetupToken(); err != nil {
 			slog.Error("generating setup token failed", "err", err)
 			os.Exit(1)
 		}
@@ -1158,6 +1182,7 @@ func cmdServe(args []string) {
 			AuthRequired: webAuth != "",
 			PasswordSet:  passwordSet,
 			SetupToken:   setupToken,
+			PasswordFile: passwordFile,
 			DataDir:      *dataDir,
 			ProxyAddr:    proxyShown,
 			Container:    containerRuntime(),

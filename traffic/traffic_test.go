@@ -533,6 +533,94 @@ func TestDeleteHostExceptKeepsListedExchanges(t *testing.T) {
 	}
 }
 
+func TestDeleteHostExceptTakesWildcardsLiterally(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		host string
+		want HostDeletion
+	}{
+		{"web_1", HostDeletion{Exchanges: 1, Kept: 1, TCPStreams: 1, KeptTCPStreams: 1}},
+		{"WEB_1", HostDeletion{Exchanges: 1, Kept: 1, TCPStreams: 1, KeptTCPStreams: 1}},
+		{"%", HostDeletion{}},
+		{"_", HostDeletion{Exchanges: 1, Kept: 1, TCPStreams: 1, KeptTCPStreams: 1}},
+		{`\`, HostDeletion{}},
+		{"\x00", HostDeletion{}},
+		{"test\x00web", HostDeletion{}},
+	} {
+		tr := openTestTraffic(t)
+		var keep []string
+		for _, host := range []string{"web_1.test", "web-1.test", "webx1.test"} {
+			for _, id := range []string{"cited-" + host, "drop-" + host} {
+				seedExchange(t, tr, id, host, "GET", "/", "http://"+host+"/", 200, "text/html", 0, 2, "GET /", nil, "HTTP 200", []byte("ok"))
+				stream, err := tr.RecordRawTCPStream(RawTCPCapture{Host: host, Port: 22}, 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if strings.HasPrefix(id, "cited-") {
+					keep = append(keep, id, stream)
+				}
+			}
+		}
+		if d, err := tr.DeleteHostExcept(t.Context(), tt.host, cites(keep...)); err != nil || d != tt.want {
+			t.Errorf("DeleteHostExcept(%q) = %+v, %v; want %+v", tt.host, d, err, tt.want)
+		}
+	}
+}
+
+func TestFiltersTakeWildcardsLiterally(t *testing.T) {
+	t.Parallel()
+	tr := openTestTraffic(t)
+	for _, host := range []string{"web_1.test", "web-1.test"} {
+		for i := range constantMinInputs {
+			seedExchange(t, tr, fmt.Sprint(host, i), host, "GET", "/"+host, fmt.Sprintf("http://%s/?q=%d", host, i), 200, "text/html", 0, 2, "GET /", nil, "HTTP 200", []byte("ok"))
+		}
+		execTest(t, tr, `UPDATE exchanges SET identity=host`)
+		if _, err := tr.RecordRawTCPStream(RawTCPCapture{Host: host, Port: 22, Attribution: Attribution{Identity: host}}, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, f := range map[string]PageQuery{
+		"host":     {Host: "web_1"},
+		"path":     {Path: "web_1"},
+		"identity": {Identity: "web_1"},
+		"query":    {Query: "web_1"},
+	} {
+		f.RespMin, f.RespMax = -1, -1
+		if _, total, err := tr.Page(t.Context(), f, 0, 10); err != nil || total != constantMinInputs {
+			t.Errorf("%s: %d exchanges, %v; want %d", name, total, err, constantMinInputs)
+		}
+	}
+	for name, f := range map[string]RawTCPFilter{"host": {Host: "web_1"}, "identity": {Identity: "web_1"}} {
+		if n, err := tr.CountRawTCPStreams(f); err != nil || n != 1 {
+			t.Errorf("%s: %d streams, %v; want 1", name, n, err)
+		}
+	}
+	// SQLite reads a pattern only up to a NUL, so this one would match everything.
+	for _, nul := range []string{"\x00", "\x00" + strings.Repeat("a", 2*likeTerm)} {
+		for name, f := range map[string]PageQuery{"host": {Host: nul}, "path": {Path: nul}, "identity": {Identity: nul}, "query": {Query: nul}, "body": {Body: nul + "\x00\x00"}} {
+			f.RespMin, f.RespMax = -1, -1
+			if _, total, err := tr.Page(t.Context(), f, 0, 10); err != nil || total != 0 {
+				t.Errorf("%s of %d characters with a NUL: %d exchanges, %v; want none", name, len(nul), total, err)
+			}
+		}
+		for name, f := range map[string]RawTCPFilter{"host": {Host: nul}, "identity": {Identity: nul}} {
+			if n, err := tr.CountRawTCPStreams(f); err != nil || n != 0 {
+				t.Errorf("%s of %d characters with a NUL: %d streams, %v; want none", name, len(nul), n, err)
+			}
+		}
+		if p, err := tr.Patterns(nul); err != nil || len(p.TopPaths) != 0 || len(p.ConstantRoutes) != 0 {
+			t.Errorf("patterns of %d characters with a NUL: %+v, %v; want none", len(nul), p, err)
+		}
+	}
+	p, err := tr.Patterns("web_1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.TopPaths) != 1 || len(p.ConstantRoutes) != 1 {
+		t.Errorf("patterns: top paths %+v, constant routes %+v; want one of each", p.TopPaths, p.ConstantRoutes)
+	}
+}
+
 func TestDeleteHostExceptRemovesLegacyTreeBesideKeptDBExchange(t *testing.T) {
 	t.Parallel()
 	tr := openTestTraffic(t)

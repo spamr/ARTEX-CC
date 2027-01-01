@@ -1728,6 +1728,10 @@ func (sc shellCommand) denial() string {
 		return fmt.Sprintf("Blocked by the ARTEX scope gate: this command names the target list %s more than once, or names it in a way the gate cannot follow, so it may change the list before the tool reads it. Use one command for each tool that reads the list, and write the list in an earlier one.", shownName(sc.listTwice))
 	case sc.hostsLimited != "":
 		return fmt.Sprintf("Blocked by the ARTEX scope gate: this command goes past what the gate reads for one command: %s. Split or simplify the command, and write curl URLs out plainly.", sc.hostsLimited)
+	case sc.sourceOption != "":
+		return fmt.Sprintf("Blocked by the ARTEX scope gate: it does not read %s after source or ., which shells take as an option or as a file, and bash 5.3 looks for the file elsewhere with -p. Name the file by its path and nothing before it, as in source ./env.sh.", shown(sc.sourceOption))
+	case sc.sourceUnsure != "":
+		return fmt.Sprintf("Blocked by the ARTEX scope gate: it cannot tell which file named %s this command sources. Shells look for a name without a slash in the directories of PATH first, and PATH may change here. Name the file by its path, as in source ./env.sh.", shownName(sc.sourceUnsure))
 	case sc.unreadNote:
 		return fmt.Sprintf("Blocked by the ARTEX scope gate: this command gives %s to a program that may run what is in it, and the gate cannot check it: %s cannot be read, is not a text file or is larger than 1 MiB. Keep it a text file of at most 1 MiB.", shownName(sc.unreadScript), shownName(sc.unreadPath))
 	case strings.Contains(sc.unreadScript, "$"):
@@ -1740,6 +1744,8 @@ func (sc shellCommand) denial() string {
 		return fmt.Sprintf("Blocked by the ARTEX scope gate: this command runs %s and names it elsewhere too, where it may write it before, so the gate cannot check the text that runs. Write the file in one call and run it in the next, or keep other uses of its name out of this command.", shownName(sc.scriptTwice))
 	case sc.substUnread != "":
 		return fmt.Sprintf("Blocked by the ARTEX scope gate: it does not read %s, built from a command substitution or a variable it cannot resolve or put into the text of another shell, such as one whose value holds a &. Write the commands to a file in the workspace and run it with bash <file> in a later call, so the gate can check it.", sc.substUnread)
+	case strings.HasPrefix(sc.unknownRun, unknownOperand):
+		return fmt.Sprintf("Blocked by the ARTEX scope gate: it cannot tell whether %s of env, sudo or doas sets a variable or names the program to run. Write it out in the command. To give a program the variables of a file, source the file first, as in set -a; . ./.env; set +a; cmd.", sc.unknownRun)
 	case sc.unknownRun != "":
 		return fmt.Sprintf("Blocked by the ARTEX scope gate: it does not know the program %s, %s", sc.unknownRun, runCause(sc.unknownRun))
 	case sc.unknownList != "":

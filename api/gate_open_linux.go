@@ -51,3 +51,9 @@ func realPath(path string) (string, error) {
 	defer unix.Close(fd) //nolint:errcheck // opened only for its name
 	return os.Readlink("/proc/self/fd/" + strconv.Itoa(fd))
 }
+
+// readOnlyMount reports whether the mount that holds path is read-only here.
+func readOnlyMount(path string) bool {
+	var st unix.Statfs_t
+	return unix.Statfs(path, &st) == nil && st.Flags&unix.ST_RDONLY != 0
+}

@@ -124,6 +124,29 @@ func (fs *FileStore) write(path string, data []byte) error {
 	return nil
 }
 
+// Lock takes the lock file at path, waiting for any other process that holds
+// it, and returns the function that releases it.
+func (fs *FileStore) Lock(path string) (unlock func(), err error) {
+	p, err := fs.resolve(path)
+	if err != nil {
+		return nil, err
+	}
+	root, err := fs.openRoot(true)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	f, err := root.OpenFile(p, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := lockFile(f); err != nil {
+		f.Close()
+		return nil, err
+	}
+	return func() { f.Close() }, nil
+}
+
 func (fs *FileStore) AppendJSONL(path string, v any) error {
 	p, err := fs.resolve(path)
 	if err != nil {

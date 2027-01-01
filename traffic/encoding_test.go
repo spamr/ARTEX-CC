@@ -8,13 +8,36 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/andybalholm/brotli"
+	"github.com/klauspost/compress/zstd"
 )
 
 const compressedPage = "<html><body>Welcome admin. root:x:0:0:root:/root:/bin/bash</body></html>"
+
+func zstdCompressed(t *testing.T, body []byte, opts ...zstd.EOption) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	w, err := zstd.NewWriter(&buf, opts...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for part := range slices.Chunk(body, 1<<20) {
+		if _, err := w.Write(part); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.Flush(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
 
 func recordCompressed(t *testing.T, tr *Traffic, path, enc string, body []byte) {
 	t.Helper()
@@ -50,7 +73,7 @@ func TestCompressedBodyIndexEncodings(t *testing.T) {
 	for _, tc := range []struct {
 		enc  string
 		body []byte
-	}{{"gzip", gz.Bytes()}, {"br", br.Bytes()}, {"deflate", zl.Bytes()}} {
+	}{{"gzip", gz.Bytes()}, {"br", br.Bytes()}, {"deflate", zl.Bytes()}, {"zstd", zstdCompressed(t, []byte(compressedPage))}} {
 		t.Run(tc.enc, func(t *testing.T) {
 			tr := openTestTraffic(t)
 			if !tr.fts {
@@ -73,6 +96,18 @@ func TestDecodeBodyIsBounded(t *testing.T) {
 	out, ok := decodeBody(http.Header{"Content-Encoding": {"gzip"}}, buf.Bytes(), maxIndexBody)
 	if !ok || len(out) != maxIndexBody {
 		t.Fatalf("decodeBody returned %d bytes, ok=%v; want %d", len(out), ok, maxIndexBody)
+	}
+}
+
+func TestDecodeBodyBoundsZstd(t *testing.T) {
+	h := http.Header{"Content-Encoding": {"zstd"}}
+	bomb := zstdCompressed(t, make([]byte, 4*maxIndexBody), zstd.WithWindowSize(8<<20))
+	if out, ok := decodeBody(h, bomb, maxIndexBody); !ok || len(out) != maxIndexBody {
+		t.Errorf("decodeBody returned %d bytes, ok=%v; want %d", len(out), ok, maxIndexBody)
+	}
+	window := zstdCompressed(t, []byte(compressedPage), zstd.WithWindowSize(16<<20), zstd.WithSingleSegment(false))
+	if out, ok := decodeBody(h, window, maxIndexBody); ok {
+		t.Errorf("a window of 16 MiB was decoded to %d bytes", len(out))
 	}
 }
 
@@ -122,7 +157,7 @@ func TestIndexBodySkipsBinaryContentType(t *testing.T) {
 }
 
 func TestDecodeBodyRejectsStackedAndUnknown(t *testing.T) {
-	for _, enc := range []string{"", "identity", "gzip, br", "zstd"} {
+	for _, enc := range []string{"", "identity", "gzip, br", "zstd", "compress"} {
 		if _, ok := decodeBody(http.Header{"Content-Encoding": {enc}}, []byte("x"), 10); ok {
 			t.Errorf("decodeBody(%q) ok=true, want false", enc)
 		}

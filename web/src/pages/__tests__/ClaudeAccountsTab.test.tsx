@@ -70,7 +70,9 @@ function renderTab(path = '/settings?tab=accounts') {
   return render(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
       <MemoryRouter initialEntries={[path]}>
-        <ClaudeAccountsTab />
+        <main>
+          <ClaudeAccountsTab />
+        </main>
         <Location />
       </MemoryRouter>
     </QueryClientProvider>,
@@ -89,6 +91,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllGlobals()
+  vi.restoreAllMocks()
 })
 
 describe('ClaudeAccountsTab', () => {
@@ -101,8 +104,21 @@ describe('ClaudeAccountsTab', () => {
     expect(within(consoleRow).getByText('Key in plaintext')).toBeInTheDocument()
     expect(screen.getByText('Host login')).toBeInTheDocument()
     expect(await screen.findByText(/claude-account add "Work" --data \/srv\/pentest/)).toBeInTheDocument()
+    expect(screen.getByText('docker compose exec -it artex artex-cc claude-account add "Work" --data /app/data')).toBeInTheDocument()
     expect(screen.getByText(/docker compose exec -it claude-login artex-cc claude-account add "Work" --callback-relay/)).toBeInTheDocument()
     expect(await screen.findByRole('button', { name: 'Sign in' })).toBeInTheDocument()
+  })
+
+  it.each([
+    [{ data_dir: '/srv/my data' }, 200, "'/srv/my data'"],
+    [{ error: 'unavailable' }, 500, 'DATA_DIR'],
+  ])('gives the terminal command a data directory that cannot be misread (%j)', async (body, status, argument) => {
+    const fetchMock = stubFetch()
+    vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) =>
+      String(input) === '/api/system' ? Promise.resolve(new Response(JSON.stringify(body), { status })) : fetchMock(input, init),
+    )
+    renderTab()
+    expect(await screen.findByText(`artex-cc claude-account add "Work" --data ${argument}`)).toBeInTheDocument()
   })
 
   it('posts a new API key once and clears the field', async () => {
@@ -182,6 +198,21 @@ describe('ClaudeAccountsTab', () => {
     const patch = fetchMock.mock.calls.find(([, init]) => init?.method === 'PATCH')!
     expect(String(patch[0])).toMatch(/\/api\/conversations\/c1$/)
     expect(JSON.parse(patch[1]!.body as string)).toEqual({ account_id: 'claude' })
+  })
+
+  it.each([
+    ['not at all when the card is in view', { top: 440, bottom: 770 }, 0],
+    ['until the end of the card is in view', { top: 570, bottom: 1040 }, 156],
+    ['to the start of a card taller than the page', { top: 570, bottom: 1600 }, 506],
+  ])('a sign-in link scrolls %s', async (_, card, scrolled) => {
+    stubFetch(signedOutHost, { mode: 'sidecar', error: 'not reachable', login: {} })
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+      return (this.tagName === 'MAIN' ? { top: 48, bottom: 900 } : card) as DOMRect
+    })
+    renderTab('/settings?tab=accounts&signin=1')
+    const text = await screen.findByText('COMPOSE_PROFILES=login', { selector: 'pre' })
+    await waitFor(() => expect(text.closest('[data-slot=card]')).toHaveFocus())
+    expect(screen.getByRole('main').scrollTop).toBe(scrolled)
   })
 
   it('does not act again on a sign-in that ended earlier', async () => {

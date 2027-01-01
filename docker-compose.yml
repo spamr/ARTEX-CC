@@ -51,8 +51,15 @@ services:
       ARTEX_PG: ${ARTEX_PG:-postgres://${POSTGRES_USER:-ccartex}@postgres:5432/${POSTGRES_DB:-ccartex}?sslmode=disable}
       PGPASSFILE: /run/artex-secrets/pgpass
       ARTEX_GOAL: ${ARTEX_GOAL:-Pentest engagement}
-      ARTEX_PUBLIC_URL: http://localhost:${ARTEX_WEB_PORT:-9400}
+      ARTEX_PUBLIC_URL: ${ARTEX_PUBLIC_URL:-http://localhost:${ARTEX_WEB_PORT:-9400}}
       ARTEX_PUBLIC_PROXY: localhost:${ARTEX_PROXY_PORT:-8788}
+      # Names a reverse proxy serves the web UI under, and whether its session
+      # cookie needs HTTPS (true, false; empty: when allowed hosts are set).
+      ARTEX_ALLOWED_HOSTS: ${ARTEX_ALLOWED_HOSTS:-}
+      ARTEX_COOKIE_SECURE: ${ARTEX_COOKIE_SECURE:-}
+      # A file in the container with the web UI password or its bcrypt hash,
+      # in place of the setup token. Mount it with mode 0600.
+      ARTEX_WEB_PASSWORD_FILE: ${ARTEX_WEB_PASSWORD_FILE:-}
       # Empty keeps the bearer generated once into /app/data/mcp-token.
       ARTEX_MCP_TOKEN: ${ARTEX_MCP_TOKEN:-}
       # Empty means unset for each of these: generated proxy credentials in

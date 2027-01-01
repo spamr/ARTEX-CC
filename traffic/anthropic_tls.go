@@ -162,6 +162,7 @@ func (s *sink) StreamRequestModifier(f *mproxy.Flow, in io.Reader) io.Reader {
 			s.connHeader.Store(f, orig)
 		}
 	}
+	watchOf(f).large = f.Stream
 	return in
 }
 
@@ -172,7 +173,16 @@ func (s *sink) restoreConnection(f *mproxy.Flow) {
 }
 
 func (s *sink) Responseheaders(f *mproxy.Flow) {
+	if f.Request.Method == http.MethodConnect {
+		s.readTunnelHeader(f)
+		return
+	}
 	s.restoreConnection(f)
+	if err := failedAnswer(f); err != nil {
+		s.answerFailed(f, err)
+		return
+	}
+	restoreLocation(f)
 	if s.t != nil {
 		s.t.noteRedirect(f)
 	}

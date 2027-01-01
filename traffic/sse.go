@@ -12,7 +12,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-	"unicode"
 	"unsafe"
 
 	mproxy "github.com/lqqyt2423/go-mitmproxy/proxy"
@@ -33,19 +32,21 @@ type sseEvent struct {
 	dataSize  int
 	size      int // the event's bytes without the blank line that ends it
 	truncated bool
+	// stray marks lines that are part of no event (addStray), in data.
+	stray bool
 }
 
 // sseParser splits an event stream into events as its bytes arrive. It looks
 // at each byte once and holds at most one event, cut to limit, however the
 // stream is chunked and whether or not an event ever ends. Fields are read as
-// go-mitmproxy reads them, and lines may end in CRLF as well.
+// browsers read them, and lines end in LF or CRLF.
 type sseParser struct {
 	limit int
 	line  []byte // the current line, cut to limit and sseLineSlack
 	// past counts the current line's bytes that line does not hold, and
-	// pastSpace how many of those at its end are white space.
-	past, pastSpace int
-	ev              sseEvent
+	// pastEnd how many of those are its ending.
+	past, pastEnd int
+	ev            sseEvent
 	// raw is the text of the events with data so far, kept with keepRaw up to
 	// limit; rawCut is set once some was left out. rawStart is where the
 	// current event begins in it.
@@ -53,7 +54,18 @@ type sseParser struct {
 	raw      []byte
 	rawStart int
 	rawCut   bool
+	// stray holds the lines that are part of no event since the last one, cut
+	// to limit, of straySize bytes in all. fields holds those that name or
+	// number the current event, which is none if it carries no data. Neither
+	// is kept with keepRaw.
+	stray     []byte
+	straySize int
+	fields    []byte
 }
+
+// strayPiece is how much of an event stream that is part of no event is kept
+// for one message.
+const strayPiece = 64 * 1024
 
 func newSSEParser(limit int, keepRaw bool) *sseParser {
 	return &sseParser{limit: limit, keepRaw: keepRaw, ev: sseEvent{event: "message"}}
@@ -76,17 +88,39 @@ func (s *sseParser) feed(p []byte) (events []sseEvent) {
 			continue
 		}
 		s.endLine()
+		if len(s.stray) >= strayPiece {
+			events = s.emitStray(events)
+		}
 	}
 	return events
 }
 
-// finish returns the event the stream ended in, if it carried data.
+// finish returns the event the stream ended in, if it carried data, and what
+// was part of no event.
 func (s *sseParser) finish() []sseEvent {
 	s.endLine()
 	if s.keepRaw && !s.rawCut {
 		s.raw = append(s.raw, "\n\n"...)
 	}
-	return s.emit(nil)
+	return s.emitStray(s.emit(nil))
+}
+
+// addStray keeps a line, of which cut bytes are missing, that a client drops,
+// since a target could put anything there and call it an event stream.
+func (s *sseParser) addStray(line []byte, cut int) {
+	if s.keepRaw {
+		return
+	}
+	s.straySize += len(line) + cut
+	s.stray = append(s.stray, line[:min(len(line), s.limit-len(s.stray))]...)
+}
+
+func (s *sseParser) emitStray(events []sseEvent) []sseEvent {
+	if s.straySize > 0 {
+		events = append(events, sseEvent{at: time.Now(), stray: true, data: s.stray, dataSize: s.straySize, truncated: s.straySize > len(s.stray)})
+	}
+	s.stray, s.straySize = nil, 0
+	return events
 }
 
 func (s *sseParser) add(p []byte) {
@@ -101,47 +135,68 @@ func (s *sseParser) add(p []byte) {
 		return
 	}
 	s.past += len(p)
-	if text := bytes.TrimRight(p, " \t\r\n"); len(text) > 0 {
-		s.pastSpace = len(p) - len(text)
-	} else {
-		s.pastSpace += len(p)
+	switch {
+	case bytes.HasSuffix(p, []byte("\r\n")), string(p) == "\n" && s.pastEnd == 1:
+		s.pastEnd = 2
+	case p[len(p)-1] == '\n' || p[len(p)-1] == '\r':
+		s.pastEnd = 1
+	default:
+		s.pastEnd = 0
 	}
 }
 
 // endLine applies the current line to the event.
 func (s *sseParser) endLine() {
-	line, cut := s.line, s.past-s.pastSpace
-	s.ev.size += len(line) + s.past
-	s.line, s.past, s.pastSpace = s.line[:0], 0, 0
-	line = bytes.TrimLeftFunc(line, unicode.IsSpace)
+	whole, past, cut := s.line, s.past, s.past-s.pastEnd
+	s.ev.size += len(whole) + past
+	s.line, s.past, s.pastEnd = s.line[:0], 0, 0
+	line := bytes.TrimSuffix(whole, []byte("\n"))
 	if cut == 0 {
-		line = bytes.TrimSpace(line)
+		line = bytes.TrimSuffix(line, []byte("\r"))
 	}
 	name, value, ok := bytes.Cut(line, []byte(":"))
-	if !ok || len(name) == 0 {
-		return
+	if !ok && len(line) == 0 || ok && len(line) == 1 {
+		return // an empty line or comment
 	}
-	if v := bytes.TrimLeftFunc(value, unicode.IsSpace); len(v) > 0 || cut == 0 {
-		value = v
-	}
+	value = bytes.TrimPrefix(value, []byte(" "))
 	ev := &s.ev
-	switch string(bytes.TrimSpace(name)) {
-	case "data":
+	field := string(name)
+	// The event keeps only the last of each.
+	if ok && (field == "event" || field == "id" || field == "retry") && bytes.Contains(s.fields, []byte(field+":")) {
+		s.addStray(s.fields, 0)
+		s.fields = nil
+	}
+	switch {
+	case !ok:
+		field = ""
+	case field == "data":
 		if ev.dataSize > 0 {
 			s.addData([]byte("\n"), 0)
 		}
 		s.addData(value, cut)
-	case "event":
+		return
+	case field == "event":
 		ev.event = truncateUTF8(value, maxStreamName)
 		ev.truncated = ev.truncated || cut > 0 || len(value) > maxStreamName
-	case "id":
+	case field == "id":
 		ev.id = truncateUTF8(value, maxStreamName)
 		ev.truncated = ev.truncated || cut > 0 || len(value) > maxStreamName
-	case "retry":
-		if n, err := strconv.Atoi(string(value)); err == nil && cut == 0 {
+	case field == "retry":
+		n, err := strconv.Atoi(string(value))
+		if err == nil && cut == 0 {
 			ev.retry = n
 		}
+		if err != nil || strconv.Itoa(n) != string(value) {
+			field = "" // the number is not all of the value
+		}
+	default:
+		field = ""
 	}
+	if field == "" || len(whole)+past > maxStreamName {
+		s.addStray(whole, past)
+		return
+	}
+	s.fields = append(s.fields, whole...)
 }
 
 // addData appends value to the event's data. cut is how many of the value's
@@ -159,11 +214,16 @@ func (s *sseParser) addData(value []byte, cut int) {
 // starts the next one.
 func (s *sseParser) emit(events []sseEvent) []sseEvent {
 	if s.ev.dataSize > 0 {
+		events = s.emitStray(events)
 		s.ev.at = time.Now()
 		events = append(events, s.ev)
-	} else if !s.rawCut {
-		s.raw = s.raw[:s.rawStart]
+	} else {
+		if !s.rawCut {
+			s.raw = s.raw[:s.rawStart]
+		}
+		s.addStray(s.fields, 0)
 	}
+	s.fields = nil
 	s.rawStart = len(s.raw)
 	s.ev = sseEvent{event: "message"}
 	return events

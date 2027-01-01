@@ -50,7 +50,7 @@ func steppedStream(t *testing.T, parts ...string) (tr *Traffic, body io.Reader, 
 
 func storedMessages(t *testing.T, tr *Traffic) (n int) {
 	t.Helper()
-	if err := tr.db.QueryRow(`SELECT count(*) FROM stream_messages WHERE direction<>'meta'`).Scan(&n); err != nil {
+	if err := tr.db.QueryRow(`SELECT count(*) FROM stream_messages WHERE direction<>'meta' AND (kind<>0 OR event<>'')`).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
 	return n
@@ -233,7 +233,7 @@ func TestEventNamesAndIDsAreLimited(t *testing.T) {
 	}
 	waitFor(t, "the stream has ended", func() bool { return nothingOpen(tr) })
 	var event, id, truncated int
-	if err := tr.db.QueryRow(`SELECT length(event), length(event_id), truncated FROM stream_messages WHERE seq=1`).Scan(&event, &id, &truncated); err != nil {
+	if err := tr.db.QueryRow(`SELECT length(event), length(event_id), truncated FROM stream_messages WHERE event<>'' ORDER BY seq LIMIT 1`).Scan(&event, &id, &truncated); err != nil {
 		t.Fatal(err)
 	}
 	if event != maxStreamName || id != maxStreamName || truncated != 1 {
@@ -369,7 +369,7 @@ func TestStopMarksWhatIsNotRecorded(t *testing.T) {
 	if stored < 3 {
 		dropped, _ = droppedMessages(t, tr, id)
 	}
-	if int64(stored)+dropped != 3 || respLen != 21 {
+	if int64(stored)+dropped != 3 || respLen != 27 {
 		t.Errorf("%d events stored and %d counted as dropped of 3, resp_len %d", stored, dropped, respLen)
 	}
 	_ = tr.Close()
@@ -475,4 +475,32 @@ func TestClientConnectionsForgotten(t *testing.T) {
 	}
 	client.CloseIdleConnections()
 	waitFor(t, fmt.Sprintf("%d connections are forgotten", open()), func() bool { return open() == 0 })
+}
+
+// What a target sends as an event stream is recorded also when it is none.
+func TestMislabeledEventStreamIsRecorded(t *testing.T) {
+	const page = "<html>\n<!-- secret -->\nhello: world\n</html>"
+	target := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, page)
+	}))
+	t.Cleanup(target.Close)
+	tr := startProxy(t)
+	client := proxyClient(t, tr)
+	client.Transport.(*http.Transport).DisableKeepAlives = false
+	t.Cleanup(client.CloseIdleConnections)
+	res, err := client.Get(target.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	if got, err := io.ReadAll(res.Body); err != nil || string(got) != page {
+		t.Fatalf("got %q, %v", got, err)
+	}
+	waitFor(t, "the stream has ended", func() bool { return nothingOpen(tr) })
+	row := pageAll(t, tr, PageQuery{})[0]
+	msgs, err := tr.StreamMessagePageByDirection(row.ID, "", 0, 10)
+	if err != nil || len(msgs.Items) != 1 || msgs.Items[0].Payload != page || msgs.Items[0].Event != "" || row.RespLen != len(page) {
+		t.Errorf("recorded %d bytes and %+v, %v", row.RespLen, msgs.Items, err)
+	}
 }

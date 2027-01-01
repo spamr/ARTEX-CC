@@ -1021,15 +1021,15 @@ func TestStatusFilter(t *testing.T) {
 		s  string
 		ok bool
 	}{
-		{"", false},
+		{"", true},
 		{"404", true},
 		{"4xx", true},
 		{"2xx", true},
 		{"abc", false},
 	} {
-		_, _, ok := statusFilter(tc.s)
-		if ok != tc.ok {
-			t.Fatalf("statusFilter(%q) ok=%v", tc.s, ok)
+		cond, _, err := statusFilter(tc.s)
+		if (err == nil) != tc.ok || (cond != "") != (tc.ok && tc.s != "") {
+			t.Fatalf("statusFilter(%q) = %q, %v", tc.s, cond, err)
 		}
 	}
 }
@@ -1190,24 +1190,6 @@ func TestValidHeaderName(t *testing.T) {
 	} {
 		if got := validHeaderName(tc.s); got != tc.want {
 			t.Fatalf("validHeaderName(%q) = %v", tc.s, got)
-		}
-	}
-}
-
-func TestProxyCausedErr(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		msg  string
-		want bool
-	}{
-		{"HEAD request with body", true},
-		{"http2 frame error", true},
-		{"protocol_error on stream", true},
-		{"malformed response", true},
-		{"connection refused", false},
-	} {
-		if got := proxyCausedErr(fmt.Errorf("%s", tc.msg)); got != tc.want {
-			t.Fatalf("proxyCausedErr(%q) = %v", tc.msg, got)
 		}
 	}
 }
