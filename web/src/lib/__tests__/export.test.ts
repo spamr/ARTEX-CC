@@ -150,6 +150,50 @@ describe('csvCell', () => {
   })
 })
 
+
+// Same input and expected cell table as csvCellCases in
+// tools/csv_export_safety_test.go, so the web and Go encoders stay equal.
+const csvCellCases: [string, string][] = [
+  ['plain text', 'plain text'],
+  ['a,b', '"a,b"'],
+  ['say "hi"', '"say ""hi"""'],
+  ['line1\nline2', '"line1\nline2"'],
+  [' lead', '" lead"'],
+  ['trail ', 'trail '],
+  ['a;b', '"a;b"'],
+  ['a\tb', '"a\tb"'],
+  ['semi; "quoted"', '"semi; ""quoted"""'],
+  ['x; y', '"x; y"'],
+  ['é=1', 'é=1'],
+  ['x=1', 'x=1'],
+  ['full＝width', 'full＝width'],
+  ['para one\n\npara two', '"para one\n\npara two"'],
+  ['line one\r\nline two', '"line one\r\nline two"'],
+  ['cc, @joe', '"cc, @joe"'],
+  ['a, -5 and b', '"a, -5 and b"'],
+  ['Steps:\n- open', "\"Steps:\n'- open\""],
+  ['x,=1+1', '"x,=1+1"'],
+  ['x\r=1+1', '"x\r\'=1+1"'],
+  ['x; "=1+1"', '"x;\' ""=1+1"""'],
+  ['\ufefflead', '\ufefflead'],
+  ['\u0085lead', '\u0085lead'],
+  ['x;=1+1', '"x;\'=1+1"'],
+  ['x; =1+1', '"x;\' =1+1"'],
+  ['x;"=1+1"', '"x;\'""=1+1"""'],
+  ['x\t=1+1', '"x\t\'=1+1"'],
+  ['x\n=1+1', '"x\n\'=1+1"'],
+  ['=1+1', '\'=1+1'],
+  [' =1+1', '\' =1+1'],
+  ['"=1+1"', '"\'""=1+1"""'],
+  ['', ''],
+]
+
+describe('csvCell cells', () => {
+  it('encodes each cell as the Go csvQuote table expects', () => {
+    for (const [input, want] of csvCellCases) expect(csvCell(input)).toBe(want)
+  })
+})
+
 describe('exportJSON', () => {
   beforeEach(() => {
     vi.stubGlobal('URL', {
@@ -314,15 +358,16 @@ function expectSafeCSV(label: string, csv: string) {
   for (const sep of [',', ';', '\t']) {
     for (const row of parseCSVWith(csv, sep)) {
       for (const cell of row) {
-        const t = cell.replace(/^ +/, '')
+        const t = cell.replace(/^\s+/, '')
         if (t && csvFormula.includes(t[0])) {
           throw new Error(`${label}: cell ${JSON.stringify(cell)} read with ${JSON.stringify(sep)} starts a formula`)
         }
       }
     }
+    if (sep === ',') continue
     for (const line of csv.split(/\r\n|\r|\n/)) {
       for (const piece of line.split(sep)) {
-        const p = piece.replace(/^[ "]+/, '')
+        const p = piece.replace(/^[\s"]+/, '')
         if (p && csvFormula.includes(p[0])) {
           throw new Error(`${label}: splitting on ${JSON.stringify(sep)} leaves ${JSON.stringify(piece)} starting a formula`)
         }
@@ -347,7 +392,7 @@ describe('CSV exports under comma, semicolon and tab', () => {
     })
   })
 
-  const messy = ['x;=1+1', 'x,=1+1', 'x\t=1+1', 'x; =1+1', 'x;"=1+1"', 'x\n=1+1', ' =1+1', '"=1+1"', 'x;＝1+1', 'x;;=1+1', 'x;+1']
+  const messy = ['x;=1+1', 'x,=1+1', 'x\t=1+1', 'x; =1+1', 'x;"=1+1"', 'x; "=1+1"', 'x\n=1+1', 'x\r=1+1', 'x\r\n=1+1', 'x;\t=1+1', 'x;\n=1+1', ' =1+1', '"=1+1"', 'x;＝1+1', 'x;;=1+1', 'x;+1', 'Steps:\n- open', 'Steps:\n -1 done']
 
   it('keeps a formula out of every cell in every export', () => {
     exportCSV(messy.map((m, i) => makeFinding({
@@ -373,7 +418,7 @@ describe('CSV exports under comma, semicolon and tab', () => {
   })
 
   it('reads ordinary text back unchanged with the comma', () => {
-    const ordinary = ['plain text', 'a,b', 'say "hi"', 'line1\nline2', ' lead', 'trail ', 'a;b', 'a\tb', 'semi; "quoted"', 'x; y', 'é=1', 'x=1', 'full＝width']
+    const ordinary = ['plain text', 'a,b', 'say "hi"', 'line1\nline2', ' lead', 'trail ', 'a;b', 'a\tb', 'semi; "quoted"', 'x; y', 'é=1', 'x=1', 'full＝width', 'para one\n\npara two', 'line one\r\nline two', 'cc, @joe', 'a, -5 and b']
     exportCSV(ordinary.map((o, i) => makeFinding({ id: i + 1, summary: o })), 'findings.csv')
     exportCredentialsCSV(ordinary.map((o, i) => ({ id: i, domain: o, username: o, source: '', note: '' })))
     exportCoverageCSV(ordinary.map(o => ({ surface: o, risk_area: 'r', outcome: 'o', evidence: '', reason: '', updated_at: '2026-01-01' })))

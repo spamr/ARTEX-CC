@@ -4,6 +4,7 @@ import (
 	"encoding/csv"
 	"strings"
 	"testing"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -26,16 +27,16 @@ func parseCSVWith(t *testing.T, label, text string, sep rune) [][]string {
 	return rows
 }
 
-// assertNoFormulaCells reads text as a CSV file with comma, semicolon and tab
-// as the separator, both as a quoting CSV reader would and as a reader that
-// only splits on the separator and line breaks, and fails if any cell starts
-// a formula.
+// assertNoFormulaCells reads text with comma, semicolon and tab as the
+// separator, as a quoting CSV reader would and, for semicolon and tab (where
+// cells holding a comma stay quoted), as a reader that only splits on the
+// separator and line breaks too, and fails if any cell starts a formula.
 func assertNoFormulaCells(t *testing.T, label, text string) {
 	t.Helper()
 	for _, sep := range []rune{',', ';', '\t'} {
 		for _, row := range parseCSVWith(t, label, text, sep) {
 			for _, cell := range row {
-				trimmed := strings.TrimLeft(cell, " ")
+				trimmed := strings.TrimLeftFunc(cell, unicode.IsSpace)
 				if trimmed == "" {
 					continue
 				}
@@ -44,9 +45,12 @@ func assertNoFormulaCells(t *testing.T, label, text string) {
 				}
 			}
 		}
+		if sep == ',' {
+			continue
+		}
 		for _, line := range strings.FieldsFunc(text, func(r rune) bool { return r == '\r' || r == '\n' }) {
 			for _, piece := range strings.Split(line, string(sep)) {
-				p := strings.TrimLeft(piece, " \"")
+				p := strings.TrimLeftFunc(piece, func(r rune) bool { return unicode.IsSpace(r) || r == '"' })
 				if p == "" {
 					continue
 				}
@@ -58,11 +62,58 @@ func assertNoFormulaCells(t *testing.T, label, text string) {
 	}
 }
 
+// csvCellCases is the same input and expected cell table as csvCellCases in
+// web/src/lib/__tests__/export.test.ts, so the Go and web encoders stay equal.
+var csvCellCases = [][2]string{
+	{"plain text", "plain text"},
+	{"a,b", `"a,b"`},
+	{`say "hi"`, `"say ""hi"""`},
+	{"line1\nline2", "\"line1\nline2\""},
+	{" lead", "\" lead\""},
+	{"trail ", "trail "},
+	{"a;b", "\"a;b\""},
+	{"a\tb", "\"a\tb\""},
+	{`semi; "quoted"`, `"semi; ""quoted"""`},
+	{"x; y", "\"x; y\""},
+	{"é=1", "é=1"},
+	{"x=1", "x=1"},
+	{"full＝width", "full＝width"},
+	{"para one\n\npara two", "\"para one\n\npara two\""},
+	{"line one\r\nline two", "\"line one\r\nline two\""},
+	{"cc, @joe", `"cc, @joe"`},
+	{"a, -5 and b", `"a, -5 and b"`},
+	{"Steps:\n- open", "\"Steps:\n'- open\""},
+	{"x,=1+1", `"x,=1+1"`},
+	{"x\r=1+1", "\"x\r'=1+1\""},
+	{`x; "=1+1"`, `"x;' ""=1+1"""`},
+	{"\ufefflead", "\ufefflead"},
+	{"\u0085lead", "\u0085lead"},
+	{"x;=1+1", `"x;'=1+1"`},
+	{"x; =1+1", `"x;' =1+1"`},
+	{`x;"=1+1"`, `"x;'""=1+1"""`},
+	{"x\t=1+1", "\"x\t'=1+1\""},
+	{"x\n=1+1", "\"x\n'=1+1\""},
+	{"=1+1", "'=1+1"},
+	{" =1+1", "' =1+1"},
+	{`"=1+1"`, `"'""=1+1"""`},
+	{"", ""},
+}
+
+func TestCSVQuoteCells(t *testing.T) {
+	t.Parallel()
+	for _, tc := range csvCellCases {
+		if got := csvQuote(tc[0]); got != tc[1] {
+			t.Errorf("csvQuote(%q) = %q, want %q", tc[0], got, tc[1])
+		}
+	}
+}
+
 var messyCSVCells = []string{
 	"x;=1+1", "x,=1+1", "x\t=1+1", "x;+1", "x;-1", "x;@SUM(1)", "x;＝1+1",
 	"x; =1+1", `x;"=1+1"`, `x; "=1+1"`, "x\n=1+1", "x\r\n=1+1", "x\r=1+1",
 	"=1+1", "+1", "-1", "@SUM(1)", "\t=1", "\n=1", "＝1+1", " =1+1", ` "=1+1"`,
-	"a;=1;b;+2", "x;;=1+1", "x;\t=1+1", "x;'-1", "x;＝1;＋2",
+	"a;=1;b;+2", "x;;=1+1", "x;\t=1+1", "x;\n=1+1", "x;'-1", "x;＝1;＋2",
+	"Steps:\n- open", "Steps:\n -1 done",
 }
 
 func TestFindingExportCSVSafeWithAnySeparator(t *testing.T) {
@@ -123,6 +174,22 @@ func TestActivityCSVSafeWithAnySeparator(t *testing.T) {
 var ordinaryCSVCells = []string{
 	"plain text", "a,b", `say "hi"`, "line1\nline2", " lead", "trail ", "a;b",
 	"a\tb", `semi; "quoted"`, "x; y", "é=1", "x=1", "full＝width", "a;b;c", "end;",
+	"para one\n\npara two", "line one\r\nline two", "cc, @joe", "a, -5 and b",
+}
+
+// checkReadBack compares a cell read back with comma: Go's csv.Reader turns a
+// CRLF inside a quoted field into LF, so that case checks the bytes written.
+func checkReadBack(t *testing.T, out, label, input, got string) {
+	t.Helper()
+	if strings.Contains(input, "\r\n") {
+		if !strings.Contains(out, `"`+strings.ReplaceAll(input, `"`, `""`)+`"`) {
+			t.Errorf("%s: %q not written with its CRLF intact", label, input)
+		}
+		return
+	}
+	if got != input {
+		t.Errorf("%s: %q read back as %q", label, input, got)
+	}
 }
 
 func TestCSVExportsKeepOrdinaryTextWithComma(t *testing.T) {
@@ -138,12 +205,8 @@ func TestCSVExportsKeepOrdinaryTextWithComma(t *testing.T) {
 		}
 		rows := parseCSVWith(t, "findings", out, ',')
 		for i, o := range ordinaryCSVCells {
-			if got := rows[i+1][1]; got != o {
-				t.Errorf("name %q read back as %q", o, got)
-			}
-			if got := rows[i+1][4]; got != o {
-				t.Errorf("summary %q read back as %q", o, got)
-			}
+			checkReadBack(t, out, "findings name", o, rows[i+1][1])
+			checkReadBack(t, out, "findings summary", o, rows[i+1][4])
 		}
 	})
 	t.Run("assets", func(t *testing.T) {
@@ -157,9 +220,7 @@ func TestCSVExportsKeepOrdinaryTextWithComma(t *testing.T) {
 		}
 		rows := parseCSVWith(t, "assets", out, ',')
 		for i, o := range ordinaryCSVCells {
-			if got := rows[i+1][8]; got != o {
-				t.Errorf("page_title %q read back as %q", o, got)
-			}
+			checkReadBack(t, out, "assets page_title", o, rows[i+1][8])
 		}
 	})
 	t.Run("nodes", func(t *testing.T) {
@@ -173,9 +234,7 @@ func TestCSVExportsKeepOrdinaryTextWithComma(t *testing.T) {
 		}
 		rows := parseCSVWith(t, "nodes", out, ',')
 		for i, o := range ordinaryCSVCells {
-			if got := rows[i+1][3]; got != o {
-				t.Errorf("text %q read back as %q", o, got)
-			}
+			checkReadBack(t, out, "nodes text", o, rows[i+1][3])
 		}
 	})
 	t.Run("activity", func(t *testing.T) {
@@ -183,11 +242,10 @@ func TestCSVExportsKeepOrdinaryTextWithComma(t *testing.T) {
 		for i, o := range ordinaryCSVCells {
 			entries = append(entries, Activity{ID: int64(i + 1), ExplorationID: 10, Summary: o, CreatedAt: "2024-01-01 00:00:00"})
 		}
-		rows := parseCSVWith(t, "activity", activityToCSV(entries), ',')
+		out := activityToCSV(entries)
+		rows := parseCSVWith(t, "activity", out, ',')
 		for i, o := range ordinaryCSVCells {
-			if got := rows[i+1][7]; got != o {
-				t.Errorf("summary %q read back as %q", o, got)
-			}
+			checkReadBack(t, out, "activity summary", o, rows[i+1][7])
 		}
 	})
 }

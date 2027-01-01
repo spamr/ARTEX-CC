@@ -11,34 +11,16 @@ export function downloadFile(content: string, filename: string, mimeType: string
   URL.revokeObjectURL(url)
 }
 
-// csvFormulaStart is a character that can start a spreadsheet formula
-// (OWASP's CSV injection list: =, +, -, @, tab, carriage return, line feed,
-// full-width ＝＋－＠); csvCellBoundary is a character a CSV reader can take
-// as the start of a new cell or row: comma, the semicolon and tab used as the
-// list separator in many locales, carriage return and line feed.
-const csvFormulaStart = '=+-@\t\r\n＝＋－＠'
-const csvCellBoundary = ',;\t\r\n'
-
-// csvCell keeps a spreadsheet from reading a cell, or any part of it after a
-// separator it might use instead of the comma (semicolon or tab) or a line
-// break, as a formula, as report.CSVCell does, looking past spaces and double
-// quotes before each start. It wraps the cell in double quotes when it holds
-// a separator, a quote, a line break or a leading space, so a reader
-// splitting on any of them keeps the cell whole.
+// csvCell puts a ' before a formula start (=, +, -, @, tab, CR, LF, full-width
+// ＝＋－＠) at the start of a cell and before =, +, -, @ or their full-width
+// forms after a semicolon, tab or line break, looking past spaces and double
+// quotes, as report.CSVCell does. A comma is not a boundary: a cell holding a
+// comma is double-quoted, as is one holding a semicolon, tab, quote, line
+// break or leading space.
 export function csvCell(v: unknown): string {
   const s = v == null ? '' : String(v)
-  const rs = Array.from(s)
-  const startsFormula = (from: number) => {
-    while (from < rs.length && (rs[from] === ' ' || rs[from] === '"')) from++
-    return from < rs.length && csvFormulaStart.includes(rs[from])
-  }
-  let safe = ''
-  if (rs.length > 0 && startsFormula(0)) safe += "'"
-  for (let i = 0; i < rs.length; i++) {
-    safe += rs[i]
-    if (csvCellBoundary.includes(rs[i]) && startsFormula(i + 1)) safe += "'"
-  }
-  return /[",\r\n;\t]/.test(safe) || /^\s/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe
+  const safe = s.replace(/^(?=[ "]*[=+\-@\t\r\n＝＋－＠])|(?<=[;\t\r\n])(?=[ "]*[=+\-@＝＋－＠])/g, "'")
+  return /[",\r\n;\t]/.test(safe) || /^ /.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe
 }
 
 export function exportCSV(findings: Finding[], filename: string) {

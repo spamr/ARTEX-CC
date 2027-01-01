@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"strings"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/SREsAreHumanToo/ARTEX-CC/report"
 )
@@ -142,15 +140,12 @@ func activityToCSV(entries []Activity) string {
 	return b.String()
 }
 
-// csvQuote returns s as one CSV cell: report.CSVCell first keeps a formula
-// out of its start and out of any part after a separator a reader might use
-// instead of the comma or a line break, and the cell is double-quoted when it
-// holds a separator (comma, semicolon or tab), a quote, a line break or a
-// leading space, so a reader splitting on any of them keeps it whole.
+// csvQuote returns s as one CSV cell: report.CSVCell first, then double
+// quotes when it holds a comma, semicolon, tab, quote, line break or leading
+// space.
 func csvQuote(s string) string {
 	s = report.CSVCell(s)
-	first, _ := utf8.DecodeRuneInString(s)
-	if strings.ContainsAny(s, ",\"\n\r;\t") || (s != "" && unicode.IsSpace(first)) {
+	if strings.ContainsAny(s, ",\"\n\r;\t") || strings.HasPrefix(s, " ") {
 		return `"` + strings.ReplaceAll(s, `"`, `""`) + `"`
 	}
 	return s
