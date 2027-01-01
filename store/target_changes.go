@@ -33,7 +33,8 @@ const unownedSince = `CASE
 		WHEN tc.restored_at IS NOT NULL THEN NULL
 		WHEN n.id IS NULL THEN tc.created_at
 		WHEN n.state = 'open' THEN GREATEST(tc.created_at, n.created_at,
-			try_timestamptz(n.payload->>'closed_at'), try_timestamptz(n.payload->>'released_at'))
+			NULLIF(try_timestamptz(n.payload->>'closed_at'), 'infinity'),
+			NULLIF(try_timestamptz(n.payload->>'released_at'), 'infinity'))
 		WHEN n.state = 'running' AND n.claim_expires_at > now() THEN NULL
 		WHEN n.state = 'running' THEN GREATEST(tc.created_at, COALESCE(n.claim_expires_at, n.updated_at))
 		ELSE GREATEST(tc.created_at, n.updated_at)
@@ -47,11 +48,12 @@ const sameResource = `lower(btrim(target)) = lower(btrim($2)) AND target_change_
 
 // unownedSeconds is now() - w.since in whole seconds, kept inside the int
 // range of max_unowned_seconds: a change dated far from the database clock,
-// as an imported one can be, would otherwise overflow the cast and fail the
-// whole claim or restore. A time after now counts as no time unowned.
+// as an old import can be, would otherwise overflow the cast and fail the
+// whole claim or restore. A time after now counts as no time unowned, and
+// short-circuits before the subtraction, which PostgreSQL refuses for an
+// infinite time.
 const unownedSeconds = `CASE
 		WHEN w.since > now() THEN 0
-		WHEN NOT isfinite(w.since) THEN 2147483647
 		ELSE LEAST(CEIL(EXTRACT(EPOCH FROM now() - w.since))::bigint, 2147483647)::int
 	END`
 

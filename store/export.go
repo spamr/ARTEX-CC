@@ -595,15 +595,22 @@ func (s *Store) exportCommandCaptures(ctx context.Context, taskID int64) ([]map[
 // than carried across: an imported fact stays unverified until it is bound
 // again here.
 func importNodePayload(kind string, payload any) []byte {
+	if payload == nil {
+		// "payload": null reads as no payload, not as a stored JSON null,
+		// which later reads would take for a payload until they assign to it.
+		return []byte("{}")
+	}
 	if m, ok := payload.(map[string]any); ok {
 		clean := maps.Clone(m)
+		if clean == nil {
+			clean = map[string]any{}
+		}
 		if kind == KindFact {
 			delete(clean, tools.FactVerifiedTraffic)
 			delete(clean, tools.FactVerifiedEvidence)
 		}
-		// A JSON null means the node is not superseded, so drop the key: left
-		// in, it reads as set to queries testing the key with ? and as unset
-		// to those taking its value with ->>.
+		// A JSON null means the node is not superseded; store no key at all,
+		// as for a node written without the mark.
 		if v, ok := clean["superseded_by_reopen"]; ok && v == nil {
 			delete(clean, "superseded_by_reopen")
 		}

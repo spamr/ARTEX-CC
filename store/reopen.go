@@ -210,6 +210,10 @@ func reopenNodeTx(ctx context.Context, tx *sql.Tx, id int64, allowed []string, b
 	if err := json.Unmarshal(raw, &payload); err != nil {
 		return fmt.Errorf("payload of node %d: %w", id, err)
 	}
+	if payload == nil {
+		// A stored JSON null payload, as an older import could leave.
+		payload = map[string]json.RawMessage{}
+	}
 	str := func(s string) json.RawMessage {
 		b, _ := json.Marshal(s)
 		return b
