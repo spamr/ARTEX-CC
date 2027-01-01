@@ -46,16 +46,11 @@ const targetChangeCols = `tc.id, tc.target, tc.resource, tc.kind, COALESCE(tc.in
 
 const sameResource = `lower(btrim(target)) = lower(btrim($2)) AND target_change_resource_key(resource) = target_change_resource_key($3)`
 
-// unownedSeconds is now() - w.since in whole seconds, kept inside the int
-// range of max_unowned_seconds: a change dated far from the database clock,
-// as an old import can be, would otherwise overflow the cast and fail the
-// whole claim or restore. A time after now counts as no time unowned, and
-// short-circuits before the subtraction, which PostgreSQL refuses for an
-// infinite time.
-const unownedSeconds = `CASE
-		WHEN w.since > now() THEN 0
-		ELSE LEAST(CEIL(EXTRACT(EPOCH FROM now() - w.since))::bigint, 2147483647)::int
-	END`
+// unownedSeconds is the time since w.since in whole seconds, none for a time
+// after now, and kept inside the int range of max_unowned_seconds: a change
+// dated far from the database clock would otherwise fail the whole claim or
+// restore.
+const unownedSeconds = `CEIL(LEAST(GREATEST(EXTRACT(EPOCH FROM now()) - EXTRACT(EPOCH FROM w.since), 0), 2147483647))::int`
 
 // closeUnownedWindows records, on the unrestored changes matching filter
 // (over tc and n as in targetChangeFrom), how long they have been unowned.

@@ -217,10 +217,6 @@ func (s *Store) changedNodes(ctx context.Context, ids []int64) (map[int64]map[st
 		m := map[string]any{}
 		if len(n.Payload) > 0 {
 			_ = json.Unmarshal(n.Payload, &m)
-			if m == nil {
-				// A stored JSON null payload, as an older import could leave.
-				m = map[string]any{}
-			}
 		}
 		delete(m, "history")
 		m["id"] = n.ID

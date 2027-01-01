@@ -596,15 +596,11 @@ func (s *Store) exportCommandCaptures(ctx context.Context, taskID int64) ([]map[
 // again here.
 func importNodePayload(kind string, payload any) []byte {
 	if payload == nil {
-		// "payload": null reads as no payload, not as a stored JSON null,
-		// which later reads would take for a payload until they assign to it.
+		// Not a stored JSON null, to which later code cannot add keys.
 		return []byte("{}")
 	}
 	if m, ok := payload.(map[string]any); ok {
 		clean := maps.Clone(m)
-		if clean == nil {
-			clean = map[string]any{}
-		}
 		if kind == KindFact {
 			delete(clean, tools.FactVerifiedTraffic)
 			delete(clean, tools.FactVerifiedEvidence)

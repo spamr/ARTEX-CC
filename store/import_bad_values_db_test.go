@@ -454,58 +454,75 @@ func TestImportNullNodePayloadTreatedAsAbsent(t *testing.T) {
 	}
 }
 
-// A JSON null payload stored by an older import (or written by hand) reads as
-// no payload: list_changes, reopening and releasing do not panic on it.
-func TestStoredNullNodePayloadReadsAsAbsent(t *testing.T) {
-	t.Parallel()
-	s := testDB(t)
+func TestMigrationRepairsImportedNullsAndInfiniteDates(t *testing.T) {
+	s, migrate := migrationDB(t)
 	ctx := context.Background()
-	taskID, expID := testEngagement(t, s, "stored-null-payload")
-	done, err := s.AddNode(ctx, expID, KindIntent, map[string]any{"summary": "x"}, 5, "open", "agent", nil)
+	migrate("0024")
+	taskID, expID := testEngagement(t, s, "repair-imported")
+	stored := func(kind, state, owner string) int64 {
+		t.Helper()
+		var id int64
+		if err := s.QueryRowContext(ctx, `
+			INSERT INTO exploration_nodes (exploration_id, kind, payload, state, owner, claim_expires_at)
+			VALUES ($1, $2, 'null', $3, NULLIF($4, ''), CASE WHEN $4 <> '' THEN now() + interval '1 hour' END) RETURNING id`,
+			expID, kind, state, owner).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	done, released, completed := stored(KindIntent, "done", ""), stored(KindIntent, "running", "sess-a"), stored(KindIntent, "running", "sess-b")
+	hint := stored(KindHint, tools.StateHintActive, "")
+	kept, err := s.AddNode(ctx, expID, KindFact, map[string]any{"text": "f"}, 0, "origin", "agent", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.ClaimIntent(ctx, expID, done, "sess-a", time.Hour); err != nil {
+	insertRawTargetChange(t, s, expID, 0, "WIN01", "infinity")
+	insertRawTargetChange(t, s, expID, 0, "WIN02", "-infinity")
+	badRestore := insertRawTargetChange(t, s, expID, 0, "WIN03", "2026-01-02T03:04:05Z")
+	if _, err := s.ExecContext(ctx, `UPDATE target_changes SET restored_at = 'infinity' WHERE id = $1`, badRestore); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.UpdateNodeFields(ctx, expID, done, "done", map[string]any{"completed_by": "sess-a", "result": "r"}); err != nil {
-		t.Fatal(err)
+	good := insertRawTargetChange(t, s, expID, 0, "WIN04", "2026-01-02T03:04:05Z")
+	migrate("9999")
+
+	changes, err := s.ListTargetChanges(ctx, expID, false)
+	if err != nil || len(changes) != 4 {
+		t.Fatalf("ListTargetChanges = %d, %v, want 4", len(changes), err)
 	}
-	fact, err := s.AddNode(ctx, expID, KindFact, map[string]any{"text": "f"}, 0, "origin", "agent", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	running, err := s.AddNode(ctx, expID, KindIntent, map[string]any{"summary": "y"}, 5, "open", "agent", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.ClaimIntent(ctx, expID, running, "sess-b", time.Hour); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.ExecContext(ctx,
-		`UPDATE exploration_nodes SET payload = 'null'::jsonb WHERE id = ANY($1)`, []int64{done, fact, running}); err != nil {
-		t.Fatal(err)
-	}
-	changes, err := s.ListChanges(ctx, expID, taskID, tools.ChangeCursor{At: time.Now().Add(-time.Hour)}, 50)
-	if err != nil {
-		t.Fatalf("ListChanges: %v", err)
-	}
-	seen := map[int64]bool{}
-	for _, ch := range changes {
-		if id, ok := ch.Fields["id"].(int64); ok {
-			seen[id] = true
+	at := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	for _, c := range changes {
+		if (c.RestoredAt != nil) != (c.ID == badRestore) || c.RestoredAt != nil && time.Since(*c.RestoredAt).Abs() > time.Minute {
+			t.Errorf("%s restored at %v, want about now for WIN03 only", c.Target, c.RestoredAt)
+		}
+		if c.ID == good || c.ID == badRestore {
+			if !c.RecordedAt.Equal(at) {
+				t.Errorf("%s recorded at %v, want it unchanged", c.Target, c.RecordedAt)
+			}
+		} else if d := time.Since(c.RecordedAt).Abs(); d > time.Minute {
+			t.Errorf("%s recorded at %v, want about now", c.Target, c.RecordedAt)
 		}
 	}
-	for _, want := range []int64{done, fact, running} {
-		if !seen[want] {
-			t.Errorf("node %d missing from list_changes", want)
-		}
+	if _, err := s.ListChanges(ctx, expID, taskID, tools.ChangeCursor{At: time.Now().Add(-time.Hour)}, 50); err != nil {
+		t.Errorf("ListChanges: %v", err)
+	}
+	if _, err := s.ExportEngagementData(ctx, taskID); err != nil {
+		t.Errorf("ExportEngagementData: %v", err)
 	}
 	if _, err := s.ReopenNode(ctx, expID, done, "web-ui", "redo"); err != nil {
-		t.Fatalf("ReopenNode: %v", err)
+		t.Errorf("ReopenNode: %v", err)
 	}
-	if err := s.ReleaseIntent(ctx, expID, running, "sess-b", "web-ui", "note"); err != nil {
-		t.Fatalf("ReleaseIntent: %v", err)
+	if err := s.ReleaseIntent(ctx, expID, released, "sess-a", "web-ui", "note"); err != nil {
+		t.Errorf("ReleaseIntent: %v", err)
+	}
+	if err := s.UpdateNodeFields(ctx, expID, completed, "done", map[string]any{"result": "r"}); err != nil {
+		t.Errorf("UpdateNodeFields: %v", err)
+	}
+	if err := s.ConsumeHint(ctx, expID, hint, "sess-a", ""); err != nil {
+		t.Errorf("ConsumeHint: %v", err)
+	}
+	var text string
+	if err := s.QueryRowContext(ctx, `SELECT payload->>'text' FROM exploration_nodes WHERE id = $1`, kept).Scan(&text); err != nil || text != "f" {
+		t.Errorf("text of an intact fact = %q, %v", text, err)
 	}
 }
 

@@ -60,10 +60,6 @@ func (s *Store) ReleaseIntent(ctx context.Context, explorationID, nodeID int64, 
 	if err := json.Unmarshal(raw, &payload); err != nil {
 		return fmt.Errorf("payload of intent %d: %w", nodeID, err)
 	}
-	if payload == nil {
-		// A stored JSON null payload, as an older import could leave.
-		payload = map[string]json.RawMessage{}
-	}
 	var history []json.RawMessage
 	if h, ok := payload["history"]; ok {
 		if err := json.Unmarshal(h, &history); err != nil {
