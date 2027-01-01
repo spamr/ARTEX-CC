@@ -621,3 +621,45 @@ func TestMarkdownNoBlockingWhenAllRestored(t *testing.T) {
 		t.Errorf("should not block sign-off when all changes restored: %s", out)
 	}
 }
+
+func TestCSVCellNeutralizesAfterSeparators(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		input string
+		want  string
+	}{
+		{"x;=1+1", "x;'=1+1"},
+		{"x,=1+1", "x,'=1+1"},
+		{"x\t=1+1", "x\t'=1+1"},
+		{"x; =1+1", "x;' =1+1"},
+		{`x;"=1+1"`, `x;'"=1+1"`},
+		{`x; "=1+1"`, `x;' "=1+1"`},
+		{"x\n=1+1", "x\n'=1+1"},
+		{"x\r=1+1", "x\r'=1+1"},
+		{"x\r\n=1+1", "x\r'\n'=1+1"},
+		{"x;=1;+2", "x;'=1;'+2"},
+		{"x;;=1+1", "x;;'=1+1"},
+		{"x;\t=1+1", "x;'\t'=1+1"},
+		{"x;＝1+1", "x;'＝1+1"},
+		{"x;-1", "x;'-1"},
+		{"x;@SUM(1)", "x;'@SUM(1)"},
+		{"x;+1", "x;'+1"},
+		{" =1+1", "' =1+1"},
+		{`"=1+1"`, `'"=1+1"`},
+		{` "=1+1"`, `' "=1+1"`},
+		{"x;'=1+1", "x;'=1+1"},
+		{"a;b", "a;b"},
+		{"a,b", "a,b"},
+		{"a\tb", "a\tb"},
+		{"x; y", "x; y"},
+		{"line1\nline2", "line1\nline2"},
+		{`semi; "quoted"`, `semi; "quoted"`},
+		{"é=1", "é=1"},
+		{"x; ", "x; "},
+	}
+	for _, tc := range tests {
+		if got := CSVCell(tc.input); got != tc.want {
+			t.Errorf("CSVCell(%q) = %q, want %q", tc.input, got, tc.want)
+		}
+	}
+}

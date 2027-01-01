@@ -2,19 +2,56 @@ package report
 
 import (
 	"strings"
-	"unicode/utf8"
 )
 
-// CSVCell keeps a spreadsheet from reading s as a formula by quoting a
-// leading character on OWASP's CSV injection list: =, +, -, @, tab, carriage
-// return, line feed or the full-width ＝, ＋, －, ＠.
-func CSVCell(s string) string {
-	r, _ := utf8.DecodeRuneInString(s)
+// csvFormulaStart is a character that can start a spreadsheet formula:
+// OWASP's CSV injection list of =, +, -, @, tab, carriage return, line feed
+// and the full-width ＝, ＋, －, ＠.
+func csvFormulaStart(r rune) bool {
 	switch r {
 	case '=', '+', '-', '@', '\t', '\r', '\n', '＝', '＋', '－', '＠':
-		return "'" + s
+		return true
 	}
-	return s
+	return false
+}
+
+// csvCellBoundary is a character a CSV reader can take as the start of a new
+// cell or row: the comma, the semicolon and tab that spreadsheet programs in
+// many locales use as their list separator, and carriage return and line feed.
+func csvCellBoundary(r rune) bool {
+	return r == ',' || r == ';' || r == '\t' || r == '\r' || r == '\n'
+}
+
+// CSVCell keeps a spreadsheet from reading s, or any part of it after a
+// separator it might use instead of the comma (semicolon or tab) or a line
+// break, as a formula. It quotes a formula start at the beginning of s and
+// after every boundary, looking past spaces and double quotes as a reader
+// that strips them would.
+func CSVCell(s string) string {
+	rs := []rune(s)
+	// startsFormula reports whether a formula start follows position from,
+	// once leading spaces and double quotes are skipped.
+	startsFormula := func(from int) bool {
+		for from < len(rs) && (rs[from] == ' ' || rs[from] == '"') {
+			from++
+		}
+		return from < len(rs) && csvFormulaStart(rs[from])
+	}
+	if len(rs) == 0 {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s) + 4)
+	if startsFormula(0) {
+		b.WriteByte('\'')
+	}
+	for i, r := range rs {
+		b.WriteRune(r)
+		if csvCellBoundary(r) && startsFormula(i+1) {
+			b.WriteByte('\'')
+		}
+	}
+	return b.String()
 }
 
 // inlineCode is fencedBlock for a code span on one line.

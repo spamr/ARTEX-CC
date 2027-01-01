@@ -11,14 +11,34 @@ export function downloadFile(content: string, filename: string, mimeType: string
   URL.revokeObjectURL(url)
 }
 
-// csvCell quotes a leading character on OWASP's CSV injection list (=, +, -,
-// @, tab, carriage return, line feed, full-width ＝＋－＠) as report.CSVCell
-// does, so a spreadsheet does not read the cell as a formula, and wraps the
-// cell in double quotes when it needs them.
+// csvFormulaStart is a character that can start a spreadsheet formula
+// (OWASP's CSV injection list: =, +, -, @, tab, carriage return, line feed,
+// full-width ＝＋－＠); csvCellBoundary is a character a CSV reader can take
+// as the start of a new cell or row: comma, the semicolon and tab used as the
+// list separator in many locales, carriage return and line feed.
+const csvFormulaStart = '=+-@\t\r\n＝＋－＠'
+const csvCellBoundary = ',;\t\r\n'
+
+// csvCell keeps a spreadsheet from reading a cell, or any part of it after a
+// separator it might use instead of the comma (semicolon or tab) or a line
+// break, as a formula, as report.CSVCell does, looking past spaces and double
+// quotes before each start. It wraps the cell in double quotes when it holds
+// a separator, a quote, a line break or a leading space, so a reader
+// splitting on any of them keeps the cell whole.
 export function csvCell(v: unknown): string {
   const s = v == null ? '' : String(v)
-  const safe = /^[=+\-@\t\r\n＝＋－＠]/.test(s) ? `'${s}` : s
-  return /[",\r\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe
+  const rs = Array.from(s)
+  const startsFormula = (from: number) => {
+    while (from < rs.length && (rs[from] === ' ' || rs[from] === '"')) from++
+    return from < rs.length && csvFormulaStart.includes(rs[from])
+  }
+  let safe = ''
+  if (rs.length > 0 && startsFormula(0)) safe += "'"
+  for (let i = 0; i < rs.length; i++) {
+    safe += rs[i]
+    if (csvCellBoundary.includes(rs[i]) && startsFormula(i + 1)) safe += "'"
+  }
+  return /[",\r\n;\t]/.test(safe) || /^\s/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe
 }
 
 export function exportCSV(findings: Finding[], filename: string) {
