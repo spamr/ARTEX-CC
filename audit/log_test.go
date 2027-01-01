@@ -493,3 +493,64 @@ func TestSinkAndClose(t *testing.T) {
 		t.Errorf("sink record: %+v", rec)
 	}
 }
+
+func targetPath(l *Log) string { return filepath.Join(l.Dir(), string(StreamTarget)+".jsonl") }
+
+func emitTarget(t *testing.T, l *Log, body string) {
+	t.Helper()
+	if err := l.Emit(StreamTarget, Event{Name: EventHTTP, Body: body}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// checkBodies compares the bodies of the records in path, "" for a line that is
+// not JSON.
+func checkBodies(t *testing.T, path string, want ...string) {
+	t.Helper()
+	var got []string
+	for _, line := range readLines(t, path) {
+		var rec struct{ Body string }
+		_ = json.Unmarshal(line, &rec)
+		got = append(got, rec.Body)
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("%s holds %q, want %q", filepath.Base(path), got, want)
+	}
+}
+
+// Another serve on the same directory can leave a cut line too, and so can a
+// run before an upgrade.
+func TestLineCutByAnotherProcess(t *testing.T) {
+	l := openTest(t, Options{Heartbeat: time.Hour})
+	emitTarget(t, l, "before")
+	other, err := os.OpenFile(targetPath(l), os.O_WRONLY|os.O_APPEND, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	if _, err := other.WriteString(`{"time":"2026-`); err != nil {
+		t.Fatal(err)
+	}
+	emitTarget(t, l, "after")
+	checkBodies(t, targetPath(l), "before", "", "after")
+}
+
+func TestRotationEndsCutLine(t *testing.T) {
+	now := time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC)
+	dir := filepath.Join(t.TempDir(), "audit")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cut := []byte(`{"time":"2026-`)
+	path := filepath.Join(dir, string(StreamTarget)+".jsonl")
+	if err := os.WriteFile(path, cut, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(path, now, now); err != nil {
+		t.Fatal(err)
+	}
+	l := openTest(t, Options{Dir: dir, Heartbeat: time.Hour, now: func() time.Time { return now.AddDate(0, 0, 1) }})
+	emitTarget(t, l, "after")
+	checkBodies(t, path, "after")
+	checkBodies(t, path+".20261129T100000Z", "")
+}

@@ -1290,19 +1290,9 @@ func (t *Traffic) spillAt(body []byte, contentType string, maxInline int) stored
 
 	sum := sha256.Sum256(body)
 	h := hex.EncodeToString(sum[:])
-	// One bucket level (256 buckets) is enough to keep any single directory small;
-	// the store only ever holds bodies above maxInlineBody, deduplicated by hash.
-	blobDir := filepath.Join(t.dir, "_blobs", "sha256", h[:2])
-	if err := os.MkdirAll(blobDir, 0o700); err != nil {
-		slog.Error("failed to create blob directory", "err", err)
+	if err := t.storeBlob(h, body); err != nil {
+		slog.Error("failed to write blob", "hash", h, "err", err)
 		return storedBody{inline: clipBytes(body, blobPreview), index: indexText()}
-	}
-	blobPath := filepath.Join(blobDir, h+".bin")
-	if _, err := os.Stat(blobPath); os.IsNotExist(err) {
-		if err := os.WriteFile(blobPath, body, 0o600); err != nil {
-			slog.Error("failed to write blob", "hash", h, "err", err)
-			return storedBody{inline: clipBytes(body, blobPreview), index: indexText()}
-		}
 	}
 	sb := storedBody{hash: h, index: indexText()}
 	if text {
@@ -1311,6 +1301,29 @@ func (t *Traffic) spillAt(body []byte, contentType string, maxInline int) stored
 		sb.inline = []byte(binaryTag(contentType, body))
 	}
 	return sb
+}
+
+// storeBlob writes body to the content-addressed store under its hash, unless
+// it is there already. A file of another size is what a full disk or a crash
+// left of it, and is replaced. Callers hold wmu, which keeps blob collection
+// away from the temporary file.
+func (t *Traffic) storeBlob(hash string, body []byte) error {
+	// One bucket level (256 buckets) is enough to keep any single directory small;
+	// the store only ever holds bodies too large to stay inline, deduplicated by hash.
+	dir := filepath.Join(t.dir, "_blobs", "sha256", hash[:2])
+	path := filepath.Join(dir, hash+".bin")
+	if blobComplete(path, body) {
+		return nil
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	return writeBlobAtomic(dir, path, hash, body)
+}
+
+func blobComplete(path string, body []byte) bool {
+	st, err := os.Stat(path)
+	return err == nil && st.Size() == int64(len(body))
 }
 
 // binaryTypes are content-type prefixes whose bodies are never worth indexing or
