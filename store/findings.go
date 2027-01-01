@@ -931,7 +931,7 @@ func (s *Store) mergeFindings(ctx context.Context, taskID, primaryID int64, seco
 			      ORDER BY id LIMIT 1) s
 			WHERE p.id = $1 AND p.fingerprint IS NULL
 			  AND p.method = '' AND p.path = '' AND p.parameter = '' AND p.operation = ''
-			  AND NOT EXISTS (SELECT 1 FROM exploration_nodes n WHERE n.id = p.node_id AND n.payload ? 'superseded_by_reopen')`,
+			  AND NOT EXISTS (SELECT 1 FROM exploration_nodes n WHERE n.id = p.node_id AND (n.payload->>'superseded_by_reopen') IS NOT NULL)`,
 			rootID, merging); err != nil {
 			return nil, fmt.Errorf("move fingerprint to primary: %w", err)
 		}

@@ -45,12 +45,22 @@ const targetChangeCols = `tc.id, tc.target, tc.resource, tc.kind, COALESCE(tc.in
 
 const sameResource = `lower(btrim(target)) = lower(btrim($2)) AND target_change_resource_key(resource) = target_change_resource_key($3)`
 
+// unownedSeconds is now() - w.since in whole seconds, kept inside the int
+// range of max_unowned_seconds: a change dated far from the database clock,
+// as an imported one can be, would otherwise overflow the cast and fail the
+// whole claim or restore. A time after now counts as no time unowned.
+const unownedSeconds = `CASE
+		WHEN w.since > now() THEN 0
+		WHEN NOT isfinite(w.since) THEN 2147483647
+		ELSE LEAST(CEIL(EXTRACT(EPOCH FROM now() - w.since))::bigint, 2147483647)::int
+	END`
+
 // closeUnownedWindows records, on the unrestored changes matching filter
 // (over tc and n as in targetChangeFrom), how long they have been unowned.
 // Run it just before giving them an owner or restoring them.
 func closeUnownedWindows(filter string) string {
 	return `UPDATE target_changes t
-		SET max_unowned_seconds = GREATEST(t.max_unowned_seconds, CEIL(EXTRACT(EPOCH FROM now() - w.since))::int)
+		SET max_unowned_seconds = GREATEST(t.max_unowned_seconds, ` + unownedSeconds + `)
 		FROM (SELECT tc.id, ` + unownedSince + ` AS since FROM ` + targetChangeFrom + `
 		      WHERE tc.restored_at IS NULL AND ` + filter + `) w
 		WHERE t.id = w.id AND w.since IS NOT NULL`
