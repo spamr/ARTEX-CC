@@ -687,6 +687,13 @@ func TestParseTimes(t *testing.T) {
 		{"2026-01-01T12:00:00 02:00", "", "since must be an RFC 3339 time"}, // a plus sign that a URL query made a space
 		{"2026-01-01T12:00:00Z", "2026-01-01T12:00:00Z", "since must be before until"},
 		{"2026-01-01T12:00:00Z", "2026-01-01T13:00:00+02:00", "since must be before until"},
+		{"0001-01-01T00:00:00Z", "", "since is the zero time"},
+		{"0001-01-01T00:00:00+00:00", "", "since is the zero time"},
+		{"0001-01-01T00:00:00.000Z", "", "since is the zero time"},
+		{"0000-12-31T19:00:00-05:00", "", "since is the zero time"},
+		{"", "0001-01-01T00:00:00Z", "until is the zero time"},
+		{"", "0001-01-01T05:00:00+05:00", "until is the zero time"},
+		{"1970-01-01T00:00:00Z", "", ""},
 	} {
 		_, _, err := ParseTimes(tt.since, tt.until)
 		if (err != nil) != (tt.want != "") || (err != nil && !strings.Contains(err.Error(), tt.want)) {
