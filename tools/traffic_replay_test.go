@@ -141,6 +141,21 @@ func TestTrafficReplaySchemeAndHost(t *testing.T) {
 		}
 	}
 
+	// Map order picked the one that was sent, so once is not enough.
+	for _, headers := range []m{
+		{"Host": plainHost, "Host ": hostOfURL(t, outside.URL)},
+		{"Host": "", "\thost": hostOfURL(t, outside.URL)},
+		{"Cookie": "sid=A", "cookie": "sid=B"},
+	} {
+		in, _ := json.Marshal(m{"id": "plain", "modify_headers": headers})
+		for range 50 {
+			*plainHits = nil
+			if r, err := tool.Run(context.Background(), in); err != nil || !r.IsError || !strings.Contains(r.Content, "more than once") || len(*plainHits) > 0 {
+				t.Fatalf("%s: %q, %v, target got %q", in, r.Content, err, *plainHits)
+			}
+		}
+	}
+
 	// The default port written out names the same host, which https insists on.
 	insert("default-port", "https://127.0.0.1/a", "127.0.0.1", "Host")
 	r, err := tool.Run(context.Background(), json.RawMessage(`{"id":"default-port","modify_url":"https://127.0.0.1:443/b"}`))
@@ -409,5 +424,15 @@ func waitForProxy(t *testing.T, addr string) {
 		} else if time.Now().After(deadline) {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestDeleteHeaderTrimsNames(t *testing.T) {
+	h := map[string]string{"Host ": "a", "\tHOST": "b", "Hosts": "c"}
+	if v := headerValue(map[string]string{"cookie ": "sid"}, "Cookie"); v != "sid" {
+		t.Errorf("headerValue = %q", v)
+	}
+	if !deleteHeader(h, " host") || len(h) != 1 || h["Hosts"] != "c" {
+		t.Errorf("left %q", h)
 	}
 }

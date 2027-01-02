@@ -3350,7 +3350,7 @@
       "additionalProperties": {
        "type": "string"
       },
-      "description": "header overrides: {name: value} to set, {name: \"\"} to remove; names match in any case. Over http a Host is sent as given, to the host of the URL, as for a virtual host, and has to be in scope too; over https one that differs from the URL's host is refused",
+      "description": "header overrides: {name: value} to set, {name: \"\"} to remove; names match in any case, and one named twice is refused. Over http a Host is sent as given, to the host of the URL, as for a virtual host, and has to be in scope too; over https one that differs from the URL's host is refused",
       "type": "object"
      },
      "modify_method": {
