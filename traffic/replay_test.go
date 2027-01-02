@@ -10,7 +10,8 @@ import (
 func TestReplayNonceLifecycle(t *testing.T) {
 	t.Parallel()
 
-	nonce, err := registerReplayNonce()
+	flight := newReplayFlight(false)
+	nonce, err := registerReplayNonce(flight)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -24,24 +25,24 @@ func TestReplayNonceLifecycle(t *testing.T) {
 		t.Fatal("count should be >= 1 after register")
 	}
 
-	if !consumeReplayNonce(nonce) {
+	if consumeReplayNonce(nonce) != flight {
 		t.Fatal("first consume should succeed")
 	}
-	if consumeReplayNonce(nonce) {
+	if consumeReplayNonce(nonce) != nil {
 		t.Fatal("second consume should fail")
 	}
 }
 
 func TestConsumeReplayNonceEmpty(t *testing.T) {
 	t.Parallel()
-	if consumeReplayNonce("") {
-		t.Fatal("empty string should return false")
+	if consumeReplayNonce("") != nil {
+		t.Fatal("empty string should name no replay")
 	}
 }
 
 func TestDeleteReplayNonce(t *testing.T) {
 	t.Parallel()
-	nonce, err := registerReplayNonce()
+	nonce, err := registerReplayNonce(newReplayFlight(false))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,7 +56,7 @@ func TestDeleteReplayNonce(t *testing.T) {
 	if after >= before {
 		t.Fatalf("count should decrease: before=%d after=%d", before, after)
 	}
-	if consumeReplayNonce(nonce) {
+	if consumeReplayNonce(nonce) != nil {
 		t.Fatal("consume after delete should fail")
 	}
 }

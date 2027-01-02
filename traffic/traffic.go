@@ -993,7 +993,6 @@ type sink struct {
 	sockets sync.Map // *mproxy.Flow of an open WebSocket -> *webSocket
 	// unfinished counts the messages of all WebSockets (conn_limits.go).
 	unfinished messageMeters
-	bypass     sync.Map   // flowKey of a replay flow bypassing rewrite rules -> struct{}
 	clientMu   sync.Mutex // guards the clients of upstream connections (failed_answer.go)
 	// connHeader holds an Anthropic request's Connection values while
 	// upstream gets it without close (anthropic_tls.go): *mproxy.Flow -> []string.
@@ -1008,7 +1007,7 @@ func (t *Traffic) record(f *mproxy.Flow) {
 	rq.start = f.StartTime
 	rq.attr = t.attributionOf(f)
 	rq.egress = egressOf(f)
-	t.recordViews(rq, flowResponseView(f.Response), nil)
+	replayOf(f).recorded(t.recordViews(rq, flowResponseView(f.Response), nil))
 }
 
 // requestView is the request an exchange records: what the client sent, which
@@ -1057,14 +1056,15 @@ const unavailableMarker = "[original request unavailable]\n"
 // in one transaction: the exchange row, its bodies, blob references, the trace
 // and the full-text text of the views only, which waits in ex_fts_pending for
 // the background indexer (fts_queue.go). A failure rolls everything back, so
-// there is never a rewritten exchange without its trace.
-func (t *Traffic) recordViews(rq requestView, rs responseView, lines []rewrite.TraceLine) {
+// there is never a rewritten exchange without its trace. It returns the id of
+// the exchange, "" when it failed.
+func (t *Traffic) recordViews(rq requestView, rs responseView, lines []rewrite.TraceLine) string {
 	id, job := t.writeViews(rq, rs, lines)
 	if job != nil {
 		t.ftsq.add(*job)
 	}
 	if id == "" {
-		return
+		return ""
 	}
 	reqSize := len(rq.body)
 	if rq.unavailable {
@@ -1072,6 +1072,7 @@ func (t *Traffic) recordViews(rq requestView, rs responseView, lines []rewrite.T
 	}
 	t.emitHTTP(exchangeEvent{id: id, method: rq.method, url: rq.url, header: rq.header, reqSize: reqSize,
 		status: rs.status, respSize: len(rs.body), start: rq.start, attr: rq.attr, egress: rq.egress})
+	return id
 }
 
 // writeViews returns the id of the exchange written, "" when it failed.
