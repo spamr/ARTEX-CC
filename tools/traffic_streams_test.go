@@ -168,7 +168,7 @@ func TestTrafficGetTCPStream(t *testing.T) {
 	if r = run("traffic_get", fmt.Sprintf(`{"id":%q,"direction":"both"}`, id)); !r.IsError {
 		t.Errorf("unknown direction = %s", r.Content)
 	}
-	if r = run("traffic_get", `{"id":"evidence-1","offset":10}`); !r.IsError || !strings.Contains(r.Content, "traffic_blob") {
+	if r = run("traffic_get", `{"id":"evidence-1","direction":"s2c"}`); !r.IsError || !strings.Contains(r.Content, "traffic_blob") {
 		t.Errorf("range of an exchange = %v %s", r.IsError, r.Content)
 	}
 }

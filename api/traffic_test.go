@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"compress/gzip"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -53,14 +54,51 @@ VALUES('1700001200-0001',1700001200,'api.example.com','GET','/login','http://api
 		got.URL != "http://api.example.com/login" || got.Status != 200 || got.Identity != "chat/1" || got.ClientAddr != "127.0.0.1" {
 		t.Fatalf("metadata = %+v, body %s", got, rec.Body)
 	}
-	if got.Request == "" || got.Response == "" {
-		t.Fatalf("bodies missing: %s", rec.Body)
+	if got.Request == "" || got.Response != "HTTP/1.1 200 OK\nok" || strings.Contains(rec.Body.String(), "response_decoded") {
+		t.Fatalf("bodies: %s", rec.Body)
 	}
 
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/traffic/does-not-exist", nil))
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("unknown exchange = %d %s, want 404", rec.Code, rec.Body)
+	}
+}
+
+func TestHandleTrafficDetail_DecodesResponse(t *testing.T) {
+	tr, err := traffic.Open(t.TempDir(), "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { tr.Close() })
+	var gz bytes.Buffer
+	w := gzip.NewWriter(&gz)
+	w.Write([]byte("<html>welcome admin</html>"))
+	w.Close()
+	if err := tr.RecordExternal(traffic.ExternalExchange{
+		Method: "GET", URL: "http://api.example.com/home",
+		ResponseHeaders: map[string]string{"content-type": "text/html", "content-encoding": "gzip"},
+		ResponseBody:    gz.String(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rows, _, err := tr.Page(t.Context(), traffic.PageQuery{Host: "api.example.com", RespMin: -1, RespMax: -1}, 0, 10)
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("Page: %d rows, err=%v", len(rows), err)
+	}
+	rec := httptest.NewRecorder()
+	New(&mockStore{}, tr, 1, 10).Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/traffic/"+rows[0].ID, nil))
+	var got struct {
+		Response        string `json:"response"`
+		ResponseDecoded bool   `json:"response_decoded"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode %s: %v", rec.Body, err)
+	}
+	// The order of the headers is not fixed.
+	if !strings.HasPrefix(got.Response, "HTTP 200\n") || !strings.Contains(got.Response, "\ncontent-encoding: gzip\n") ||
+		!strings.HasSuffix(got.Response, "\n\n<html>welcome admin</html>") || !got.ResponseDecoded {
+		t.Fatalf("detail = %+v, want the head and the decoded body", got)
 	}
 }
 
