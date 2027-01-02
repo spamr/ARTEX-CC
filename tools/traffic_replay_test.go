@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -254,8 +255,21 @@ func TestTrafficReplaySendsTheWholeBody(t *testing.T) {
 	}
 	replay("legacy, no file", "legacy-gone", "", "", "no such file")
 
+	// The req_len of a WebSocket counts its client's messages.
+	for _, n := range []int{3, 300_000, limit + 1} {
+		name := fmt.Sprintf("websocket-%d", n)
+		id := record(name, "text/plain", "")
+		exec(`UPDATE exchanges SET status=101, req_len=? WHERE id=?`, n, id)
+		replay(name, id, "", "", "")
+	}
+	replay("legacy, body gone from the file", legacy("legacy-cut", "", 300), "", "", "all 300 bytes")
+
+	id := record("no-preview", "text/plain", text(299_999))
+	exec(`UPDATE exchange_bodies SET req_body=NULL WHERE id=?`, id)
+	replay("stored, without a preview", id, "", text(299_999), "")
+
 	// As an earlier version left a body that did not fit on the disk.
-	id := record("start-only", "text/plain", text(300_000))
+	id = record("start-only", "text/plain", text(300_000))
 	exec(`UPDATE exchange_bodies SET req_blob=NULL WHERE id=?`, id)
 	replay("only the start", id, "", "", "all 300000 bytes")
 

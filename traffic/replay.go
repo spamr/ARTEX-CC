@@ -215,6 +215,11 @@ FROM exchanges e LEFT JOIN exchange_bodies b ON b.id=e.id WHERE e.id=?`, id).Sca
 	if err != nil {
 		return "", err
 	}
+	if head.Valid && len(body) == 0 && blob.String == "" {
+		// spill keeps at least the start of any body, so there was none: req_len
+		// then counts the messages a WebSocket client sent.
+		size = 0
+	}
 	if size > maxReplayBody {
 		return "", fmt.Errorf("%w: body is %d bytes, over the %d-byte limit", ErrReplayTooLarge, size, maxReplayBody)
 	}
