@@ -98,6 +98,8 @@ function trafficPage(sp: URLSearchParams) {
   const body = sp.get('body')?.trim()
   const respMin = sp.get('resp_min')
   const respMax = sp.get('resp_max')
+  const since = Date.parse(sp.get('since') ?? '') / 1000
+  const until = Date.parse(sp.get('until') ?? '') / 1000
   const identity = sp.get('identity')?.trim()
   const tag = sp.get('tag')?.trim()
   const rows = fx.traffic.filter(r => {
@@ -107,6 +109,7 @@ function trafficPage(sp: URLSearchParams) {
     if (status && !statusMatches(r.status, status)) return false
     if (respMin && r.resp_len < Number(respMin)) return false
     if (respMax && r.resp_len > Number(respMax)) return false
+    if (r.ts < since || r.ts >= until) return false // never for NaN, which is no filter
     if (identity && !has(r.identity ?? '', identity)) return false
     if (tag === 'valid' && r.tag_valid !== true) return false
     if (tag === 'invalid' && r.tag_valid !== false) return false

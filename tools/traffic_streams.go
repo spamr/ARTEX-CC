@@ -16,17 +16,6 @@ import (
 // traffic_get returns, the limit traffic_blob has.
 const maxStreamRead = 8192
 
-func parseStreamTime(name, s string) (time.Time, error) {
-	if s = strings.TrimSpace(s); s == "" {
-		return time.Time{}, nil
-	}
-	t, err := time.Parse(time.RFC3339, s)
-	if err != nil {
-		return time.Time{}, fmt.Errorf("%s must be an RFC 3339 time such as 2026-01-31T15:04:05Z, got %q", name, s)
-	}
-	return t, nil
-}
-
 func searchTCPStreams(t *traffic.Traffic, f traffic.RawTCPFilter) (Result, error) {
 	streams, total, err := t.ListRawTCPStreams(f)
 	if err != nil {
@@ -105,7 +94,7 @@ func readTCPStream(ctx context.Context, t *traffic.Traffic, s *traffic.RawTCPStr
 		return errResult(fmt.Sprintf("direction %q is not valid (use c2s or s2c)", direction)), nil
 	}
 	head.WriteString(attributionLine(s.Attribution))
-	return textResult(head.String() + frameTargetData(content.String())), nil
+	return textResult(head.String() + FrameTargetData(content.String())), nil
 }
 
 // printableBytes renders raw bytes as text. Readable text, spaces and line ends

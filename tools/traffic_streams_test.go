@@ -89,7 +89,7 @@ func TestTrafficSearchTCP(t *testing.T) {
 		`{"host":"h","kind":"tcp","body_contains":"admin"}`: "query and body_contains search exchanges",
 		`{"host":"h","kind":"tcp","query":"admin"}`:         "query and body_contains search exchanges",
 		`{"host":"h","kind":"tcp","since":"yesterday"}`:     "since must be an RFC 3339 time",
-		`{"host":"h","since":"2026-01-01T00:00:00Z"}`:       "pass kind tcp",
+		`{"host":"h","until":"yesterday"}`:                  "until must be an RFC 3339 time",
 	} {
 		if r := run("traffic_search", in); !r.IsError || !strings.Contains(r.Content, want) {
 			t.Errorf("%s = %v %s; want error %q", in, r.IsError, r.Content, want)
@@ -98,6 +98,20 @@ func TestTrafficSearchTCP(t *testing.T) {
 
 	if r := run("traffic_search", `{"host":"app.example.com"}`); !strings.Contains(r.Content, `"count":3`) || !strings.Contains(r.Content, `"tcp_streams":6`) {
 		t.Errorf("exchanges = %s; want 3 and a count of 6 streams", r.Content)
+	}
+	if _, err := tr.DB().Exec(`UPDATE exchanges SET ts=? WHERE id='noise-1'`, noon.Unix()); err != nil {
+		t.Fatal(err)
+	}
+	for in, want := range map[string]string{
+		`"kind":"tcp","since":"2026-01-01T13:00:00Z","until":"2026-01-01T12:00:00Z"`: `since must be before until`,
+		`"since":"2026-01-01T12:00:00Z","until":"2026-01-01T13:00:00+01:00"`:         `since must be before until`,
+		`"since":"2026-01-01T12:00:00Z","until":"2026-01-01T12:00:01Z"`:              `"count":1,"results":[{"id":"noise-1"`,
+		`"kind":"http","since":"2026-01-01T12:00:01Z"`:                               `"count":0`,
+		`"until":"2026-01-01T12:00:00Z"`:                                             `"count":2`,
+	} {
+		if r := run("traffic_search", `{"host":"app.example.com",`+in+`}`); !strings.Contains(r.Content, want) {
+			t.Errorf("exchanges with %s = %s; want %s", in, r.Content, want)
+		}
 	}
 	recordStream(t, tr, traffic.RawTCPCapture{Host: "ssh.test", Port: 22})
 	if r := run("traffic_hosts", `{}`); !strings.Contains(r.Content, `{"host":"ssh.test","count":0,"tcp_streams":1}`) || !strings.Contains(r.Content, `{"host":"app.example.com","count":3,"tcp_streams":6}`) {

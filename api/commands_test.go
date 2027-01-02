@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"github.com/SREsAreHumanToo/ARTEX-CC/tools"
 )
 
 func TestTruncateRunes(t *testing.T) {
@@ -16,6 +18,26 @@ func TestTruncateRunes(t *testing.T) {
 	}
 	if got := truncateRunes("", 5); got != "" {
 		t.Fatalf("empty: %q", got)
+	}
+}
+
+func TestCommandPreviewLeavesOutTheFrame(t *testing.T) {
+	s := newTestChatStore(t)
+	conv, err := s.Create(CreateConversationRequest{Title: "Recon"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ev := range []ChatEvent{
+		{Kind: ChatKindToolUse, ToolName: "mcp__artex__httpprobe_probe", ToolID: "a"},
+		{Kind: ChatKindToolResult, ToolID: "a", Text: tools.FrameTargetData("http://a.test/ [200]") + "\ninserted 1 asset"},
+	} {
+		if _, err := s.AppendEvent(conv.ID, ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := (&API{chat: s}).scanCommands()
+	if err != nil || len(got) != 1 || got[0].OutputPreview != "http://a.test/ [200]\ninserted 1 asset" {
+		t.Errorf("entries = %+v, %v", got, err)
 	}
 }
 

@@ -253,7 +253,7 @@ const (
 // TrafficSearchDescription is persisted into the tool catalog for new and
 // upgraded installations. Keep it in the traffic package so the runtime tool
 // and the catalog migration cannot drift apart.
-const TrafficSearchDescription = "Query the target traffic the recording proxy has captured (host is required; accepts a bare host, host:port, or full URL, optionally filtered further by URL substring or body keyword). When a port is specified, only that service's traffic is returned, avoiding cross-talk between different ports on the same IP. body_contains runs a full-text search over the captured request/response headers and bodies, supporting any substring including Chinese (at least 3 characters). query and body_contains take at most 10000 characters each. Returns only an ultra-light index (id/method/url/status/resp_len) with no response content; once results are non-empty, use traffic_get to verify the request/response of each one, then hand the IDs that actually support the current vulnerability to bind_finding_traffic. kind tcp lists the raw TCP streams the SOCKS5 listener recorded instead (id/host/port/started_at/duration/bytes each way), each once its connection has closed, by host, port, identity and time; their content is not searchable. tcp_streams in a result counts the streams on that host. Returns 3 by default, at most 10 per page; use page to paginate when there are more results."
+const TrafficSearchDescription = "Query the target traffic the recording proxy has captured (host is required; accepts a bare host, host:port, or full URL, optionally filtered further by URL substring or body keyword). When a port is specified, only that service's traffic is returned, avoiding cross-talk between different ports on the same IP. body_contains runs a full-text search over the captured request/response headers and bodies, supporting any substring including Chinese (at least 3 characters). query and body_contains take at most 10000 characters each. since and until filter by time; an exchange's is the second its response was complete, or a WebSocket or event stream opened. Returns only an ultra-light index (id/method/url/status/resp_len) with no response content; once results are non-empty, use traffic_get to verify the request/response of each one, then hand the IDs that actually support the current vulnerability to bind_finding_traffic. kind tcp lists the raw TCP streams the SOCKS5 listener recorded instead (id/host/port/started_at/duration/bytes each way), each once its connection has closed, by host, port, identity and time; their content is not searchable. tcp_streams in a result counts the streams on that host. Returns 3 by default, at most 10 per page; use page to paginate when there are more results."
 
 // TrafficGetDescription is the traffic_get description, kept here for the same
 // reason as TrafficSearchDescription.
@@ -1722,9 +1722,13 @@ type PageQuery struct {
 	Tag       string // valid | invalid | untagged
 	RespMin   int64  // minimum resp_len, or -1 when unset
 	RespMax   int64  // maximum resp_len, or -1 when unset
-	Sort      string // ts | status | resp_len (default ts)
-	Order     string // asc | desc (default desc)
-	Agent     bool   // an agent's search, which leaves a place for the web UI's
+	// Since and Until bound when the exchange was recorded, which is stored in
+	// whole seconds: a second they fall within counts as a whole. Until is
+	// exclusive, and a zero value skips either.
+	Since, Until time.Time
+	Sort         string // ts | status | resp_len (default ts)
+	Order        string // asc | desc (default desc)
+	Agent        bool   // an agent's search, which leaves a place for the web UI's
 }
 
 // rewriteFilterSQL turns a rewritten filter token into a SQL condition over
@@ -1746,6 +1750,31 @@ var sortColumns = map[string]string{"ts": "ts", "status": "status", "resp_len": 
 
 // ErrFilter is the error of a search with a filter that cannot be applied.
 var ErrFilter = errors.New("filter cannot be applied")
+
+// ParseTimes reads the since and until of a search, zero when empty.
+func ParseTimes(since, until string) (from, to time.Time, err error) {
+	if from, err = parseTime("since", since); err != nil {
+		return from, to, err
+	}
+	if to, err = parseTime("until", until); err != nil {
+		return from, to, err
+	}
+	if !from.IsZero() && !to.IsZero() && !from.Before(to) {
+		err = errors.New("since must be before until")
+	}
+	return from, to, err
+}
+
+func parseTime(name, s string) (time.Time, error) {
+	if s = strings.TrimSpace(s); s == "" {
+		return time.Time{}, nil
+	}
+	t, err := time.Parse(time.RFC3339, s)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("%s must be an RFC 3339 time such as 2026-01-31T15:04:05Z, got %q", name, s)
+	}
+	return t, nil
+}
 
 // statusFilter turns a status token into a SQL condition: an exact code ("404")
 // matches that status, an "Nxx" class ("4xx") matches the whole hundreds band.
@@ -1824,6 +1853,12 @@ func (t *Traffic) pageWhere(ctx context.Context, f PageQuery) (where string, arg
 	if f.RespMax >= 0 {
 		add("resp_len<=?", f.RespMax)
 	}
+	if !f.Since.IsZero() {
+		add("ts>=?", f.Since.Unix())
+	}
+	if !f.Until.IsZero() {
+		add("ts<?", f.Until.Add(time.Second-1).Unix())
+	}
 	if s := strings.TrimSpace(f.Query); s != "" {
 		meta, margs := likeFilter(ctx, s, "host", "url", "url_template", "method", "content_type", "CAST(status AS TEXT)")
 		// Metadata match OR full-text match: one search box, widest recall. Terms
@@ -1889,12 +1924,14 @@ func (t *Traffic) Page(ctx context.Context, f PageQuery, page, size int) (rows [
 	if err != nil {
 		return nil, 0, err
 	}
+	col := "ts"
+	if by := strings.ToLower(strings.TrimSpace(f.Sort)); by != "" {
+		if col = sortColumns[by]; col == "" {
+			return nil, 0, fmt.Errorf("%w: sort %q is not ts, status or resp_len", ErrFilter, f.Sort)
+		}
+	}
 	if err = t.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM exchanges`+where, args...).Scan(&total); err != nil {
 		return nil, 0, err
-	}
-	col := sortColumns[strings.ToLower(strings.TrimSpace(f.Sort))]
-	if col == "" {
-		col = "ts"
 	}
 	dir := "DESC"
 	if strings.EqualFold(strings.TrimSpace(f.Order), "asc") {

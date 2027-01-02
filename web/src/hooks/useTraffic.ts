@@ -16,12 +16,21 @@ export interface TrafficFilters {
   body: string
   respMin: string
   respMax: string
+  /** Local times, as a datetime-local input has them. */
+  since: string
+  until: string
   identity: string
   tag: string
   sort: string
   order: 'asc' | 'desc' | ''
   page: number
   size: number
+}
+
+// A value that is no time goes as it is, for the server to refuse.
+function utcTime(local: string) {
+  const time = new Date(local)
+  return Number.isNaN(time.getTime()) ? local : time.toISOString()
 }
 
 export function useTraffic(filters: TrafficFilters) {
@@ -33,6 +42,8 @@ export function useTraffic(filters: TrafficFilters) {
   if (filters.body) params.set('body', filters.body)
   if (filters.respMin) params.set('resp_min', filters.respMin)
   if (filters.respMax) params.set('resp_max', filters.respMax)
+  if (filters.since) params.set('since', utcTime(filters.since))
+  if (filters.until) params.set('until', utcTime(filters.until))
   if (filters.identity) params.set('identity', filters.identity)
   if (filters.tag) params.set('tag', filters.tag)
   if (filters.sort) params.set('sort', filters.sort)
