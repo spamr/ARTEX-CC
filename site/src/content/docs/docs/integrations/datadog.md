@@ -27,7 +27,7 @@ logs:
     tags: ["artex_stream:agent"]
 ```
 
-Each line must end with a newline, or the Agent waits for it indefinitely; ARTEX writes whole lines. JSON lines are parsed into attributes automatically. Add a pipeline date remapper on `time`, a status remapper on `severity_text` and a message remapper on `body`, so the record's own fields are used. Name only the active files: rotated generations (`target.jsonl.<UTC time>`, older ones `.gz`) must not match `path`.
+Each line must end with a newline, or the Agent waits for it indefinitely; ARTEX ends each one, and ends a line cut by a full disk when it writes the next. JSON lines are parsed into attributes automatically. Add a pipeline date remapper on `time`, a status remapper on `severity_text` and a message remapper on `body`, so the record's own fields are used. Name only the active files: rotated generations (`target.jsonl.<UTC time>`, older ones `.gz`) must not match `path`.
 
 Datadog drops log timestamps more than 18 hours old, so a long replay after an outage loses records on the Datadog side; the local files keep them.
 

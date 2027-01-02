@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/SREsAreHumanToo/ARTEX-CC/redact"
 	"github.com/SREsAreHumanToo/ARTEX-CC/traffic"
 )
 
@@ -129,6 +131,30 @@ func TestTrafficReplaySchemeAndHost(t *testing.T) {
 	}
 }
 
+// The start of a body must not go to the target as if it were the recorded one.
+func TestTrafficReplayOfUnstoredBody(t *testing.T) {
+	target, hits := replayTarget(t, "target", false)
+	tr := startReplayProxy(t)
+	insertExchange(t, tr, "cut", target.URL+"/a", "POST /a HTTP/1.1\nHost: "+hostOfURL(t, target.URL)+"\n")
+	if _, err := tr.DB().Exec(`UPDATE exchanges SET req_len=3000000 WHERE id='cut'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tr.DB().Exec(`UPDATE exchange_bodies SET req_body=? WHERE id='cut'`, []byte("abc\n…[truncated] rest not stored, sha256:00 (len=3000000)")); err != nil {
+		t.Fatal(err)
+	}
+	reg := NewRegistry()
+	RegisterTrafficTools(reg, tr, nil, 1, 1, nil)
+	tool, _ := reg.Lookup("traffic_replay")
+	r, err := tool.Run(context.Background(), json.RawMessage(`{"id":"cut"}`))
+	if err != nil || !r.IsError || !strings.Contains(r.Content, "modify_body") || len(*hits) != 0 {
+		t.Errorf("replay = %q, %v, target got %q", r.Content, err, *hits)
+	}
+	r, err = tool.Run(context.Background(), json.RawMessage(`{"id":"cut","modify_body":"whole"}`))
+	if err != nil || r.IsError || len(*hits) != 1 {
+		t.Errorf("replay with modify_body = %q, %v, target got %q", r.Content, err, *hits)
+	}
+}
+
 func TestTrafficReplayCredentialsStayWithTheirOrigin(t *testing.T) {
 	var got http.Header
 	h := http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { got = r.Header.Clone() })
@@ -191,6 +217,133 @@ func TestTrafficReplayCredentialsStayWithTheirOrigin(t *testing.T) {
 			t.Errorf("%s: dropped_headers = %q, want %q", c.name, dropped, c.dropped)
 		}
 	}
+}
+
+// The id a replay returns is one the other traffic tools take, and a replay
+// without a recording says so.
+func TestTrafficReplayReturnsItsExchange(t *testing.T) {
+	requests := 0
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests++
+		if requests == 2 {
+			_, _ = w.Write(make([]byte, 5<<20))
+			return
+		}
+		_, _ = io.WriteString(w, "replayed answer")
+	}))
+	defer target.Close()
+	host := hostOfURL(t, target.URL)
+	tr := startReplayProxy(t)
+	insertExchange(t, tr, "a", target.URL+"/a", "GET /a HTTP/1.1\nHost: "+host+"\n")
+	reg := NewRegistry()
+	RegisterTrafficTools(reg, tr, &replayScopeStore{inScope: map[string]bool{host: true}}, 1, 1, nil)
+	call := func(tool, in string) string {
+		t.Helper()
+		tl, _ := reg.Lookup(tool)
+		r, err := tl.Run(context.Background(), json.RawMessage(in))
+		if err != nil || r.IsError {
+			t.Fatalf("%s: %q, %v", tool, r.Content, err)
+		}
+		return r.Content
+	}
+	replay := func() (out struct {
+		ExchangeID  *string `json:"exchange_id"`
+		NotRecorded *string `json:"not_recorded"`
+	}) {
+		t.Helper()
+		if err := json.Unmarshal([]byte(call("traffic_replay", `{"id":"a"}`)), &out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+
+	out := replay()
+	if out.ExchangeID == nil || *out.ExchangeID == "a" || out.NotRecorded != nil {
+		t.Fatalf("exchange_id %v, not_recorded %v; want the id of the new exchange", out.ExchangeID, out.NotRecorded)
+	}
+	if got := call("traffic_get", `{"id":"`+*out.ExchangeID+`"}`); !strings.Contains(got, "replayed answer") {
+		t.Errorf("traffic_get %s = %s, want the replayed exchange", *out.ExchangeID, got)
+	}
+	if out = replay(); out.ExchangeID != nil || out.NotRecorded == nil || *out.NotRecorded != replayNotRecorded {
+		t.Errorf("unrecorded replay: exchange_id %v, not_recorded %v", out.ExchangeID, out.NotRecorded)
+	}
+
+	// An answer that cannot be shown was recorded all the same.
+	tl, _ := reg.Lookup("traffic_replay")
+	ctx := WithPageMask(context.Background(), func(context.Context) (*redact.Engine, error) { return nil, errors.New("database down") })
+	r, err := tl.Run(ctx, json.RawMessage(`{"id":"a"}`))
+	if _, rest, ok := strings.Cut(r.Content, "recorded as exchange "); err != nil || !r.IsError || !ok {
+		t.Errorf("unmasked answer: %q, %v; want an error naming the exchange", r.Content, err)
+	} else if id, _, _ := strings.Cut(rest, ","); !strings.Contains(call("traffic_get", `{"id":"`+id+`"}`), "replayed answer") {
+		t.Errorf("unmasked answer: exchange %q is not the replay", id)
+	}
+}
+
+// What a busy store has not recorded yet, an event stream or the rest of its
+// events, is said to be late.
+func TestTrafficReplayRecordingIsLate(t *testing.T) {
+	more := make(chan struct{})
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: x\n\n")
+		w.(http.Flusher).Flush()
+		<-more
+		_, _ = io.WriteString(w, "data: y\n\n")
+	}))
+	defer target.Close()
+	host := hostOfURL(t, target.URL)
+	tr := startReplayProxy(t)
+	insertExchange(t, tr, "a", target.URL+"/a", "GET /a HTTP/1.1\nHost: "+host+"\n")
+	reg := NewRegistry()
+	RegisterTrafficTools(reg, tr, &replayScopeStore{inScope: map[string]bool{host: true}}, 1, 1, nil)
+	tool, _ := reg.Lookup("traffic_replay")
+	busy, err := tr.DB().Conn(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer busy.Close()
+	exec := func(q string) {
+		if _, err := busy.ExecContext(context.Background(), q); err != nil {
+			t.Error(err)
+		}
+	}
+	const limit = 2 * time.Second
+	replay := func() (content string, out struct {
+		ExchangeID    string `json:"exchange_id"`
+		EventsPending bool   `json:"events_pending"`
+		NotRecorded   string `json:"not_recorded"`
+		DurationMS    int64  `json:"duration_ms"`
+	}) {
+		ctx, cancel := context.WithTimeout(context.Background(), limit)
+		defer cancel()
+		r, err := tool.Run(ctx, json.RawMessage(`{"id":"a"}`))
+		if err != nil || r.IsError {
+			t.Errorf("replay: %q, %v", r.Content, err)
+		} else if err := json.Unmarshal([]byte(r.Content), &out); err != nil {
+			t.Error(err)
+		}
+		return r.Content, out
+	}
+
+	recorded := make(chan struct{})
+	go func() {
+		defer close(recorded)
+		defer close(more)
+		for n := 0; n < 2 && !t.Failed(); time.Sleep(5 * time.Millisecond) {
+			if err := tr.DB().QueryRow(`SELECT count(*) FROM exchanges`).Scan(&n); err != nil {
+				t.Error(err)
+			}
+		}
+		exec(`BEGIN IMMEDIATE`)
+	}()
+	if content, out := replay(); out.ExchangeID == "" || !out.EventsPending || out.NotRecorded != "" {
+		t.Errorf("late events: %s; want exchange_id and events_pending", content)
+	}
+	<-recorded
+	if content, out := replay(); out.ExchangeID != "" || out.EventsPending || out.NotRecorded != replayRecordPending || out.DurationMS > limit.Milliseconds()*3/4 {
+		t.Errorf("late stream: %s; want it called late, and duration_ms without the wait", content)
+	}
+	exec(`ROLLBACK`)
 }
 
 func startReplayProxy(t *testing.T) *traffic.Traffic {

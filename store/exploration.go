@@ -425,12 +425,12 @@ func (s *Store) AddEdge(ctx context.Context, from int64, rel string, to int64) e
 }
 
 // ProveGoal links evidenceID to goalID, both nodes of explorationID, with a
-// proves edge and marks the goal met, refusing evidence that is dismissed or
-// a merged finding. The evidence row lock makes a concurrent dismissal either
-// wait for the edge (and revoke it) or commit first (and be seen here). Goal
-// nodes are locked after other nodes and in id order, as merges and
-// dismissals lock them, so evidence that is itself a goal is locked alongside
-// goalID rather than before it.
+// proves edge and marks the goal met, refusing evidence that is dismissed, a
+// merged finding or superseded by a reopen. The evidence row lock makes a
+// concurrent dismissal or reopen either wait for the edge (and revoke it) or
+// commit first (and be seen here). Goal nodes are locked after other nodes and
+// in id order, as merges and dismissals lock them, so evidence that is itself a
+// goal is locked alongside goalID rather than before it.
 func (s *Store) ProveGoal(ctx context.Context, explorationID, goalID, evidenceID int64) error {
 	tx, err := s.BeginTx(ctx, nil)
 	if err != nil {
@@ -460,9 +460,10 @@ func (s *Store) ProveGoal(ctx context.Context, explorationID, goalID, evidenceID
 		return fmt.Errorf("goal %d: %w", goalID, err)
 	}
 	var state string
+	var superseded []byte
 	err = tx.QueryRowContext(ctx,
-		`SELECT state FROM exploration_nodes WHERE id = $1 AND exploration_id = $2`, evidenceID, explorationID,
-	).Scan(&state)
+		`SELECT state, payload->'superseded_by_reopen' FROM exploration_nodes WHERE id = $1 AND exploration_id = $2`, evidenceID, explorationID,
+	).Scan(&state, &superseded)
 	if err == sql.ErrNoRows {
 		return fmt.Errorf("evidence_id %d is not a node in this engagement", evidenceID)
 	}
@@ -477,6 +478,11 @@ func (s *Store) ProveGoal(ctx context.Context, explorationID, goalID, evidenceID
 	}
 	if state == "dismissed" || deadFinding {
 		return tools.ErrDeadEvidence
+	}
+	if superseded != nil && string(superseded) != "null" {
+		var e tools.SupersededEvidenceError
+		_ = json.Unmarshal(superseded, &e.IntentID)
+		return e
 	}
 	// prove_goal checked the backing before this transaction. The evidence
 	// node's lock keeps a bind from weakening it between here and the commit.

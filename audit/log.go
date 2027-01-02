@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/SREsAreHumanToo/ARTEX-CC/internal/jsonl"
 )
 
 const (
@@ -204,7 +206,7 @@ func (l *Log) heartbeat() {
 }
 
 func (f *file) open(now time.Time) error {
-	fd, err := os.OpenFile(f.path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, fileMode)
+	fd, err := jsonl.OpenAppend(f.path, fileMode)
 	if err != nil {
 		return fmt.Errorf("open audit file: %w", err)
 	}
@@ -251,7 +253,7 @@ func (f *file) write(ev Event) (*Record, error) {
 	if f.size == 0 {
 		f.day = dayOf(now)
 	}
-	n, err := f.f.Write(rec.Line)
+	n, err := jsonl.Append(f.f, rec.Line)
 	f.size += int64(n)
 	if err != nil {
 		f.writeErrors++
@@ -267,6 +269,9 @@ func (f *file) write(ev Event) (*Record, error) {
 // a new one. The generation just rotated stays uncompressed, so a tailer still
 // reading it can finish; older ones are gzipped.
 func (f *file) rotate(now time.Time) error {
+	// End a cut line, so that reading the files one after the other does not
+	// join it with the first record of the next one.
+	_, _ = jsonl.Append(f.f, nil)
 	if err := f.f.Close(); err != nil {
 		return err
 	}
