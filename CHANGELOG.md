@@ -50,6 +50,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The copy buttons on the Traffic, Findings and Credentials pages work when the web UI is served over plain HTTP on another name than localhost, where browsers do not offer the clipboard API. They did nothing there, and the one in the chat only said why. When the browser refuses, all of them say so, and Credentials and Findings no longer report a copy that did not happen. (#885)
 - The **Add MCP server** form takes one argument per line, so an argument can contain spaces. It split them at every space, and `--dir "/my path"` reached the server as three arguments with the quotes still in them. A server saved that way keeps the split arguments: delete it and add it again. An environment line that is not `KEY=value` is now named and nothing is saved; it was dropped without a message. (#886)
 - `prove_goal` refuses a fact or finding that was superseded when its intent was reopened, and names the intent (#839). It took them, so a goal that the reopening had set back to open could be marked met again with the evidence set aside. The redone work has to record new evidence; a goal can still be proved again with evidence that was never superseded.
+- A wrap-up decision could skip another conversation in the moment between its status changing to held and its pause notice being written, and it then stayed paused (#859).
 
 ## [0.16.1] - 2027-01-01
 
