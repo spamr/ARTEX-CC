@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -417,8 +418,9 @@ func TestIdleHTTP2ClientGetsGoAway(t *testing.T) {
 	}
 }
 
-// A request that the HTTP/2 server took just before it stopped reading would
-// wait for the rest of its body, so it loses its connection at once.
+// Requests that the HTTP/2 server took just before it stopped reading are
+// answered. One with a body would wait for the rest of it, so it loses its
+// connection at once.
 func TestRequestAsHTTP2ClientEnds(t *testing.T) {
 	srv := httptest.NewUnstartedServer(http.NotFoundHandler())
 	srv.EnableHTTP2 = true
@@ -432,6 +434,19 @@ func TestRequestAsHTTP2ClientEnds(t *testing.T) {
 	})
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
+	var wg sync.WaitGroup
+	for range 20 {
+		wg.Go(func() {
+			req, _ := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL, nil)
+			res, err := rt.RoundTrip(req)
+			if err != nil {
+				t.Errorf("a request without a body ended with %v", err)
+				return
+			}
+			res.Body.Close()
+		})
+	}
+	wg.Wait()
 	body, w := io.Pipe()
 	defer w.Close()
 	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL, body)

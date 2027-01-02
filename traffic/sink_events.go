@@ -25,7 +25,7 @@ func (s *sink) Requestheaders(f *mproxy.Flow) {
 	if f.Request == nil {
 		return
 	}
-	limitStreamBody(f)
+	s.limitStreamBody(f)
 	if s.t != nil {
 		s.t.attribute(f)
 	}

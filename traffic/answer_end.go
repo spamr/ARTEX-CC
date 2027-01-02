@@ -124,9 +124,7 @@ func (s *sink) clientState(c net.Conn, state http.ConnState) {
 		return
 	}
 	client := v.(*clientConn)
-	if up := client.settle(state == http.StateActive, false); state == http.StateActive && client.goAway.Load() {
-		_ = client.cc.Conn.Close() // the server reads no more, so it would wait for this request's body
-	} else if up != nil && client.http2() {
+	if up := client.settle(state == http.StateActive, false); up != nil && client.http2() {
 		client.sendGoAway()
 	} else if up != nil {
 		_ = up.Conn.Close() // closes the client's connection too

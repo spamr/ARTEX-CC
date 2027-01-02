@@ -42,10 +42,21 @@ func limitRequests(p *mproxy.Proxy, s *sink) error {
 }
 
 // limitStreamBody limits the wait for the body of an HTTP/2 request, which
-// go-mitmproxy serves without the handler that limitRequests wraps.
-func limitStreamBody(f *mproxy.Flow) {
-	if r := f.Request.Raw(); r != nil && r.ProtoMajor == 2 && r.ContentLength != 0 {
-		r.Body = httpserver.LimitStreamBody(r.Body)
+// go-mitmproxy serves without the handler that limitRequests wraps. After
+// sendGoAway nothing reads the rest of a body, so the connection closes at once.
+// Requests without one are answered, and their client then gets the GOAWAY,
+// which tells it what to send again.
+func (s *sink) limitStreamBody(f *mproxy.Flow) {
+	r := f.Request.Raw()
+	if r == nil || r.ProtoMajor != 2 || r.ContentLength == 0 {
+		return
+	}
+	r.Body = httpserver.LimitStreamBody(r.Body)
+	if f.ConnContext == nil || f.ConnContext.ClientConn == nil {
+		return
+	}
+	if c, ok := s.conns.Load(f.ConnContext.ClientConn.Conn); ok && c.(*clientConn).goAway.Load() {
+		cutClient(f)
 	}
 }
 
