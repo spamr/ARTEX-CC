@@ -342,7 +342,7 @@ func TestDismissFindingMock(t *testing.T) {
 			WillReturnResult(sqlmock.NewResult(0, 0))
 		mock.ExpectQuery(`WITH revoked AS`).
 			WithArgs(int64(1), RelProves, KindGoal).
-			WillReturnRows(sqlmock.NewRows([]string{"exploration_id"}))
+			WillReturnRows(sqlmock.NewRows([]string{"id"}))
 		mock.ExpectCommit()
 
 		err := s.DismissFinding(context.Background(), 3, 1, "false positive")
@@ -475,7 +475,7 @@ func TestMergeFindingsMock(t *testing.T) {
 		WithArgs([]int64{20, 10}, RelProves, KindGoal).
 		WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectQuery(`SELECT f.id FROM findings f JOIN exploration_nodes n`).
-		WithArgs([]int64{20}).
+		WithArgs([]int64{20, 10}).
 		WillReturnRows(sqlmock.NewRows([]string{"id"}))
 	mock.ExpectExec(`UPDATE finding_oob_bindings p SET role`).
 		WithArgs(int64(20), int64(10)).
@@ -503,7 +503,7 @@ func TestMergeFindingsMock(t *testing.T) {
 		WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectQuery(`WITH revoked AS`).
 		WithArgs(int64(20), RelProves, KindGoal).
-		WillReturnRows(sqlmock.NewRows([]string{"exploration_id"}))
+		WillReturnRows(sqlmock.NewRows([]string{"id"}))
 
 	mock.ExpectExec(`UPDATE findings p SET fingerprint`).
 		WithArgs(int64(10), sqlmock.AnyArg()).
@@ -580,7 +580,7 @@ func TestMergeFindingsRefusesPreLeadCaptureMock(t *testing.T) {
 		WithArgs([]int64{20, 10}, RelProves, KindGoal).
 		WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectQuery(`SELECT f.id FROM findings f JOIN exploration_nodes n`).
-		WithArgs([]int64{20}).
+		WithArgs([]int64{20, 10}).
 		WillReturnRows(sqlmock.NewRows([]string{"id"}))
 	mock.ExpectQuery(`(?s)SELECT feb\.finding_id, feb\.evidence_id, c\.started_at.*FROM finding_evidence_bindings feb.*JOIN command_captures c.*c\.started_at < p\.created_at`).
 		WithArgs(int64(10), []int64{20}).

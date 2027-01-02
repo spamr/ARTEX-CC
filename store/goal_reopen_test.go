@@ -223,15 +223,11 @@ func TestDismissReopensAchievedEngagement(t *testing.T) {
 		}
 		check(t, taskID, "done", "achieved")
 	})
-	t.Run("merge into superseded finding", func(t *testing.T) {
-		taskID, expID, primary, primaryNode := setup(t)
+	t.Run("merge into a finding without a graph node", func(t *testing.T) {
+		taskID, expID, primary, _ := setup(t)
 		secondary, node := addTestFinding(t, s, taskID, expID)
 		goal := provedGoal(t, s, expID, node)
-		intent := doneIntent(t, s, expID, "found it")
-		if err := s.AddEdge(ctx, intent, RelYields, primaryNode); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := s.ReopenNode(ctx, expID, intent, "web-ui", "redo"); err != nil {
+		if _, err := s.ExecContext(ctx, `UPDATE findings SET node_id = NULL WHERE id = $1`, primary); err != nil {
 			t.Fatal(err)
 		}
 		complete(t, taskID)

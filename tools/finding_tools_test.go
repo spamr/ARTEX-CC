@@ -868,6 +868,8 @@ func TestMergeFindingsReportsResolvedPrimaryAndSkipped(t *testing.T) {
 			Status:             "confirmed",
 			RequestedPrimaryID: 1,
 			Skipped:            []SkippedFinding{{ID: 2, Reason: "already merged into finding 7"}},
+			Superseded:         []int64{3},
+			ReopenedGoals:      []int64{9},
 		},
 	}
 	reg := NewRegistry()
@@ -878,7 +880,7 @@ func TestMergeFindingsReportsResolvedPrimaryAndSkipped(t *testing.T) {
 	if err != nil || r.IsError {
 		t.Fatalf("merge_findings: %v %s", err, r.Content)
 	}
-	for _, want := range []string{`"id":7`, `"requested_primary_id":1`, `"skipped":[{"id":2,"reason":"already merged into finding 7"}]`} {
+	for _, want := range []string{`"id":7`, `"requested_primary_id":1`, `"skipped":[{"id":2,"reason":"already merged into finding 7"}]`, `"superseded":[3]`, `"reopened_goals":[9]`} {
 		if !strings.Contains(r.Content, want) {
 			t.Errorf("result missing %s: %s", want, r.Content)
 		}

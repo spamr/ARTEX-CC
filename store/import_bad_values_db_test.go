@@ -603,6 +603,9 @@ func TestStoredSupersededByReopenMarkReadBySQL(t *testing.T) {
 			}
 			primary := addAt(t, s, taskID, expID, "", "")
 			secondary := addAt(t, s, taskID, expID, "fp-m", "/m")
+			if err := s.SetFindingStatus(secondary, FindingStatusLead); err != nil {
+				t.Fatal(err)
+			}
 			mark := any(intent)
 			if null {
 				mark = nil

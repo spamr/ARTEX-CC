@@ -2,7 +2,9 @@ package store
 
 import (
 	"context"
+	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/SREsAreHumanToo/ARTEX-CC/tools"
@@ -164,5 +166,129 @@ func TestMergeSupersededThroughFindingDoesNotBackLead(t *testing.T) {
 	merge(t, s, taskID, lead, own)
 	if err := s.ProveGoal(ctx, expID, goal, leadNode); err != nil {
 		t.Errorf("the lead has proof of its own now: %v", err)
+	}
+}
+
+// Merged into a superseded finding, a live one would lose what it proves.
+func TestMergeLiveIntoSupersededRefused(t *testing.T) {
+	t.Parallel()
+	s := testDB(t)
+	ctx := context.Background()
+	taskID, expID := testEngagement(t, s, "merge-live-superseded")
+	refused := func(t *testing.T, primary, root, live int64, secondaries ...int64) {
+		t.Helper()
+		_, err := s.MergeFindings(ctx, taskID, primary, secondaries)
+		if want := fmt.Sprintf("primary_id %d, finding_ids with both %d and %d", live, live, root); err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("MergeFindings = %v, want it refused with %q", err, want)
+		}
+		for _, id := range append(secondaries, root) {
+			if into, _ := findingState(t, s, id); into != nil && id != primary {
+				t.Errorf("the refused merge marked finding %d merged into %d", id, *into)
+			}
+		}
+	}
+
+	t.Run("one that proves a goal", func(t *testing.T) {
+		old, older := supersededFinding(t, s, taskID, expID), supersededFinding(t, s, taskID, expID)
+		lead, _ := addTestLead(t, s, taskID, expID)
+		live, node := addTestFinding(t, s, taskID, expID)
+		goal := openGoal(t, s, expID, "own the box")
+		proveGoal(t, s, expID, goal, node)
+		refused(t, old, old, live, older, lead, live)
+		wantGoal(t, s, goal, "met")
+
+		merge(t, s, taskID, live, old, older, lead)
+		wantGoal(t, s, goal, "met")
+	})
+	t.Run("one that proves no goal yet", func(t *testing.T) {
+		old := supersededFinding(t, s, taskID, expID)
+		live, node := addTestFinding(t, s, taskID, expID)
+		refused(t, old, old, live, live)
+		proveGoal(t, s, expID, openGoal(t, s, expID, "read the logs"), node)
+	})
+	t.Run("through a finding merged into it", func(t *testing.T) {
+		old, older := supersededFinding(t, s, taskID, expID), supersededFinding(t, s, taskID, expID)
+		merge(t, s, taskID, old, older)
+		live, _ := addTestFinding(t, s, taskID, expID)
+		refused(t, older, old, live, live)
+		merge(t, s, taskID, live, old)
+	})
+	t.Run("beside one without a graph node", func(t *testing.T) {
+		old := supersededFinding(t, s, taskID, expID)
+		bare := bareFinding(t, s, taskID, expID)
+		live, _ := addTestFinding(t, s, taskID, expID)
+		refused(t, old, old, live, bare, live)
+		merge(t, s, taskID, old, bare)
+	})
+	t.Run("scanner leads", func(t *testing.T) {
+		old := supersededFinding(t, s, taskID, expID)
+		unbacked, _ := addTestLead(t, s, taskID, expID)
+		merge(t, s, taskID, old, unbacked)
+		backed, _ := addTestLead(t, s, taskID, expID)
+		bindAll(t, s, taskID, backed, boundTraffic{snapshot: "ex-new", role: "proof"})
+		refused(t, old, old, backed, backed)
+		live, _ := addTestFinding(t, s, taskID, expID)
+		refused(t, old, old, live, backed, live)
+	})
+}
+
+func TestMergeNamesSupersededAndReopenedGoals(t *testing.T) {
+	t.Parallel()
+	s := testDB(t)
+	ctx := context.Background()
+	taskID, expID := testEngagement(t, s, "merge-answer")
+	old, older, other := supersededFinding(t, s, taskID, expID), supersededFinding(t, s, taskID, expID), supersededFinding(t, s, taskID, expID)
+	live, node := addTestFinding(t, s, taskID, expID)
+	kept, _ := addTestFinding(t, s, taskID, expID)
+	goal := openGoal(t, s, expID, "own the box")
+	proveGoal(t, s, expID, goal, node)
+	want := func(primary int64, secondaries, superseded, reopened []int64) {
+		t.Helper()
+		got, err := s.MergeFindings(ctx, taskID, primary, secondaries)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(got.Superseded, superseded) || !slices.Equal(got.ReopenedGoals, reopened) {
+			t.Errorf("superseded %v, reopened goals %v; want %v and %v", got.Superseded, got.ReopenedGoals, superseded, reopened)
+		}
+	}
+
+	want(older, []int64{old}, []int64{old}, nil)
+	want(kept, []int64{other, live, older}, []int64{older, other}, nil)
+
+	// The goals of all of them are named, also those of the one merged first.
+	second, secondNode := addTestFinding(t, s, taskID, expID)
+	goal2, goal3 := openGoal(t, s, expID, "read the logs"), openGoal(t, s, expID, "read the mail")
+	proveGoal(t, s, expID, goal3, secondNode)
+	proveGoal(t, s, expID, goal2, secondNode)
+	want(bareFinding(t, s, taskID, expID), []int64{second, kept}, nil, []int64{goal, goal2, goal3})
+	wantGoal(t, s, goal, "open")
+}
+
+// bareFinding adds a finding without a graph node, as an import can leave it. It
+// proves nothing.
+func bareFinding(t *testing.T, s *Store, taskID, expID int64) int64 {
+	t.Helper()
+	id, _ := addTestFinding(t, s, taskID, expID)
+	if _, err := s.Exec(`UPDATE findings SET node_id = NULL WHERE id = $1`, id); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+// A callback backs no lead, so a lead takes it from a superseded finding too.
+func TestMergeCopiesCallbacksOfSupersededIntoLead(t *testing.T) {
+	t.Parallel()
+	s := testDB(t)
+	taskID, expID := testEngagement(t, s, "merge-superseded-oob")
+	old := supersededFinding(t, s, taskID, expID)
+	callback := addCallback(t, s, taskID)
+	if err := s.BindFindingOOB(t.Context(), taskID, old, callback, "proof", "blind ssrf"); err != nil {
+		t.Fatal(err)
+	}
+	lead, _ := addTestLead(t, s, taskID, expID)
+	merge(t, s, taskID, lead, old)
+	if got, want := boundCallbacks(t, s, lead), []string{fmt.Sprintf("%d:proof:blind ssrf:0", callback)}; !slices.Equal(got, want) {
+		t.Errorf("callbacks of the lead = %v, want %v", got, want)
 	}
 }

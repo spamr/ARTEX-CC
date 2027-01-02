@@ -177,7 +177,12 @@ func TestMergeLeavesPrimaryKeylessDB(t *testing.T) {
 	if _, err := s.ReopenNode(ctx, expID, intent, "web-ui", "redo"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.MergeFindings(ctx, taskID, superseded, []int64{addAt(t, s, taskID, expID, "fp-s", "/s")}); err != nil {
+	// Only a scanner lead that nothing backs can still be merged into it.
+	lead := addAt(t, s, taskID, expID, "fp-s", "/s")
+	if err := s.SetFindingStatus(lead, FindingStatusLead); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.MergeFindings(ctx, taskID, superseded, []int64{lead}); err != nil {
 		t.Fatal(err)
 	}
 	wantKeyless("superseded primary", superseded, "")

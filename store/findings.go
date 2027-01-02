@@ -852,17 +852,23 @@ func (s *Store) mergeFindings(ctx context.Context, taskID, primaryID int64, seco
 	}
 	// The primary's node too: it takes the goal proofs and a location below, and
 	// a ProveGoal that cites it holds it while it waits for a goal.
-	if err := lockProofNodesTx(ctx, tx, append(slices.Clone(merging), rootID)); err != nil {
+	involved := append(slices.Clone(merging), rootID)
+	if err := lockProofNodesTx(ctx, tx, involved); err != nil {
 		return nil, err
 	}
 	// What a finding superseded by a reopen proved has to be shown again, so it
 	// gives the primary no goal proof and nothing that could back a scanner lead,
 	// now or when the primary is merged into one later.
-	superseded, err := supersededFindingsTx(ctx, tx, merging)
+	superseded, err := supersededFindingsTx(ctx, tx, involved)
 	if err != nil {
 		return nil, err
 	}
 	proving := slices.DeleteFunc(slices.Clone(merging), func(id int64) bool { return slices.Contains(superseded, id) })
+	if slices.Contains(superseded, rootID) {
+		if err := refuseLiveIntoSupersededTx(ctx, tx, rootID, proving); err != nil {
+			return nil, err
+		}
+	}
 	if err := checkPreLeadCapturesTx(ctx, tx, primary, proving); err != nil {
 		return nil, err
 	}
@@ -902,6 +908,7 @@ func (s *Store) mergeFindings(ctx context.Context, taskID, primaryID int64, seco
 		}
 	}
 
+	var reopenedGoals []int64
 	for _, secID := range merging {
 		sec := locked[secID]
 		var secAssets []int64
@@ -934,10 +941,14 @@ func (s *Store) mergeFindings(ctx context.Context, taskID, primaryID int64, seco
 				return nil, err
 			}
 		}
-		if err := revokeGoalProofsTx(ctx, tx, secID); err != nil {
+		reopened, err := revokeGoalProofsTx(ctx, tx, secID)
+		if err != nil {
 			return nil, err
 		}
+		reopenedGoals = append(reopenedGoals, reopened...)
 	}
+
+	slices.Sort(reopenedGoals)
 
 	// A primary without an endpoint of its own takes over the fingerprint of
 	// the lowest merged id that has one, so the merge does
@@ -984,6 +995,9 @@ func (s *Store) mergeFindings(ctx context.Context, taskID, primaryID int64, seco
 		AssetIDs:  primaryAssets,
 		Status:    primary.Status,
 		Skipped:   skipped,
+
+		Superseded:    slices.DeleteFunc(superseded, func(id int64) bool { return id == rootID }),
+		ReopenedGoals: reopenedGoals,
 	}
 	if rootID != primaryID {
 		out.RequestedPrimaryID = primaryID
@@ -1016,7 +1030,7 @@ func (s *Store) DismissFinding(ctx context.Context, taskID, findingID int64, rea
 		 WHERE id = (SELECT node_id FROM findings WHERE id = $1) AND kind = 'finding'`, findingID); err != nil {
 		return err
 	}
-	if err := revokeGoalProofsTx(ctx, tx, findingID); err != nil {
+	if _, err := revokeGoalProofsTx(ctx, tx, findingID); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -1066,11 +1080,30 @@ func lockProofNodesTx(ctx context.Context, tx *sql.Tx, findingIDs []int64) error
 func supersededFindingsTx(ctx context.Context, tx *sql.Tx, findingIDs []int64) ([]int64, error) {
 	ids, err := queryIDList(ctx, tx, `
 		SELECT f.id FROM findings f JOIN exploration_nodes n ON n.id = f.node_id
-		WHERE f.id = ANY($1) AND (n.payload->>'superseded_by_reopen') IS NOT NULL`, findingIDs)
+		WHERE f.id = ANY($1) AND (n.payload->>'superseded_by_reopen') IS NOT NULL
+		ORDER BY f.id`, findingIDs)
 	if err != nil {
 		return nil, fmt.Errorf("superseded findings of %v: %w", findingIDs, err)
 	}
 	return ids, nil
+}
+
+// refuseLiveIntoSupersededTx refuses a merge into root, which a reopen
+// superseded, while any of findingIDs can prove a goal: root cannot, so what
+// that finding proves would be lost. A scanner lead that nothing backs proves
+// nothing yet, and a finding without a graph node never does.
+func refuseLiveIntoSupersededTx(ctx context.Context, tx *sql.Tx, root int64, findingIDs []int64) error {
+	live, err := queryIDList(ctx, tx, `
+		SELECT f.id FROM findings f WHERE f.id = ANY($1) AND f.node_id IS NOT NULL AND NOT `+unbackedLead+`
+		ORDER BY f.status = 'lead', f.id`, findingIDs)
+	if err != nil {
+		return fmt.Errorf("live findings of %v: %w", findingIDs, err)
+	}
+	if len(live) == 0 {
+		return nil
+	}
+	return fmt.Errorf("finding %d is superseded, since its intent was reopened, and proves no goal; merged into it, finding %d would prove none either. "+
+		"Merge them the other way around: primary_id %d, finding_ids with both %d and %d", root, live[0], live[0], live[0], root)
 }
 
 // moveGoalProofsTx copies the proves edges of a finding's node onto toNode.
@@ -1201,8 +1234,9 @@ func moveFindingEvidenceTx(ctx context.Context, tx *sql.Tx, findingID, toFinding
 
 // revokeGoalProofsTx removes the proves edges of a finding's node and reopens
 // each met goal it proved that has no other proof from a live node, and with
-// it an achieved engagement. The caller holds the exploration row lock.
-func revokeGoalProofsTx(ctx context.Context, tx *sql.Tx, findingID int64) error {
+// it an achieved engagement. It returns the goals it reopened. The caller holds
+// the exploration row lock.
+func revokeGoalProofsTx(ctx context.Context, tx *sql.Tx, findingID int64) ([]int64, error) {
 	// Locking the goals first serializes concurrent revocations of different
 	// proofs of one goal: the later one waits, then its fresh READ COMMITTED
 	// snapshot sees the earlier one's deleted edge and dismissed node.
@@ -1213,7 +1247,7 @@ func revokeGoalProofsTx(ctx context.Context, tx *sql.Tx, findingID int64) error 
 			WHERE f.id = $1 AND e.rel = $2)
 		ORDER BY g.id FOR NO KEY UPDATE`,
 		findingID, RelProves, KindGoal); err != nil {
-		return fmt.Errorf("lock goals proved by finding %d: %w", findingID, err)
+		return nil, fmt.Errorf("lock goals proved by finding %d: %w", findingID, err)
 	}
 	reopened, err := queryIDList(ctx, tx, `
 		WITH revoked AS (
@@ -1229,15 +1263,19 @@ func revokeGoalProofsTx(ctx context.Context, tx *sql.Tx, findingID int64) error 
 			JOIN exploration_nodes src ON src.id = pe.src_id
 			WHERE pe.dst_id = g.id AND pe.rel = $2
 			  AND pe.src_id <> r.src_id AND `+liveProofSource+`)
-		RETURNING g.exploration_id`,
+		RETURNING g.id`,
 		findingID, RelProves, KindGoal)
 	if err != nil {
-		return fmt.Errorf("revoke goal proofs of finding %d: %w", findingID, err)
+		return nil, fmt.Errorf("revoke goal proofs of finding %d: %w", findingID, err)
 	}
 	if len(reopened) == 0 {
-		return nil
+		return nil, nil
 	}
-	return reopenEngagementTx(ctx, tx, reopened[0])
+	var explorationID int64
+	if err := tx.QueryRowContext(ctx, `SELECT exploration_id FROM exploration_nodes WHERE id = $1`, reopened[0]).Scan(&explorationID); err != nil {
+		return nil, fmt.Errorf("exploration of goal %d: %w", reopened[0], err)
+	}
+	return reopened, reopenEngagementTx(ctx, tx, explorationID)
 }
 
 // setFindingNodeLocationsTx copies the location of each of the findings that

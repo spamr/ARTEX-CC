@@ -444,6 +444,11 @@ type MergedFinding struct {
 	// and ID is the live finding it resolved to.
 	RequestedPrimaryID int64            `json:"requested_primary_id,omitempty"`
 	Skipped            []SkippedFinding `json:"skipped,omitempty"`
+	// Superseded are the merged findings whose intent was reopened, so their
+	// goal proofs stayed behind, and ReopenedGoals the goals that lost their
+	// last live proof.
+	Superseded    []int64 `json:"superseded,omitempty"`
+	ReopenedGoals []int64 `json:"reopened_goals,omitempty"`
 }
 
 // SkippedFinding is a secondary that a merge left untouched.

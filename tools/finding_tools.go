@@ -162,7 +162,7 @@ func makeReportFinding(store Store, taskID, explorationID int64) Tool {
 				for _, d := range dupes {
 					if d.SupersededByReopen != 0 {
 						resp["duplicate_note"] = resp["duplicate_note"].(string) +
-							" A match with superseded_by_reopen came from an intent the user reopened for a redo; prefer the new finding as primary_id."
+							" A match with superseded_by_reopen came from an intent the user reopened for a redo; pass the new finding as primary_id."
 						break
 					}
 				}
@@ -320,10 +320,12 @@ func makeMergeFindings(store Store, taskID int64) Tool {
 			"traffic and callback bindings are copied and capture bindings move, since one capture backs one finding. " +
 			"A merge into a scanner lead is refused if any secondary not marked superseded_by_reopen holds a capture that started before the lead was imported; use that finding as primary_id instead. " +
 			"So is one that would leave a met goal resting on a scanner lead with nothing bound as proof or verification. A secondary marked superseded_by_reopen keeps its captures and gives the primary none of its goal proofs; its traffic is copied as supporting at most, and not at all to a scanner lead, even what was bound after the reopen. " +
+			"A merge into a finding marked superseded_by_reopen is refused while another of finding_ids can prove a goal; use that one as primary_id instead. " +
 			"Secondary findings are marked as duplicates with a pointer to the primary. " +
 			"If primary_id was already merged, the merge goes to the live finding it now points to: " +
 			"the result's id is that finding and requested_primary_id is the one you passed. " +
-			"Secondaries that are already merged or dismissed are left alone and listed in skipped with a reason.",
+			"Secondaries that are already merged or dismissed are left alone and listed in skipped with a reason. " +
+			"superseded lists the merged findings marked superseded_by_reopen, and reopened_goals the goals the merge reopened.",
 		Schema: obj(map[string]any{
 			"finding_ids": arr(map[string]any{"type": "integer"}, "all finding ids to merge (must include primary_id)"),
 			"primary_id":  intp("the finding to keep as the merged result"),
