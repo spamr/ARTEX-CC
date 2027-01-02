@@ -460,6 +460,7 @@ func makeTrafficReplay(t *traffic.Traffic, store Store, taskID int64) Tool {
 			"modify_method":  str("override the HTTP method (optional)"),
 			"modify_body":    str("override the request body (optional)"),
 			"apply_rules":    map[string]any{"type": "boolean", "description": "apply capture rewrite rules to the replay (default false)"},
+			"anonymous":      map[string]any{"type": "boolean", "description": "send the request without a login (default false): the whole Cookie header, and login and CSRF headers recognized by name, are removed, and modify_headers can put a header back. Refused, sending nothing, when there is no login header or cookie to remove apart from CSRF tokens, empty values and placeholders. credentials_removed and sent_as_recorded show names without values (sent_as_recorded leaves out common headers such as Accept, User-Agent and Content-Type); warning flags when nothing in credentials_removed is known as a login; credentials_note explains what is not removed"},
 		}, "id"),
 		Run: func(ctx context.Context, in json.RawMessage) (Result, error) {
 			var a struct {
@@ -469,6 +470,7 @@ func makeTrafficReplay(t *traffic.Traffic, store Store, taskID int64) Tool {
 				ModifyMethod  string            `json:"modify_method"`
 				ModifyBody    *string           `json:"modify_body"`
 				ApplyRules    bool              `json:"apply_rules"`
+				Anonymous     bool              `json:"anonymous"`
 			}
 			if err := json.Unmarshal(in, &a); err != nil {
 				return errResult("invalid input: " + err.Error()), nil
@@ -535,6 +537,14 @@ func makeTrafficReplay(t *traffic.Traffic, store Store, taskID int64) Tool {
 				}
 			}
 
+			var anon *anonymousReplay
+			if a.Anonymous {
+				anon = &anonymousReplay{}
+				if why := anon.apply(&headers, a.ModifyHeaders); why != "" {
+					return errResult("replay not sent: " + why), nil
+				}
+			}
+
 			// A target can reflect what the agent sends into a later capture's
 			// output, so the overrides count as written by the agent when
 			// bind_fact_evidence checks a fact.
@@ -585,6 +595,9 @@ func makeTrafficReplay(t *traffic.Traffic, store Store, taskID int64) Tool {
 			if a.ModifyBody != nil {
 				body = []byte(*a.ModifyBody)
 			}
+			if anon != nil {
+				anon.finish(recordedURL, reqURL, a.ModifyHeaders, headers)
+			}
 
 			result, err := t.Replay(ctx, traffic.ReplayRequest{
 				Method:     method,
@@ -631,6 +644,9 @@ func makeTrafficReplay(t *traffic.Traffic, store Store, taskID int64) Tool {
 			}
 			if len(dropped) > 0 {
 				out["dropped_headers"] = dropped
+			}
+			if anon != nil {
+				anon.describe(out, mask)
 			}
 			return jsonResult(out)
 		},

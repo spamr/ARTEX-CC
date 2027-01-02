@@ -439,7 +439,7 @@ func (d *Diff) compareRequests(a, b *diffExchange) {
 			note("cookie "+name, loginName(lower), x, y)
 		}
 	}
-	p, q := queryOf(a.address), queryOf(b.address)
+	p, q := QueryOf(a.address), QueryOf(b.address)
 	for _, name := range bothKeys(p, q) {
 		if loginParam(name) {
 			note("query parameter "+name, true, p[name], q[name])
@@ -552,7 +552,8 @@ func queryPairs(address string) (pairs [][2]string) {
 	return pairs
 }
 
-func queryOf(address string) map[string][]string {
+// QueryOf returns the query parameters of an address grouped by name, in their order.
+func QueryOf(address string) map[string][]string {
 	m := map[string][]string{}
 	for _, p := range queryPairs(address) {
 		m[p[0]] = append(m[p[0]], p[1])
@@ -586,7 +587,7 @@ func urlDiffers(a, b string) []string {
 			out = append(out, p.name)
 		}
 	}
-	p, q := queryOf(a), queryOf(b)
+	p, q := QueryOf(a), QueryOf(b)
 	for _, k := range bothKeys(p, q) {
 		if !loginParam(k) && !slices.Equal(p[k], q[k]) {
 			out = append(out, "query parameter "+k+oneSided(p[k] != nil, q[k] != nil))

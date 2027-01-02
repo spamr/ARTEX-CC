@@ -26,7 +26,7 @@ func makeTrafficDiff(t *traffic.Traffic) Tool {
 		Category: CategoryTraffic,
 		Description: "Compare two recorded HTTP exchanges, for access control tests: the same request sent as the account that owns the data (baseline) and as another account or without a login (comparison). Sends nothing. " +
 			"requests says whether the two differ only in credentials (same_except_credentials), credentials which cookies, login headers and login parameters differ, which are the same in both and where else both have the same login value, and bodies whether the responses are identical, the same JSON in another order or spacing (same_json), or different, then with the JSON fields that differ. " +
-			"It shows names, not values: no cookie, header or body apart from Content-Type and Location, and addresses with their path but without their query values. Record both requests first, for example with traffic_replay and modify_headers, and read warnings, which name what can mislead. " +
+			"It shows names, not values: no cookie, header or body apart from Content-Type and Location, and addresses with their path but without their query values. Record both requests first, for example with traffic_replay (anonymous: true for the request without a login) and read warnings, which name what can mislead. " +
 			"It is a comparison, not a verdict: the same answer for two accounts is a flaw only when the data is not meant for both.",
 		ReadOnly: true,
 		Schema: obj(map[string]any{
