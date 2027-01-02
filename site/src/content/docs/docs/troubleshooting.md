@@ -95,7 +95,7 @@ Pick the fix by what the sessions share:
 
 ## `serve` exits with `http server failed` and `address already in use`
 
-Another process holds the `--listen` port, often a second `serve` or a Docker container publishing `9400`. `serve --web` prints its banner before it binds, so the banner can appear just above this error. Find the holder with `ss -ltnp 'sport = :9400'` (Linux) or `lsof -iTCP:9400 -sTCP:LISTEN`, stop it, or pass another `--listen` port.
+Another process holds the `--listen` port, often a second `serve` or a Docker container publishing `9400`. `serve` opens the port before anything else, so this start has not changed the database or the data directory. Find the holder with `ss -ltnp 'sport = :9400'` (Linux) or `lsof -iTCP:9400 -sTCP:LISTEN`, stop it, or pass another `--listen` port.
 
 ## `docker compose up` fails with `port is already allocated`
 

@@ -110,7 +110,7 @@ type Store interface {
 	// EvidenceBindingFinding returns the finding evidenceID is already bound
 	// to in taskID, or 0.
 	TaskFinding(ctx context.Context, taskID, findingID int64) (*TaskFinding, error)
-	// LiveFinding returns the finding that holds findingID's evidence now,
+	// LiveFinding returns the finding that stands for findingID now,
 	// following merged_into through a chain of merges, or 0 when taskID has
 	// no finding findingID.
 	LiveFinding(ctx context.Context, taskID, findingID int64) (int64, error)
@@ -894,7 +894,7 @@ func (e FindingDismissedError) Error() string {
 }
 
 // FindingMergedError is what a write to a finding returns when the finding was
-// merged into another, and names the finding that holds its evidence now.
+// merged into another, and names the finding that stands for both now.
 type FindingMergedError struct {
 	FindingID  int64
 	MergedInto int64

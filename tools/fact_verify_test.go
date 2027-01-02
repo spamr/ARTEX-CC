@@ -117,6 +117,7 @@ func TestBindFactTraffic(t *testing.T) {
 		"ex-3": "HTTP/1.1 200 OK\r\n\r\n\x00\x01\x02\x03\x04\x05 and \u00c9lan vital twelve" + strings.Repeat("\x00", 20),
 		"ex-4": "HTTP/1.1 200 OK\r\n\r\n\x89PNG\r\n\x00\x00\x00\x8f\x9a\xfe\xe1 \xff \xff \xff \xff \xff \xff \xff \xff \xff \xff \xff \xff \xfftEXt\xa9\xa8made by joe",
 		"ex-5": "HTTP/1.1 200 OK\r\n\r\n\x01\x02\x03\x04\uFFFD\uFFFD\uFFFD\uFFFD",
+		"ex-6": "HTTP/1.1 200 OK\r\n\r\nRen\xe9 Lef\xe8vre",
 	}
 	text := func(id string) (string, error) {
 		if strings.HasPrefix(id, "tcp-") {
@@ -151,8 +152,10 @@ func TestBindFactTraffic(t *testing.T) {
 		{"unreadable bytes after a few written out", `\x{01 02 03 04}` + "\uFFFD\uFFFD\uFFFD\uFFFD", "ex-5", "at least", KindFact, false},
 		{"text around unreadable bytes", "tEXt\uFFFD\uFFFDmade by joe", "ex-4", "verified against exchange ex-4", KindFact, true},
 		{"too little text around unreadable bytes", "tEXt\uFFFD\uFFFDmade by", "ex-4", "at least", KindFact, false},
+		{"short name with unreadable letters", "Ren\uFFFD Lef\uFFFDvre", "ex-6", `such as \x{E9}, and it counts`, KindFact, false},
+		{"short name with its bytes written out", `Ren\x{E9} Lef\x{E8}vre`, "ex-6", "verified against exchange ex-6", KindFact, true},
 		{"quote not in the exchange", `"role": "guest" returned`, "ex-1", "does not appear", KindFact, false},
-		{"quote too short", "200 OK", "ex-1", "at least", KindFact, false},
+		{"quote too short", "200 OK", "ex-1", "characters, not counting \uFFFD, quoted from the exchange; record a new fact with one", KindFact, false},
 		{"unknown exchange", `"role": "superuser"`, "ex-9", "not found", KindFact, false},
 		{"TCP stream", `"role": "superuser"`, "tcp-1767225600000-0001", "raw TCP stream, which cannot verify a fact", KindFact, false},
 		{"not a fact", `"role": "superuser"`, "ex-1", "must be a fact", KindFinding, false},
@@ -166,6 +169,9 @@ func TestBindFactTraffic(t *testing.T) {
 		}
 		if r.IsError == c.ok || !strings.Contains(r.Content, c.want) {
 			t.Errorf("%s: IsError = %v, content %q, want %q", c.name, r.IsError, r.Content, c.want)
+		}
+		if hint := strings.Contains(r.Content, "stands for a byte"); hint != (strings.Contains(c.evidence, "\uFFFD") && !c.ok) {
+			t.Errorf("%s: content %q, hint = %v", c.name, r.Content, hint)
 		}
 		if got := ms.updated[FactVerifiedTraffic]; c.ok != (got == c.traffic) {
 			t.Errorf("%s: stored %v", c.name, ms.updated)

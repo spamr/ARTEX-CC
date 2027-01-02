@@ -108,12 +108,7 @@ func TestTunnelEventsMatchSchema(t *testing.T) {
 
 func TestTCPEventsMatchSchema(t *testing.T) {
 	target := echoServer(t)
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	closed := ln.Addr().String()
-	ln.Close()
+	closed := refusedAddr(t)
 
 	tr := openTestTraffic(t)
 	tr.SetTagKey(testTagKey)

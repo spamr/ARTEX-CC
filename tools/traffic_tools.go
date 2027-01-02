@@ -9,8 +9,10 @@ import (
 	"fmt"
 	"log/slog"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/SREsAreHumanToo/ARTEX-CC/audit"
 	"github.com/SREsAreHumanToo/ARTEX-CC/traffic"
@@ -43,14 +45,12 @@ func RegisterTrafficTools(reg *Registry, t *traffic.Traffic, store Store, taskID
 }
 
 // exchangeText is an exchange's request and response as bind_fact_traffic
-// searches them, with the response body decoded from its Content-Encoding.
+// searches them: the full recorded bodies, the response decoded from its
+// Content-Encoding, as far as body search reads them.
 func exchangeText(t *traffic.Traffic, id string) (string, error) {
-	req, resp, err := t.Get(id)
+	req, resp, err := t.SearchText(id)
 	if err != nil {
 		return "", err
-	}
-	if head, dec, ok := t.DecodedResponse(id); ok {
-		resp = head + "\n" + string(dec)
 	}
 	return req + "\n" + resp, nil
 }
@@ -195,8 +195,8 @@ func makeTrafficGet(t *traffic.Traffic) Tool {
 		Schema: obj(map[string]any{
 			"id":        str("exchange or TCP stream id from traffic_search"),
 			"direction": enm([]string{traffic.RawTCPClientToServer, traffic.RawTCPServerToClient}, "TCP stream only: read just what the client sent (c2s) or the server sent (s2c); default both"),
-			"offset":    intp("TCP stream only: byte offset to start reading each direction at (default 0)"),
-			"limit":     intp("TCP stream only: bytes to read of each direction, max 8192 (default 8192)"),
+			"offset":    intp("TCP stream: byte offset to start reading each direction at. Exchange: character offset in the response as shown (decoded when compressed) to continue a truncated one at; only the response comes back. Default 0"),
+			"limit":     intp("TCP stream: bytes to read of each direction, max 8192 (default 8192). Exchange: characters of the response to read, max 32768 (default 32768)"),
 		}, "id"),
 		Run: func(ctx context.Context, in json.RawMessage) (Result, error) {
 			var a struct {
@@ -218,8 +218,11 @@ func makeTrafficGet(t *traffic.Traffic) Tool {
 			if stream != nil {
 				return readTCPStream(ctx, t, stream, a.Direction, a.Offset, a.Limit)
 			}
-			if a.Direction != "" || a.Offset != 0 || a.Limit != 0 {
-				return errResult(fmt.Sprintf("%q is not a recorded TCP stream, and direction, offset and limit read only those; read an oversized body with traffic_blob and stream messages with traffic_messages", a.ID)), nil
+			if a.Direction != "" {
+				return errResult(fmt.Sprintf("%q is not a recorded TCP stream, and direction reads only those; page an exchange's response with offset and limit, read an oversized body with traffic_blob and stream messages with traffic_messages", a.ID)), nil
+			}
+			if a.Offset < 0 || a.Limit < 0 {
+				return errResult("offset and limit must not be negative"), nil
 			}
 
 			rewritten, ruleIDs, _ := t.RewriteInfo(a.ID)
@@ -229,11 +232,18 @@ func makeTrafficGet(t *traffic.Traffic) Tool {
 			}
 
 			respTitle := "--- RESPONSE ---"
-			if head, dec, ok := t.DecodedResponse(a.ID); ok {
+			blob := blobPointer.FindStringSubmatch(resp)
+			if head, dec, cut, ok := t.DecodedResponseCut(a.ID); ok {
 				// Body search matches decoded text, so show that instead of the
 				// compressed bytes.
 				respTitle = "--- RESPONSE (body decoded from its Content-Encoding) ---"
 				resp = head + "\n" + string(dec)
+				if cut {
+					// Part of the text, so masking sees the cut: it starts with
+					// the mark credential masking recognizes.
+					resp += fmt.Sprintf("\n…[truncated] the body is decoded only up to its first %d MiB", traffic.MaxDecodedBody>>20)
+				}
+				blob = nil
 			}
 
 			const maxGet = 32 * 1024
@@ -241,7 +251,57 @@ func makeTrafficGet(t *traffic.Traffic) Tool {
 			if err != nil {
 				return errResult("mask the stored passwords in it: " + err.Error()), nil
 			}
-			req, resp = mask.start(req, maxGet), mask.start(resp, maxGet)
+			paged := a.Offset != 0 || a.Limit != 0
+			if a.Limit == 0 || a.Limit > maxGet {
+				a.Limit = maxGet
+			}
+			if blob != nil && paged && a.Offset >= int64(utf8.RuneCountInString(resp)) {
+				shown := "only the first 8 KiB of its body"
+				if binaryPreview.MatchString(resp) {
+					shown = "only a short description of its binary body"
+				}
+				return errResult(fmt.Sprintf("offset %d is past the end of the response as traffic_get shows it, which has %s of %s bytes; read the body with traffic_blob and hash %s", a.Offset, shown, blob[2], blob[1])), nil
+			}
+			if a.Offset > int64(len(resp)) {
+				return errResult(fmt.Sprintf("offset %d is past the end of the response", a.Offset)), nil
+			}
+			_, end, total := pageText(resp, int(a.Offset), int(a.Limit))
+			if paged && a.Offset >= int64(total) && total > 0 {
+				return errResult(fmt.Sprintf("offset %d is past the end of the response, which is %d characters", a.Offset, total)), nil
+			}
+			// Mask with the text beside the page, so a password crossing an
+			// edge of it is masked too, then write out hidden characters. The
+			// written-out page stays within maxGet characters, whatever the
+			// limit, so a page of hidden characters still moves on.
+			from := len(firstChars(resp, int(a.Offset)))
+			margin := int(mask.margin)
+			render := func(n int) string {
+				page := firstChars(resp[from:], n)
+				before := resp[max(0, from-margin):from]
+				after := resp[from+len(page):]
+				after = after[:min(len(after), margin)]
+				return printableBytes(mask.apply([]byte(before), []byte(page), []byte(after)))
+			}
+			n := end - int(a.Offset)
+			seg := render(n)
+			if utf8.RuneCountInString(seg) > maxGet {
+				// The longest page that fits; one character always does.
+				lo, hi := 1, n-1
+				for lo < hi {
+					mid := (lo + hi + 1) / 2
+					if utf8.RuneCountInString(render(mid)) <= maxGet {
+						lo = mid
+					} else {
+						hi = mid - 1
+					}
+				}
+				n = lo
+				seg = render(n)
+				end = int(a.Offset) + n
+			}
+			if end < total {
+				seg += fmt.Sprintf("\n... [truncated at character %d of %d; read on with offset %d] ...", end, total, end)
+			}
 
 			var sb strings.Builder
 			if attr, err := t.ExchangeAttribution(a.ID); err == nil {
@@ -250,7 +310,12 @@ func makeTrafficGet(t *traffic.Traffic) Tool {
 			if rewritten {
 				fmt.Fprintf(&sb, "REWRITTEN by rule ids %v\n\n", ruleIDs)
 			}
-			sb.WriteString(FrameTargetData("--- REQUEST ---\n" + req + "\n\n" + respTitle + "\n" + resp))
+			if paged {
+				respTitle = strings.TrimSuffix(respTitle, " ---") + fmt.Sprintf(", characters %d-%d of %d ---", a.Offset, end, total)
+				sb.WriteString(FrameTargetData(respTitle + "\n" + seg))
+				return textResult(sb.String()), nil
+			}
+			sb.WriteString(FrameTargetData("--- REQUEST ---\n" + mask.start(req, maxGet) + "\n\n" + respTitle + "\n" + seg))
 			return textResult(sb.String()), nil
 		},
 	}
@@ -906,6 +971,32 @@ func auditTrafficClear(ctx context.Context, auditor AuditEmitter, host string, d
 	if err := auditor.Alert(audit.StreamAgent, a); err != nil {
 		slog.Warn("could not record traffic_clear in the audit log", "host", host, "err", err)
 	}
+}
+
+// binaryPreview matches the description Traffic.Get shows in place of a binary
+// body in the blob store, before its pointer.
+var binaryPreview = regexp.MustCompile(`\n\[binary [^\n]*\]\n…\[truncated\] @blob sha256:[0-9a-f]{64} \(len=\d+\)$`)
+
+// blobPointer matches the pointer Traffic.Get puts after the preview of a body
+// in the blob store: its hash and its length in bytes.
+var blobPointer = regexp.MustCompile(`@blob sha256:([0-9a-f]{64}) \(len=(\d+)\)$`)
+
+// pageText returns up to limit characters of s from the character offset, cut
+// between characters with the bytes kept as they are, the character offset it
+// ends at, and the length of s in characters. An invalid UTF-8 byte counts as
+// one character.
+func pageText(s string, offset, limit int) (seg string, end, total int) {
+	start, stop := len(s), len(s)
+	for i := range s {
+		if total == offset {
+			start = i
+		}
+		if total == offset+limit {
+			stop = i
+		}
+		total++
+	}
+	return s[start:stop], min(offset+limit, total), total
 }
 
 // attributionLine says who the proxy saw send an exchange, empty for one
