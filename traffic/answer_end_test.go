@@ -26,10 +26,10 @@ import (
 // endingTarget answers one request on each connection with size bytes of
 // contentType and ends the connection at once, without having said so. broken
 // makes it leave out the end of the answer, and stays the end of the
-// connection. open counts the connections that the proxy has not closed.
+// connection. length is a Content-Length to send. open counts the connections that the proxy has not closed.
 type endingTarget struct {
 	proto, contentType string
-	size               int
+	size, length       int
 	broken, stays      bool
 	open               atomic.Int32
 }
@@ -52,7 +52,9 @@ func (e *endingTarget) start(t *testing.T) string {
 		}
 		if e.proto == "h2" {
 			e.answerHTTP2(c)
-		} else if _, err := http.ReadRequest(bufio.NewReader(c)); err == nil {
+		} else if _, err := http.ReadRequest(bufio.NewReader(c)); err == nil && e.length > 0 {
+			fmt.Fprintf(c, "HTTP/1.1 200 OK\r\nContent-Type: %s\r\nContent-Length: %d\r\n\r\n%s", e.contentType, e.length, strings.Repeat("x", e.size))
+		} else if err == nil {
 			fmt.Fprintf(c, "HTTP/1.1 200 OK\r\nContent-Type: %s\r\nTransfer-Encoding: chunked\r\n\r\n", e.contentType)
 			if e.size > 0 {
 				fmt.Fprintf(c, "%x\r\n%s\r\n", e.size, strings.Repeat("x", e.size))
@@ -175,6 +177,8 @@ func TestBrokenAnswerIsAnError(t *testing.T) {
 		{proto: "http", contentType: "application/octet-stream", size: libraryStreamBody + 1, broken: true},
 		{proto: "https", contentType: "text/event-stream", size: 100, broken: true},
 		{proto: "https", contentType: "text/event-stream", broken: true},
+		{proto: "http", contentType: "text/event-stream", size: 10, length: 100},
+		{proto: "https", contentType: "text/event-stream", size: 10, length: 100},
 		{proto: "https", contentType: "application/octet-stream", size: libraryStreamBody + 1, broken: true},
 		{proto: "h2", contentType: "text/event-stream", size: 100, broken: true},
 	} {
@@ -196,14 +200,20 @@ func TestBrokenAnswerIsAnError(t *testing.T) {
 	}
 }
 
-// When the target or the client ends one answer over HTTP/2 early, others on the
-// connection go on.
+// When the target or the client ends one answer over HTTP/2 early, or the target
+// sends less than it said, others on the connection go on.
 func TestBrokenStreamLeavesOthers(t *testing.T) {
 	goOn, left := make(chan struct{}), make(chan struct{})
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
+		if r.URL.Path == "/short" {
+			w.Header().Set("Content-Length", "1000")
+		}
 		_, _ = io.WriteString(w, "data: 1\n\n")
 		w.(http.Flusher).Flush()
+		if r.URL.Path == "/short" {
+			return
+		}
 		if r.URL.Path == "/broken" {
 			panic(http.ErrAbortHandler)
 		}
@@ -212,15 +222,20 @@ func TestBrokenStreamLeavesOthers(t *testing.T) {
 			close(left)
 			return
 		}
-		<-goOn
+		select {
+		case <-goOn:
+		case <-r.Context().Done():
+		}
 		_, _ = io.WriteString(w, "data: 2\n\n")
 	}))
 	srv.EnableHTTP2 = true
 	srv.StartTLS()
 	t.Cleanup(srv.Close)
 	rt := openHTTP2(t, startProxy(t), srv.Listener.Addr().String())
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
 	get := func(path string) *http.Response {
-		req, _ := http.NewRequest(http.MethodGet, srv.URL+path, nil)
+		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+path, nil)
 		res, err := rt.RoundTrip(req)
 		if err != nil {
 			t.Fatal(err)
@@ -229,8 +244,15 @@ func TestBrokenStreamLeavesOthers(t *testing.T) {
 	}
 	other, broken := get("/other"), get("/broken")
 	_, _ = io.Copy(io.Discard, broken.Body)
+	if n, err := io.Copy(io.Discard, get("/short").Body); err == nil {
+		t.Errorf("the short answer ended after %d bytes without an error", n)
+	}
 	get("/left").Body.Close()
-	<-left
+	select {
+	case <-left:
+	case <-ctx.Done():
+		t.Error("the target still sends the answer that the client left")
+	}
 	close(goOn)
 	if body, err := io.ReadAll(other.Body); err != nil || string(body) != "data: 1\n\ndata: 2\n\n" {
 		t.Errorf("the other answer: %q, %v", body, err)
@@ -349,6 +371,30 @@ func TestIdleHTTP2ClientGetsGoAway(t *testing.T) {
 	if _, err := client.Read(make([]byte, 1)); err != http2.ConnectionError(http2.ErrCodeNo) {
 		t.Errorf("the server reads %v", err)
 	}
+}
+
+// A request that the HTTP/2 server took just before it stopped reading would
+// wait for the rest of its body, so it loses its connection at once.
+func TestRequestAsHTTP2ClientEnds(t *testing.T) {
+	srv := httptest.NewUnstartedServer(http.NotFoundHandler())
+	srv.EnableHTTP2 = true
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+	tr := startProxy(t)
+	rt := openHTTP2(t, tr, srv.Listener.Addr().String())
+	tr.proxy.Addons[0].(*sink).conns.Range(func(_, c any) bool {
+		c.(*clientConn).goAway.Store(true) // as sendGoAway, which then stops the reads
+		return true
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	body, w := io.Pipe()
+	defer w.Close()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL, body)
+	if _, err := rt.RoundTrip(req); err == nil || ctx.Err() != nil {
+		t.Fatalf("the request ended with %v", err)
+	}
+	waitFor(t, "the client connection has ended", func() bool { return openClients(tr) == 0 })
 }
 
 // Ending an HTTP/2 client's connection is no error to log.

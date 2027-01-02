@@ -124,7 +124,9 @@ func (s *sink) clientState(c net.Conn, state http.ConnState) {
 		return
 	}
 	client := v.(*clientConn)
-	if up := client.settle(state == http.StateActive, false); up != nil && client.http2() {
+	if up := client.settle(state == http.StateActive, false); state == http.StateActive && client.goAway.Load() {
+		_ = client.cc.Conn.Close() // the server reads no more, so it would wait for this request's body
+	} else if up != nil && client.http2() {
 		client.sendGoAway()
 	} else if up != nil {
 		_ = up.Conn.Close() // closes the client's connection too
@@ -133,8 +135,9 @@ func (s *sink) clientState(c net.Conn, state http.ConnState) {
 
 // failingBody is a streamed answer that closes the client's connection when it
 // breaks off, since go-mitmproxy would let it end as if it were complete. Over
-// HTTP/2, where the connection carries other answers, one that only its own
-// stream's end or the client broke off still does.
+// HTTP/2 that ends the client's other answers too, so it does not when only this
+// one ended, or when the client left it. It need not for an answer with a
+// Content-Length, where the client sees that some is missing.
 type failingBody struct {
 	io.Reader
 	f *mproxy.Flow
@@ -142,11 +145,7 @@ type failingBody struct {
 
 func (b failingBody) Read(p []byte) (int, error) {
 	n, err := b.Reader.Read(p)
-	if err == nil || err == io.EOF {
-		return n, err
-	}
-	r := b.f.Request.Raw()
-	if r == nil || r.ProtoMajor != 2 || !errors.As(err, new(http2.StreamError)) && !errors.Is(err, context.Canceled) {
+	if err != nil && err != io.EOF && b.f.Response.Header.Get("Content-Length") == "" && !errors.As(err, new(http2.StreamError)) && !errors.Is(err, context.Canceled) {
 		cutClient(b.f)
 	}
 	return n, err
