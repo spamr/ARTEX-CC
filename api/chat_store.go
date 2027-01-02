@@ -18,6 +18,8 @@ type ChatStore struct {
 	files *FileStore
 	mu    sync.Mutex
 	seqs  map[string]int64
+
+	damaged sync.Map // ids of conversations whose damaged history was logged
 }
 
 func NewChatStore(files *FileStore) *ChatStore {
@@ -168,13 +170,17 @@ func (s *ChatStore) Events(id string, afterSeq int64) ([]ChatEvent, error) {
 		return nil, err
 	}
 	out := make([]ChatEvent, 0, len(lines))
-	for _, l := range lines {
+	for i, l := range lines {
 		var ev ChatEvent
 		if err := json.Unmarshal(l, &ev); err != nil {
 			// A full disk or a crash can cut a line. The other events are intact.
-			slog.Warn("skipped a damaged line in a chat history", "conversation", id, "err", err)
+			if _, logged := s.damaged.LoadOrStore(id, true); !logged {
+				slog.Warn("skipped a damaged line in a chat history", "conversation", id, "err", err)
+			}
 			continue
 		}
+		// An event joined to a cut one put the stored numbers after it one off.
+		ev.Seq = max(afterSeq, 0) + int64(i) + 1
 		out = append(out, ev)
 	}
 	return out, nil

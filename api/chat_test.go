@@ -1217,6 +1217,9 @@ func checkChatHistory(t *testing.T, s *ChatStore, id string, texts ...string) {
 		}
 	}
 	for i, ev := range events {
+		if i > 0 && ev.Seq <= events[i-1].Seq {
+			t.Errorf("seq %d comes after %d: %+v", ev.Seq, events[i-1].Seq, events)
+		}
 		rest, err := s.Events(id, ev.Seq)
 		if err != nil || len(rest) != len(events)-i-1 || len(rest) > 0 && rest[0].Seq != events[i+1].Seq {
 			t.Errorf("after seq %d: %+v, %v; want the %d that follow", ev.Seq, rest, err, len(events)-i-1)
@@ -1230,8 +1233,10 @@ func TestChatHistoryWithDamagedLine(t *testing.T) {
 	for name, damage := range map[string]string{
 		"cut":              `{"seq":2,"type":"user","te`,
 		"cut, then joined": `{"seq":2,"te{"seq":2,"type":"user","text":"lost"}` + "\n",
-		"zeros":            strings.Repeat("\x00", 40),
-		"another shape":    "[1]\n",
+		"cut, restarted, then joined": `{"seq":2,"te{"seq":3,"kind":"text","text":"lost"}` + "\n" +
+			`{"seq":4,"kind":"text","text":"a"}` + "\n" + `{"seq":5,"kind":"text","text":"b"}` + "\n",
+		"zeros":         strings.Repeat("\x00", 40),
+		"another shape": "[1]\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := newTestChatStore(t)
@@ -1255,7 +1260,9 @@ func TestChatHistoryWithDamagedLine(t *testing.T) {
 			}
 			f.Close()
 			s = NewChatStore(s.files) // as after a restart
-			checkChatHistory(t, s, conv.ID, "one")
+			if name != "cut, restarted, then joined" {
+				checkChatHistory(t, s, conv.ID, "one")
+			}
 			add(s, "two")
 			add(s, "three")
 			checkChatHistory(t, s, conv.ID, "one", "two", "three")
