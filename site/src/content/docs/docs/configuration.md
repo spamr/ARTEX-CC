@@ -777,7 +777,7 @@ This product uses the NVD API but is not endorsed or certified by the NVD.
 
 ## Proxy CA trust
 
-`artex-cc init` generates a CA certificate at `traffic/_ca/mitmproxy-ca-cert.pem` (under the data directory) and prints OS-specific trust instructions. Until the CA is trusted, HTTPS through the proxy fails with certificate errors.
+`artex-cc init` generates a CA certificate at `traffic/_ca/mitmproxy-ca-cert.pem` (under the data directory) and prints OS-specific trust instructions. Until the CA is trusted, HTTPS through the proxy fails with certificate errors. The key beside it, `mitmproxy-ca.pem`, holds the same certificate: when the certificate file is missing, empty, cut or only for another key, `init` and `serve` write it again from there. They never replace the key.
 
 For a single tool, passing the CA explicitly is often simpler than trusting it system-wide:
 

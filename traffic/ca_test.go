@@ -4,7 +4,10 @@ package traffic
 
 import (
 	"bytes"
+	"crypto/rand"
+	"crypto/x509"
 	"encoding/pem"
+	"math/big"
 	"os"
 	"path/filepath"
 	"strings"
@@ -228,6 +231,181 @@ func TestOpenRestoresMissingCACert(t *testing.T) {
 	if !bytes.Equal(got, want) {
 		t.Fatal("restored certificate differs from the key's")
 	}
+}
+
+// Each damage is repaired by serve (Open) and by init (CreateCA).
+func TestDamagedCACertIsWrittenAgain(t *testing.T) {
+	damage := map[string]func(t *testing.T, certPath string, good []byte){
+		"empty": func(t *testing.T, certPath string, _ []byte) { writeCert(t, certPath, nil) },
+		"cut":   func(t *testing.T, certPath string, good []byte) { writeCert(t, certPath, good[:len(good)/2]) },
+		"missing": func(t *testing.T, certPath string, _ []byte) {
+			if err := os.Remove(certPath); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"no certificate": func(t *testing.T, certPath string, _ []byte) {
+			writeCert(t, certPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: []byte("x")}))
+		},
+		"another key": func(t *testing.T, certPath string, _ []byte) {
+			_, other, err := newCA()
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeCert(t, certPath, other)
+		},
+	}
+	repair := map[string]func(dir string) error{
+		"serve": func(dir string) error {
+			tr, err := Open(dir, "127.0.0.1:0")
+			if err == nil {
+				tr.Close()
+			}
+			return err
+		},
+		"init": func(dir string) error { _, err := CreateCA(dir); return err },
+	}
+	for what, harm := range damage {
+		for by, run := range repair {
+			t.Run(what+"/"+by, func(t *testing.T) {
+				dir := t.TempDir()
+				certPath, err := CreateCA(dir)
+				if err != nil {
+					t.Fatal(err)
+				}
+				key := filepath.Join(dir, "_ca", caKeyName)
+				wantCert, wantKey := readFile(t, certPath), readFile(t, key)
+				harm(t, certPath, wantCert)
+				logs := captureLogs(t)
+				if err := run(dir); err != nil {
+					t.Fatal(err)
+				}
+				if !bytes.Equal(readFile(t, certPath), wantCert) {
+					t.Error("the certificate was not written again from the key")
+				}
+				if !bytes.Equal(readFile(t, key), wantKey) {
+					t.Error("the key was changed")
+				}
+				if what != "missing" && !strings.Contains(logs.String(), "did not match its key and was written again") {
+					t.Errorf("the repair was not logged: %s", logs)
+				}
+				assertMode(t, certPath, 0o644)
+				if entries, err := os.ReadDir(filepath.Dir(certPath)); err != nil || len(entries) != 2 {
+					t.Errorf("_ca holds %v, %v; want the key and the certificate", entries, err)
+				}
+			})
+		}
+	}
+}
+
+// A certificate that clients can verify the proxy with stays as it is, although
+// it is not byte for byte the one in the key file.
+func TestUsableCACertIsLeftAlone(t *testing.T) {
+	dir := t.TempDir()
+	certPath, err := CreateCA(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	good := readFile(t, certPath)
+	c, err := parseCA(readFile(t, filepath.Join(dir, "_ca", caKeyName)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	renewed := c.RootCert
+	renewed.SerialNumber = big.NewInt(7)
+	renewed.NotAfter = renewed.NotAfter.AddDate(1, 0, 0)
+	der, err := x509.CreateCertificate(rand.Reader, &renewed, &renewed, &c.PublicKey, &c.PrivateKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, other, err := newCA()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, data := range map[string][]byte{
+		"after another": append(bytes.Clone(other), good...),
+		"note and CRLF": append([]byte("my note\r\n"), bytes.ReplaceAll(good, []byte("\n"), []byte("\r\n"))...),
+		"renewed":       pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}),
+	} {
+		writeCert(t, certPath, data)
+		tr, err := Open(dir, "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		tr.Close()
+		if !bytes.Equal(readFile(t, certPath), data) {
+			t.Errorf("%s: the certificate was replaced", name)
+		}
+	}
+}
+
+// The key file's own certificate cannot repair anything when it is for another key.
+func TestCACertStaysWhenKeyFileIsMixedUp(t *testing.T) {
+	dir := t.TempDir()
+	certPath, err := CreateCA(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, _, err := newCA()
+	if err != nil {
+		t.Fatal(err)
+	}
+	good := readFile(t, certPath)
+	if err := os.WriteFile(filepath.Join(dir, "_ca", caKeyName), append(key, good...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	logs := captureLogs(t)
+	if _, err := CreateCA(dir); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(readFile(t, certPath), good) || strings.Contains(logs.String(), "written again") ||
+		!strings.Contains(logs.String(), "holds the certificate of another key") {
+		t.Errorf("certificate changed or wrong log: %s", logs)
+	}
+}
+
+// A repair that fails does not keep serve from starting, as it started before.
+func TestOpenStartsWhenCACertCannotBeRepaired(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root writes to a read-only directory")
+	}
+	dir := t.TempDir()
+	certPath, err := CreateCA(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeCert(t, certPath, nil)
+	if err := os.Chmod(filepath.Dir(certPath), 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(filepath.Dir(certPath), 0o755) })
+	logs := captureLogs(t)
+	tr, err := Open(dir, "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr.Close()
+	if !strings.Contains(logs.String(), "could not be written again") {
+		t.Errorf("the failed repair was not logged: %s", logs)
+	}
+	if len(readFile(t, certPath)) != 0 {
+		t.Error("the certificate was written in a read-only directory")
+	}
+}
+
+func writeCert(t *testing.T, path string, data []byte) {
+	t.Helper()
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func readFile(t *testing.T, path string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
 }
 
 func TestOpenRefusesUnsafeCAKey(t *testing.T) {

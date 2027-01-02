@@ -1,6 +1,7 @@
 package traffic
 
 import (
+	"bytes"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/tls"
@@ -12,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -29,8 +31,9 @@ const (
 )
 
 // CreateCA creates the MITM CA under dir/_ca unless its key already exists, and
-// returns the path of the certificate clients trust. An existing key is not read
-// here: serve's loadCA checks and restricts it.
+// returns the path of the certificate clients trust. With an existing key it
+// only repairs the certificate. It leaves a key that it cannot read to serve's
+// loadCA, which checks and restricts it.
 func CreateCA(dir string) (string, error) {
 	ca, err := openCADir(dir)
 	if err != nil {
@@ -39,7 +42,15 @@ func CreateCA(dir string) (string, error) {
 	defer ca.Close()
 	certPath := filepath.Join(dir, "_ca", caCertName)
 	if _, err := ca.Lstat(caKeyName); err == nil {
-		return certPath, nil
+		data, _, err := readCAKey(ca)
+		if err != nil {
+			return certPath, nil //nolint:nilerr // serve reports it
+		}
+		c, err := parseCA(data)
+		if err != nil {
+			return certPath, nil //nolint:nilerr // serve reports it
+		}
+		return certPath, ensureCert(ca, c)
 	}
 	if _, err := ensureCA(ca); err != nil {
 		return "", err
@@ -136,7 +147,7 @@ func openCheckedRoot(shown string, want os.FileInfo, open func() (*os.Root, erro
 }
 
 // ensureCA creates the key under ca unless it exists, loads it, and writes its
-// certificate if missing. The key is written under a temporary name and linked
+// certificate if that is missing or damaged. The key is written under a temporary name and linked
 // into place, so a crash never leaves a partial key and of two concurrent first
 // starts the one that links second uses the other's key. A certificate without
 // its key is refused rather than left beside a new key it does not match.
@@ -155,19 +166,82 @@ func ensureCA(ca *os.Root) (*cert.SelfSignCA, error) {
 	if err := cleanKeyTemps(ca); err != nil {
 		return nil, err
 	}
-	data, err := readCAKey(ca)
+	data, fi, err := readCAKey(ca)
 	if err != nil {
 		return nil, err
+	}
+	if fi.Mode().Perm()&0o077 != 0 && restrictModes {
+		if err := replaceFile(ca, caKeyName, data, 0o600, fi); err != nil {
+			return nil, fmt.Errorf("restrict the MITM CA key: %w", err)
+		}
 	}
 	c, err := parseCA(data)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", caKeyName, err)
 	}
-	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: c.RootCert.Raw})
-	if err := createFile(ca, caCertName, certPEM, 0o644, nil); err != nil && !errors.Is(err, fs.ErrExist) {
-		return nil, fmt.Errorf("write CA cert: %w", err)
+	if err := ensureCert(ca, c); err != nil {
+		return nil, err
 	}
 	return c, nil
+}
+
+// ensureCert writes the certificate of c, which its key file holds, if the
+// certificate file is missing or holds none for that key. Anything but a regular
+// file is left alone.
+func ensureCert(ca *os.Root, c *cert.SelfSignCA) error {
+	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: c.RootCert.Raw})
+	fi, err := ca.Lstat(caCertName)
+	if errors.Is(err, fs.ErrNotExist) {
+		if err := replaceFile(ca, caCertName, certPEM, 0o644, nil); err != nil {
+			return fmt.Errorf("write CA cert: %w", err)
+		}
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !fi.Mode().IsRegular() {
+		return nil
+	}
+	if !c.PublicKey.Equal(c.RootCert.PublicKey) {
+		slog.Error("the proxy CA key file holds the certificate of another key, so https through the recording proxy fails", "path", filepath.Join(ca.Name(), caKeyName))
+		return nil
+	}
+	was := certProblem(ca, c)
+	if was == "" {
+		return nil
+	}
+	path := filepath.Join(ca.Name(), caCertName)
+	if err := replaceFile(ca, caCertName, certPEM, 0o644, nil); err != nil {
+		// Clients that already trust the CA still work without the file.
+		slog.Error("the proxy CA certificate does not match its key and could not be written again", "path", path, "was", was, "err", err)
+		return nil
+	}
+	slog.Warn("the proxy CA certificate did not match its key and was written again from the key file", "path", path, "was", was)
+	return nil
+}
+
+// certProblem says what is wrong with the certificate file, or "" if one of its
+// certificates has the name and the public key of c. The file may hold others
+// too, such as the issuer of c, and the one for c need not be the same as in the
+// key file: a user may have renewed it with the same key.
+func certProblem(ca *os.Root, c *cert.SelfSignCA) string {
+	data, err := ca.ReadFile(caCertName)
+	if err != nil {
+		return "unreadable"
+	}
+	was := "no complete certificate"
+	for block, rest := pem.Decode(data); block != nil; block, rest = pem.Decode(rest) {
+		crt, err := x509.ParseCertificate(block.Bytes)
+		if err != nil {
+			continue
+		}
+		if c.PublicKey.Equal(crt.PublicKey) && bytes.Equal(crt.RawSubject, c.RootCert.RawSubject) {
+			return ""
+		}
+		was = "the certificate of another key"
+	}
+	return was
 }
 
 func createKey(ca *os.Root) error {
@@ -194,9 +268,9 @@ func createKey(ca *os.Root) error {
 // crash leftover rather than another start's key still being written.
 const staleTempAge = time.Minute
 
-// cleanKeyTemps removes key temps a crash left behind: one still hard-linked to
-// the key, which the key's single-link check would refuse forever, and one never
-// linked. Any other hard link to the key is left for readCAKey to refuse.
+// cleanKeyTemps removes temps a crash left behind: one still hard-linked to the
+// key, which the key's single-link check would refuse forever, and one never
+// linked or renamed. Any other hard link to the key is left for readCAKey to refuse.
 func cleanKeyTemps(ca *os.Root) error {
 	entries, err := fs.ReadDir(ca.FS(), ".")
 	if err != nil {
@@ -260,54 +334,52 @@ func createFile(ca *os.Root, name string, data []byte, perm os.FileMode, owner o
 }
 
 // readCAKey reads the key through a descriptor that must be the regular,
-// single-link file the name pointed at. A key with group or other access, left
-// by a version that let go-mitmproxy write it, is replaced by an owner-only copy
-// renamed over its name: a chmod in place could reach another file through a
-// hard link whose other name is unlinked mid-check.
-func readCAKey(ca *os.Root) ([]byte, error) {
+// single-link file the name pointed at, and returns what that file is. ensureCA
+// replaces a key with group or other access, left by a version that let
+// go-mitmproxy write it, by an owner-only copy renamed over its name: a chmod in
+// place could reach another file through a hard link whose other name is unlinked
+// mid-check.
+func readCAKey(ca *os.Root) ([]byte, os.FileInfo, error) {
 	want, err := ca.Lstat(caKeyName)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err := checkKeyFile(want); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	f, err := ca.OpenFile(caKeyName, os.O_RDONLY|noFollow|nonBlock, 0)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer f.Close()
 	fi, err := f.Stat()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if !os.SameFile(want, fi) {
-		return nil, fmt.Errorf("%s changed while it was opened", caKeyName)
+		return nil, nil, fmt.Errorf("%s changed while it was opened", caKeyName)
 	}
 	if err := checkKeyFile(fi); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	data, err := io.ReadAll(f)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	if fi.Mode().Perm()&0o077 != 0 && restrictModes {
-		if err := replaceKey(ca, fi, data); err != nil {
-			return nil, fmt.Errorf("restrict the MITM CA key: %w", err)
-		}
-	}
-	return data, nil
+	return data, fi, nil
 }
 
-func replaceKey(ca *os.Root, fi os.FileInfo, data []byte) error {
+// replaceFile writes data to a temporary file and renames it over ca/name, so a
+// crash leaves the old file or the whole new one.
+func replaceFile(ca *os.Root, name string, data []byte, perm os.FileMode, owner os.FileInfo) error {
 	tmp, err := tempName()
 	if err != nil {
 		return err
 	}
-	if err := createFile(ca, tmp, data, 0o600, fi); err != nil {
+	if err := createFile(ca, tmp, data, perm, owner); err != nil {
 		return err
 	}
-	if err := ca.Rename(tmp, caKeyName); err != nil {
+	if err := ca.Rename(tmp, name); err != nil {
 		_ = ca.Remove(tmp)
 		return err
 	}
