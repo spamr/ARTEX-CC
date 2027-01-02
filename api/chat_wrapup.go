@@ -84,6 +84,12 @@ type runnerWrapup struct {
 
 	callsMu sync.Mutex
 	calls   map[string]*convCalls
+
+	// holdMu is held while a conversation is set held and its pause notice
+	// written, so a decision sees both or neither and does not skip it.
+	holdMu sync.Mutex
+	// afterHeld, for tests, runs between the two.
+	afterHeld func(id string)
 }
 
 // SetWrapup lets the runner set the engagement's wrap-up state from its
@@ -415,6 +421,9 @@ func (r *Runner) hold(id string, row tools.WrapupRow, last *time.Time) {
 // choice in its transcript, unless the operator has stopped it. last is when
 // the last usage window in force resets.
 func (r *Runner) markHeld(stopped context.Context, id string, row tools.WrapupRow, last *time.Time, also func(*Conversation)) bool {
+	w := r.wrapup
+	w.holdMu.Lock()
+	defer w.holdMu.Unlock()
 	held := false
 	if _, err := r.store.Update(id, func(c *Conversation) {
 		if held = stopped.Err() == nil; !held {
@@ -431,11 +440,13 @@ func (r *Runner) markHeld(stopped context.Context, id string, row tools.WrapupRo
 	if !held {
 		return false
 	}
-	w := r.wrapup
 	w.mu.Lock()
 	delete(w.resetSaid, id)
 	delete(w.retries, id)
 	w.mu.Unlock()
+	if w.afterHeld != nil {
+		w.afterHeld(id)
+	}
 	r.publishStatus(id, ChatStatusHeld)
 	r.emit(id, ChatEvent{
 		Kind: ChatKindWrapupHold,
@@ -517,18 +528,36 @@ func (r *Runner) DecideWrapup(ctx context.Context, decision, clicked string) (*t
 		r.dropWindDowns("you chose to wrap up")
 	}
 
-	convs, err := r.store.List()
+	released, err := r.heldReleased(clicked)
 	if err != nil {
 		return nil, err
 	}
 	// First, so that the others cannot take the last place under the limit.
 	r.resumeHeld(clicked, text, decision == WrapupDecisionProceed, true)
-	for _, c := range convs {
-		if c.Status == ChatStatusHeld && c.ID != clicked && r.recentHold(c.ID) {
-			r.resumeHeld(c.ID, text, decision == WrapupDecisionProceed, false)
-		}
+	for _, id := range released {
+		r.resumeHeld(id, text, decision == WrapupDecisionProceed, false)
 	}
 	return state, nil
+}
+
+// heldReleased lists the held conversations other than clicked that a
+// decision releases. Resuming them must wait until holdMu is released, as a
+// send can hold a conversation again.
+func (r *Runner) heldReleased(clicked string) ([]string, error) {
+	w := r.wrapup
+	w.holdMu.Lock()
+	defer w.holdMu.Unlock()
+	convs, err := r.store.List()
+	if err != nil {
+		return nil, err
+	}
+	var ids []string
+	for _, c := range convs {
+		if c.Status == ChatStatusHeld && c.ID != clicked && r.recentHold(c.ID) {
+			ids = append(ids, c.ID)
+		}
+	}
+	return ids, nil
 }
 
 // recentHold reports whether ARTEX may still let a held conversation go on by
@@ -541,6 +570,10 @@ func (r *Runner) recentHold(id string) bool {
 // HeldByDecision splits the held conversations into those a decision made
 // anywhere releases and those that wait for their own.
 func (r *Runner) HeldByDecision() (released, waiting []string) {
+	if w := r.wrapup; w != nil {
+		w.holdMu.Lock()
+		defer w.holdMu.Unlock()
+	}
 	convs, err := r.store.List()
 	if err != nil {
 		slog.Warn("listing held conversations", "err", err)
