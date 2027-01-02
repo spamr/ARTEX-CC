@@ -11,14 +11,12 @@ import (
 	"unsafe"
 
 	mproxy "github.com/lqqyt2423/go-mitmproxy/proxy"
-	"golang.org/x/net/http2"
 )
 
 // answerWatch notes why the answer to a request cannot be used. go-mitmproxy
 // can hold the request, and this with it, until the client connection closes,
 // so nothing here may keep the flow, a body or a header.
 type answerWatch struct {
-	cc     *mproxy.ConnContext
 	large  bool // the request's body is libraryStreamBody or more: nothing here applies
 	events bool // the answer is an event stream, which the client gets as it arrives
 	err    error
@@ -33,8 +31,11 @@ type answerWatchKey struct{}
 // host's, whose failure its own stream records.
 func (s *sink) watchAnswer(f *mproxy.Flow) {
 	s.useUpstreamTransport(f.ConnContext)
+	if c := upstreamOf(f.ConnContext); c != nil {
+		c.asked.Store(true)
+	}
 	if raw := f.Request.Raw(); raw != nil && !s.t.anthropicOwns(f) {
-		*raw = *raw.WithContext(context.WithValue(raw.Context(), answerWatchKey{}, &answerWatch{cc: f.ConnContext}))
+		*raw = *raw.WithContext(context.WithValue(raw.Context(), answerWatchKey{}, &answerWatch{}))
 	}
 }
 
@@ -116,12 +117,6 @@ func (b *watchedBody) Read(p []byte) (int, error) {
 	b.read += int64(n)
 	if err == nil || err == io.EOF || b.read >= libraryStreamBody || errors.Is(err, context.Canceled) {
 		return n, err
-	}
-	// The transport closes a failed HTTP/1 connection a moment later. If the
-	// request is over by then, go-mitmproxy cuts the client off before it has
-	// the 502, or lets an event stream end as if it were complete.
-	if cc := b.w.cc; cc.ServerConn != nil && cc.ClientConn.NegotiatedProtocol != http2.NextProtoTLS {
-		_ = cc.ServerConn.Conn.Close()
 	}
 	if !b.w.events {
 		b.w.err, err = err, io.EOF

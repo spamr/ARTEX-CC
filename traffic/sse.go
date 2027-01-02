@@ -238,9 +238,7 @@ const (
 
 // sseTap passes an event stream through unchanged and leaves what was read to a
 // recorder in its own goroutine (record), so that the client waits for none of
-// the recording: go-mitmproxy sends a piece only after Read returned it, and
-// closes a client's connection without sending what is left when the upstream
-// closes before the end was read.
+// the recording: go-mitmproxy sends a piece only after Read returned it.
 type sseTap struct {
 	body io.Reader
 	all  *recorders
@@ -439,7 +437,7 @@ var libSSEReaderMissing sync.Once
 func (s *sink) tapSSE(f *mproxy.Flow, in io.Reader) io.Reader {
 	if body := libBufio(in, "reader"); body != nil {
 		in = body
-		if _, err := body.Peek(1); err != nil {
+		if _, err := body.Peek(1); err == io.EOF {
 			sendEmpty(f)
 		}
 	} else {
@@ -458,10 +456,8 @@ func (s *sink) tapSSE(f *mproxy.Flow, in io.Reader) io.Reader {
 }
 
 // sendEmpty has the client of an event stream without a byte get its head.
-// go-mitmproxy sends the head with the first bytes, and closes a TLS client's
-// connection right after a streamed response when the upstream closed during
-// it, which loses a head that is not sent yet. Nothing waits for the head while
-// tapSSE looks for the first byte.
+// go-mitmproxy sends the head with the first bytes, and nothing waits for it
+// while tapSSE looks for the first byte.
 func sendEmpty(f *mproxy.Flow) {
 	if f.ConnContext == nil || f.ConnContext.ClientConn == nil || !f.ConnContext.ClientConn.Tls {
 		return

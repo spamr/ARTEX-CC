@@ -114,6 +114,9 @@ func (s *sink) ClientDisconnected(cc *mproxy.ClientConn) {
 		s.t.conns.Delete(cc)
 		s.t.upstreamTLS.Delete(cc)
 	}
+	if c, ok := s.conns.LoadAndDelete(cc.Conn); ok {
+		c.(*clientConn).leave()
+	}
 }
 
 func pace(f *mproxy.Flow) {

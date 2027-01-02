@@ -658,14 +658,17 @@ func (s *sink) requestFailed(f *mproxy.Flow, err error) (rewritten bool) {
 }
 
 // StreamResponseModifier passes every body through as received and wraps an
-// event stream, to record it (tapSSE), and what an HTTP/2 client may leave
-// unread (limitUnreadStream). A response that reached the library's stream
+// event stream, to record it (tapSSE), one that may break off (failingBody),
+// and what an HTTP/2 client may leave unread (limitUnreadStream). A response that reached the library's stream
 // threshold is never recorded: the slot of its flow, if any, is released here.
 func (s *sink) StreamResponseModifier(f *mproxy.Flow, in io.Reader) (out io.Reader) {
 	out = in
 	defer func() {
 		if recover() != nil {
 			out = in
+		}
+		if f != nil && f.Stream {
+			out = failingBody{out, f}
 		}
 		out = limitUnreadStream(f, out)
 	}()

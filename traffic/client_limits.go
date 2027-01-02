@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"log"
 	"log/slog"
 	"net/http"
 	"reflect"
@@ -24,7 +25,7 @@ const maxClientHeaderBytes = 256 << 10
 // start it with the tunnel, and a tunnel may stay idle. Like
 // guardSeparateClient this reaches unexported fields:
 // TestLimitRequestsFindsServers is the upgrade guard.
-func limitRequests(p *mproxy.Proxy) error {
+func limitRequests(p *mproxy.Proxy, s *sink) error {
 	entry, err := libServer(p, "entry")
 	if err != nil {
 		return err
@@ -36,6 +37,7 @@ func limitRequests(p *mproxy.Proxy) error {
 	httpserver.LimitRequests(entry, maxClientHeaderBytes)
 	tunnels.MaxHeaderBytes = maxClientHeaderBytes
 	tunnels.Handler = httpserver.LimitBodyWait(tunnels.Handler)
+	tunnels.ConnState, tunnels.ErrorLog = s.clientState, log.New(goAwayLog{}, "", 0)
 	return nil
 }
 

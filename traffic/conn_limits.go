@@ -7,7 +7,6 @@ import (
 	"net"
 	"net/netip"
 	"os"
-	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -175,7 +174,7 @@ func cutConn(conns ...net.Conn) func() {
 
 // clientReader is what go-mitmproxy reads a client connection through.
 type clientReader struct {
-	conn  net.Conn
+	conn  *clientConn
 	meter messageMeter
 	// tunnel is the upstream of a tunnel that may be waiting for a WebSocket
 	// upgrade.
@@ -216,6 +215,7 @@ type upstreamConn struct {
 	written atomic.Bool
 	waiting atomic.Bool // for the end of a handshake
 	watched bool        // its client has an upstreamTransport; guarded by sink.clientMu
+	asked   atomic.Bool // the client sent an HTTP request
 }
 
 func (c *upstreamConn) Read(p []byte) (int, error) {
@@ -230,6 +230,9 @@ func (c *upstreamConn) Read(p []byte) (int, error) {
 
 func (c *upstreamConn) Close() error {
 	c.meter.set(false)
+	if c.client != nil && c.asked.Load() && c.client.conn.hold(c) {
+		return c.SetDeadline(time.Unix(1, 0)) // ends a read, as closing does
+	}
 	return c.Conn.Close()
 }
 
@@ -277,12 +280,18 @@ func (c *upstreamConn) noteTimeout(err error) {
 	}
 }
 
+// upstreamOf returns cc's connection to a server, nil when there is none.
+func upstreamOf(cc *mproxy.ConnContext) *upstreamConn {
+	if cc == nil || cc.ServerConn == nil {
+		return nil
+	}
+	c, _ := cc.ServerConn.Conn.(*upstreamConn)
+	return c
+}
+
 // endHandshake ends the wait for cc's upstream handshake.
 func endHandshake(cc *mproxy.ConnContext) {
-	if cc == nil || cc.ServerConn == nil {
-		return
-	}
-	if c, ok := cc.ServerConn.Conn.(*upstreamConn); ok {
+	if c := upstreamOf(cc); c != nil {
 		c.endHandshake()
 	}
 }
@@ -300,7 +309,7 @@ func (s *sink) ClientConnected(cc *mproxy.ClientConn) {
 		})
 		return
 	}
-	conn, ok := reflect.ValueOf(cc.Conn).Elem().FieldByName("Conn").Interface().(net.Conn)
+	conn, ok := s.clientConnOf(cc)
 	if !ok {
 		return
 	}

@@ -143,12 +143,11 @@ func dropConnectionClose(h http.Header) []string {
 
 // StreamRequestModifier is the last hook before go-mitmproxy copies the
 // request's headers for upstream. An Anthropic request loses Connection:
-// close there: when upstream closes too, go-mitmproxy closes the client
-// connection of a streamed response before the end of its chunked body, and
-// Claude Code reads an unexpected EOF. The client connection still closes
-// after the response, and Responseheaders puts the header back before the
-// exchange is recorded. It also sees every body about to be sent, and one at
-// or over libraryStreamBody nowhere else, so the size check is here.
+// close there, which kept Claude Code's streams whole before clientConn did.
+// The client connection still closes after the response, and Responseheaders
+// puts the header back before the exchange is recorded. It also sees every
+// body about to be sent, and one at or over libraryStreamBody nowhere else, so
+// the size check is here.
 func (s *sink) StreamRequestModifier(f *mproxy.Flow, in io.Reader) io.Reader {
 	if v := egressOf(f); v.checked {
 		size := int64(len(f.Request.Body))

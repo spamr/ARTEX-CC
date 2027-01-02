@@ -456,11 +456,12 @@ func Open(dir, addr string) (*Traffic, error) {
 		return nil, err
 	}
 	logShortErrors()
-	if err := limitRequests(p); err != nil {
+	s := &sink{t: t}
+	if err := limitRequests(p, s); err != nil {
 		db.Close()
 		return nil, err
 	}
-	p.AddAddon(&sink{t: t})
+	p.AddAddon(s)
 	t.proxy = p
 	t.domains = newDomainQueue(t)
 	t.sweeping.Go(t.sweepSnapshots) // stops on t.closed; Close waits for it
@@ -991,6 +992,7 @@ type sink struct {
 	streams sync.Map // *mproxy.Flow of a live WebSocket/SSE stream -> *streamState (stream.go)
 	clients sync.Map // *mproxy.ClientConn -> *clientReader (conn_limits.go)
 	sockets sync.Map // *mproxy.Flow of an open WebSocket -> *webSocket
+	conns   sync.Map // mproxy.ClientConn.Conn -> *clientConn (answer_end.go)
 	// unfinished counts the messages of all WebSockets (conn_limits.go).
 	unfinished messageMeters
 	clientMu   sync.Mutex // guards the clients of upstream connections (failed_answer.go)

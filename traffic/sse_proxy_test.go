@@ -13,10 +13,8 @@ import (
 
 // A streamed response through the proxy reaches the client complete over
 // plain HTTP and through the MITM TLS tunnel to an HTTP/1.1 or HTTP/2
-// upstream when the client keeps the connection alive, as Node's fetch does.
-// An Anthropic stream also completes when the client sends Connection: close,
-// which go-mitmproxy would otherwise cut short before the end of the chunked
-// body; target requests are forwarded as sent, so theirs is not covered.
+// upstream, also when the client sends Connection: close and the upstream
+// closes its connection too. An Anthropic request is recorded with that header.
 func TestSSEThroughProxyCompletes(t *testing.T) {
 	type upstream struct {
 		name      string
@@ -31,9 +29,6 @@ func TestSSEThroughProxyCompletes(t *testing.T) {
 		{name: "anthropic-h2", tls: true, h2: true, anthropic: true},
 	} {
 		for _, keepAlive := range []bool{true, false} {
-			if !keepAlive && !up.anthropic {
-				continue
-			}
 			t.Run(fmt.Sprintf("%s/keepalive=%v", up.name, keepAlive), func(t *testing.T) {
 				srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 					w.Header().Set("Content-Type", "text/event-stream")

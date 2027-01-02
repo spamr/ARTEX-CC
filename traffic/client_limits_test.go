@@ -31,7 +31,7 @@ func TestLimitRequestsFindsServers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := limitRequests(p); err != nil {
+	if err := limitRequests(p, &sink{}); err != nil {
 		t.Fatal(err)
 	}
 	// Waiting for it to pass takes two minutes.
