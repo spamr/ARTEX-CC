@@ -22,6 +22,13 @@ func RegisterEnrichTools(reg *Registry, store Store, taskID int64) {
 	reg.Register(makeEnrichService(store, taskID))
 }
 
+func enrichResult(r *enrich.Result) (Result, error) {
+	return jsonResult(struct {
+		*enrich.Result
+		DataNote string `json:"data_note"`
+	}{r, targetDataNote})
+}
+
 func makeEnrichDomain(store Store, taskID int64) Tool {
 	return Tool{
 		Name:     "enrich_domain",
@@ -60,7 +67,7 @@ func makeEnrichDomain(store Store, taskID int64) Tool {
 			if err != nil {
 				return errResult(err.Error()), nil
 			}
-			return jsonResult(r)
+			return enrichResult(r)
 		},
 	}
 }
@@ -105,7 +112,7 @@ func makeEnrichIP(store Store, taskID int64) Tool {
 			if err != nil {
 				return errResult(err.Error()), nil
 			}
-			return jsonResult(r)
+			return enrichResult(r)
 		},
 	}
 }
@@ -183,7 +190,7 @@ func makeEnrichService(store Store, taskID int64) Tool {
 			if err != nil {
 				return errResult(err.Error()), nil
 			}
-			return jsonResult(r)
+			return enrichResult(r)
 		},
 	}
 }
