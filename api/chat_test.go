@@ -1228,7 +1228,7 @@ func checkChatHistory(t *testing.T, s *ChatStore, id string, texts ...string) {
 }
 
 // One damaged line, from a crash or an older version on a full disk, does not
-// hide the rest of a conversation.
+// hide the rest of a conversation. A notice stands in its place.
 func TestChatHistoryWithDamagedLine(t *testing.T) {
 	kept := map[string][]string{"cut, restarted, then joined": {"a", "b"}}
 	for name, damage := range map[string]string{
@@ -1261,7 +1261,7 @@ func TestChatHistoryWithDamagedLine(t *testing.T) {
 			}
 			f.Close()
 			s = NewChatStore(s.files) // as after a restart
-			want := append([]string{"one"}, kept[name]...)
+			want := append([]string{"one", damagedNotice}, kept[name]...)
 			checkChatHistory(t, s, conv.ID, want...)
 			add(s, "two")
 			add(s, "three")

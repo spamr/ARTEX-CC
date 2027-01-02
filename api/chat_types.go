@@ -50,6 +50,9 @@ type Conversation struct {
 	// HeldMessage is what the operator sent while the conversation was
 	// held over a wrap-up threshold, sent once they proceed.
 	HeldMessage string `json:"held_message,omitempty"`
+	// Hold is what a held conversation waits for. Ones held by a version
+	// before it was recorded have it in their history only.
+	Hold *ChatWrapupHold `json:"hold,omitempty"`
 	// ProcessRunning says the conversation has a claude process, also between
 	// turns. Only responses carry it.
 	ProcessRunning bool   `json:"process_running,omitempty"`

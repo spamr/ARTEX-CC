@@ -369,8 +369,8 @@ func (h *wrapupHarness) held(t *testing.T, text string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !h.r.HoldBeforeSend(context.Background(), context.Background(), conv.ID, text) {
-		t.Fatal("not held")
+	if held, err := h.r.HoldBeforeSend(context.Background(), context.Background(), conv.ID, text); !held {
+		t.Fatal("not held", err)
 	}
 	return conv.ID
 }

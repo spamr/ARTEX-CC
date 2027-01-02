@@ -304,9 +304,17 @@ func (a *API) handleSendMessage(w http.ResponseWriter, r *http.Request) {
 	if payload, err := json.Marshal(ev); err == nil {
 		a.hub.Publish(chatTopic(id), payload)
 	}
-	if rr != nil && rr.HoldBeforeSend(r.Context(), ctx, id, req.Message) {
-		writeJSON(w, http.StatusAccepted, ev)
-		return
+	if rr != nil {
+		held, err := rr.HoldBeforeSend(r.Context(), ctx, id, req.Message)
+		if err != nil {
+			rr.undelivered(id, err)
+			writeChatError(w, err)
+			return
+		}
+		if held {
+			writeJSON(w, http.StatusAccepted, ev)
+			return
+		}
 	}
 	message := req.Message
 	if conv.Status == ChatStatusHeld && conv.HeldMessage != "" {

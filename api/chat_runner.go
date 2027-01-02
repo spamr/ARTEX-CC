@@ -853,13 +853,12 @@ func (r *Runner) Stop(id string) error {
 	// Before the sends are called off: a resume reads the stop mark first and
 	// this status second, so one that still saw the old status is called off.
 	if c, err := r.store.Get(id); err == nil && (c.Status == ChatStatusHeld || c.Status == ChatStatusLimited) {
-		r.forceIdle(id)
+		_ = r.forceIdle(id)
 	}
 	r.callOffSends(id)
 	r.CancelResume(id)
 	r.stopProcess(id)
-	r.forceIdle(id)
-	return nil
+	return r.forceIdle(id)
 }
 
 // stopProcess interrupts the conversation's process and waits for it to
@@ -1235,22 +1234,24 @@ func (r *Runner) setStatus(id, status string) {
 
 // forceIdle sets a stopped conversation idle, limited and held included,
 // dropping a held message.
-func (r *Runner) forceIdle(id string) {
+func (r *Runner) forceIdle(id string) error {
 	var changed bool
 	_, err := r.store.Update(id, func(c *Conversation) {
 		changed = c.Status != ChatStatusIdle
 		c.Status = ChatStatusIdle
 		c.HeldMessage = ""
 	})
+	if errors.Is(err, ErrConversationNotFound) {
+		return nil
+	}
 	if err != nil {
-		if !errors.Is(err, ErrConversationNotFound) {
-			slog.Error("updating conversation status", "conversation", id, "err", err)
-		}
-		return
+		slog.Error("updating conversation status", "conversation", id, "err", err)
+		return err
 	}
 	if changed {
 		r.publishStatus(id, ChatStatusIdle)
 	}
+	return nil
 }
 
 func (r *Runner) publishStatus(id, status string) {

@@ -370,22 +370,22 @@ func (r *Runner) undecidedWrapup(state *tools.Wrapup) bool {
 // already one the operator must choose about, before it reaches claude, so
 // the session does not start working first. The message is kept and sent if
 // the operator proceeds. It reports whether it held the message, which it does
-// not once stopped has ended.
-func (r *Runner) HoldBeforeSend(ctx, stopped context.Context, id, text string) bool {
+// not once stopped has ended. After an error the message must not be sent.
+func (r *Runner) HoldBeforeSend(ctx, stopped context.Context, id, text string) (bool, error) {
 	w := r.wrapup
 	if w == nil || !tools.WrapupAutomatic {
-		return false
+		return false, nil
 	}
 	state, err := tools.CurrentWrapup(ctx, w.store, w.explorationID)
 	if err != nil {
 		slog.Warn("reading wrap-up before a send", "err", err)
-		return false
+		return false, nil
 	}
 	w.mu.Lock()
 	held := r.undecidedWrapup(state)
 	w.mu.Unlock()
 	if !held {
-		return false
+		return false, nil
 	}
 	slog.Info("holding a message sent over a wrap-up threshold", "conversation", id)
 	return r.markHeld(stopped, id, actionLevel(state, r.now()), lastUsageReset(state), func(c *Conversation) {
@@ -414,31 +414,35 @@ func (r *Runner) hold(id string, row tools.WrapupRow, last *time.Time) {
 	}
 	slog.Info("holding a conversation that started over a wrap-up threshold", "conversation", id, "window", row.Window, "wrapup_level", row.Level)
 	r.stopProcess(id)
-	r.markHeld(stopped, id, row, last, nil)
+	_, _ = r.markHeld(stopped, id, row, last, nil)
 }
 
 // markHeld sets the conversation held, applying also to it, and puts the
 // choice in its transcript, unless the operator has stopped it. last is when
 // the last usage window in force resets.
-func (r *Runner) markHeld(stopped context.Context, id string, row tools.WrapupRow, last *time.Time, also func(*Conversation)) bool {
+func (r *Runner) markHeld(stopped context.Context, id string, row tools.WrapupRow, last *time.Time, also func(*Conversation)) (bool, error) {
 	w := r.wrapup
 	w.holdMu.Lock()
 	defer w.holdMu.Unlock()
 	held := false
+	hold := &ChatWrapupHold{
+		Level: row.Level, Window: row.Window, Reason: row.Reason,
+		Utilization: row.Utilization, ResetsAt: row.ResetsAt, LastReset: last,
+	}
 	if _, err := r.store.Update(id, func(c *Conversation) {
 		if held = stopped.Err() == nil; !held {
 			return
 		}
-		c.Status = ChatStatusHeld
+		c.Status, c.Hold = ChatStatusHeld, hold
 		if also != nil {
 			also(c)
 		}
 	}); err != nil {
 		slog.Warn("marking a conversation held", "conversation", id, "err", err)
-		return false
+		return false, err
 	}
 	if !held {
-		return false
+		return false, nil
 	}
 	w.mu.Lock()
 	delete(w.resetSaid, id)
@@ -449,14 +453,11 @@ func (r *Runner) markHeld(stopped context.Context, id string, row tools.WrapupRo
 	}
 	r.publishStatus(id, ChatStatusHeld)
 	r.emit(id, ChatEvent{
-		Kind: ChatKindWrapupHold,
-		Text: fmt.Sprintf("Paused: %s, so ARTEX would wrap up this engagement and refuse new work. Choose whether to proceed.", row.Reason),
-		Wrapup: &ChatWrapupHold{
-			Level: row.Level, Window: row.Window, Reason: row.Reason,
-			Utilization: row.Utilization, ResetsAt: row.ResetsAt, LastReset: last,
-		},
+		Kind:   ChatKindWrapupHold,
+		Text:   fmt.Sprintf("Paused: %s, so ARTEX would wrap up this engagement and refuse new work. Choose whether to proceed.", row.Reason),
+		Wrapup: hold,
 	})
-	return true
+	return true, nil
 }
 
 // Wrap-up decisions an operator makes about held conversations.
@@ -608,25 +609,36 @@ func (r *Runner) resumeHeld(id, text string, keepMessage, clicked bool) {
 	w.mu.Lock()
 	w.messaged[id] = true
 	w.mu.Unlock()
+	if err := r.clearHeldMessage(id); err != nil {
+		slog.Warn("clearing a held message", "conversation", id, "err", err)
+		r.emit(id, ChatEvent{Kind: ChatKindError, IsError: true, Text: fmt.Sprintf("Could not resume the conversation: %v.", err)})
+		return
+	}
 	r.sendHeld(ctx, c, text, keepMessage)
 }
 
-// sendHeld is resumeHeld once the caller has the send lock and has read c.
+// clearHeldMessage comes before the message is sent. When it fails, the
+// conversation must stay held: one that went on all the same would be sent the
+// message again at every check.
+func (r *Runner) clearHeldMessage(id string) error {
+	_, err := r.store.Update(id, func(c *Conversation) { c.HeldMessage = "" })
+	return err
+}
+
+// sendHeld is resumeHeld once the caller has the send lock, has read c and has
+// cleared its held message.
 func (r *Runner) sendHeld(ctx context.Context, c *Conversation, text string, keepMessage bool) {
 	id := c.ID
 	send, emit := text, true
 	if c.HeldMessage != "" && keepMessage {
 		send, emit = c.HeldMessage, false
 	}
-	if _, err := r.store.Update(id, func(c *Conversation) { c.HeldMessage = "" }); err != nil {
-		slog.Warn("clearing a held message", "conversation", id, "err", err)
-	}
 	if c.HeldMessage != "" && !keepMessage {
 		r.emit(id, ChatEvent{Kind: ChatKindNotice, Text: heldDroppedNotice(c.HeldMessage)})
 	}
 	if err := r.resumeWith(ctx, c, send, emit); err != nil {
 		slog.Warn("resuming a held conversation", "conversation", id, "err", err)
-		r.forceIdle(id)
+		_ = r.forceIdle(id)
 		if errors.Is(err, errSendStopped) {
 			if !emit {
 				r.undelivered(id, err)
@@ -1240,7 +1252,7 @@ const (
 // releaseHeld lets the conversations held for a usage window go on once it
 // has reset and nothing asks for a wrap-up. Without resume, or more than
 // autoResumeMax later, it only says so, and the choice stays open. The hold is
-// read from the transcript, so this works after a restart too.
+// stored with the conversation, so this works after a restart too.
 func (r *Runner) releaseHeld(state *tools.Wrapup, resume bool) {
 	if state.Active() {
 		return
@@ -1259,7 +1271,8 @@ func (r *Runner) releaseHeld(state *tools.Wrapup, resume bool) {
 		reset, said := w.resetSaid[c.ID]
 		retries := w.retries[c.ID]
 		w.mu.Unlock()
-		if !said {
+		// Another serve on this directory can have held it again since.
+		if !said || c.Hold != nil && !holdReset(c.Hold).Equal(reset) {
 			var ok bool
 			if reset, said, ok = r.usageHold(c.ID); !ok {
 				continue
@@ -1290,23 +1303,42 @@ func (r *Runner) releaseHeld(state *tools.Wrapup, resume bool) {
 // reset, and whether its transcript says so. It is false for a hold over the
 // budget, or one whose reset is unknown.
 func (r *Runner) usageHold(id string) (reset time.Time, said, ok bool) {
-	evs, err := r.store.Events(id, 0)
+	c, err := r.store.Get(id)
+	var evs []ChatEvent
+	if err == nil {
+		evs, err = r.store.Events(id, 0)
+	}
 	if err != nil {
 		slog.Warn("reading a held conversation", "conversation", id, "err", err)
 		return time.Time{}, false, false
 	}
+	hold := c.Hold
 	for _, ev := range slices.Backward(evs) {
 		if ev.Kind == ChatKindNotice && (ev.Text == heldResetNotice || ev.Text == heldOldNotice) {
 			said = true
 		}
+		if hold == nil && ev.Kind == ChatKindNotice && ev.Text == damagedNotice {
+			break // It may have been a later hold, which is not known to reset.
+		}
 		if ev.Kind == ChatKindWrapupHold && ev.Wrapup != nil {
-			if !tools.UsageWindow(ev.Wrapup.Window) || ev.Wrapup.ResetsAt == nil {
-				return time.Time{}, false, false
-			}
-			return *cmp.Or(ev.Wrapup.LastReset, ev.Wrapup.ResetsAt), said, true
+			hold = cmp.Or(hold, ev.Wrapup)
+			// With the notice of this hold lost, ev is an earlier one's, and so
+			// can be what was said.
+			said = said && holdReset(ev.Wrapup).Equal(holdReset(hold))
+			break
 		}
 	}
-	return time.Time{}, false, false
+	reset = holdReset(hold)
+	return reset, said, !reset.IsZero()
+}
+
+// holdReset is when the usage windows of a hold have reset, or zero for a hold
+// over the budget or one whose reset is unknown.
+func holdReset(hold *ChatWrapupHold) time.Time {
+	if hold == nil || !tools.UsageWindow(hold.Window) || hold.ResetsAt == nil {
+		return time.Time{}
+	}
+	return *cmp.Or(hold.LastReset, hold.ResetsAt)
 }
 
 // resumeAfterHold sends a held conversation the message it holds, or the
@@ -1322,10 +1354,14 @@ func (r *Runner) resumeAfterHold(id string) {
 	if err != nil || c.Status != ChatStatusHeld {
 		return
 	}
-	if err := r.Start(stopped, id, c.Model, c.Agent, c.SystemPrompt); err != nil {
-		if errors.Is(err, errSendStopped) {
-			return
-		}
+	err = r.Start(stopped, id, c.Model, c.Agent, c.SystemPrompt)
+	if errors.Is(err, errSendStopped) {
+		return
+	}
+	if err == nil {
+		err = r.clearHeldMessage(id)
+	}
+	if err != nil {
 		w := r.wrapup
 		w.mu.Lock()
 		w.retries[id]++

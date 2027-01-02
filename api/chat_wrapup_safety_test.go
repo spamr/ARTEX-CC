@@ -234,7 +234,7 @@ func TestOperatorStopWinsOverAHold(t *testing.T) {
 	if err := h.r.Stop(id); err != nil {
 		t.Fatal(err)
 	}
-	if h.r.markHeld(stopped, id, tools.WrapupRow{Window: tools.WindowSevenDay, Level: tools.WrapupHard, Reason: "near"}, nil, nil) {
+	if held, err := h.r.markHeld(stopped, id, tools.WrapupRow{Window: tools.WindowSevenDay, Level: tools.WrapupHard, Reason: "near"}, nil, nil); held || err != nil {
 		t.Error("held a conversation the operator had stopped")
 	}
 	if c, _ := h.chat.Get(id); c.Status != ChatStatusIdle || holdEvent(t, h.chat, id) != nil {

@@ -727,7 +727,7 @@ func TestRunnerHoldsAMessageSentOverThreshold(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if !h.r.HoldBeforeSend(context.Background(), context.Background(), conv.ID, "scan 10.0.20.0/24") {
+	if held, err := h.r.HoldBeforeSend(context.Background(), context.Background(), conv.ID, "scan 10.0.20.0/24"); !held || err != nil {
 		t.Fatal("a message sent over an undecided threshold was not held")
 	}
 	h.r.HoldBeforeSend(context.Background(), context.Background(), conv.ID, "and report")
@@ -755,7 +755,7 @@ func TestRunnerHoldsAMessageSentOverThreshold(t *testing.T) {
 	if c, _ := h.chat.Get(conv.ID); c.HeldMessage != "" {
 		t.Errorf("held message kept after proceeding: %q", c.HeldMessage)
 	}
-	if h.r.HoldBeforeSend(context.Background(), context.Background(), conv.ID, "next") {
+	if held, _ := h.r.HoldBeforeSend(context.Background(), context.Background(), conv.ID, "next"); held {
 		t.Error("held again after the operator proceeded")
 	}
 }

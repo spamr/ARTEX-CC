@@ -107,6 +107,9 @@ func (s *ChatStore) Update(id string, fn func(*Conversation)) (*Conversation, er
 		return nil, err
 	}
 	fn(&c)
+	if c.Status != ChatStatusHeld {
+		c.Hold = nil
+	}
 	c.ID = id
 	c.UpdatedAt = time.Now().UTC().Format(time.RFC3339Nano)
 	if err := s.files.WriteJSON(dir+"/meta.json", &c); err != nil {
@@ -160,6 +163,11 @@ func (s *ChatStore) AppendEvent(id string, ev ChatEvent) (ChatEvent, error) {
 	return ev, nil
 }
 
+// damagedNotice stands in the transcript for a line that cannot be read.
+const damagedNotice = "Part of this conversation's history is damaged and cannot be shown. It may have been a tool call or an approval request."
+
+// Events returns the events after afterSeq, with a notice in place of each
+// damaged line.
 func (s *ChatStore) Events(id string, afterSeq int64) ([]ChatEvent, error) {
 	dir, err := convDir(id)
 	if err != nil {
@@ -177,7 +185,10 @@ func (s *ChatStore) Events(id string, afterSeq int64) ([]ChatEvent, error) {
 			if _, logged := s.damaged.LoadOrStore(id, true); !logged {
 				slog.Warn("skipped a damaged line in a chat history", "conversation", id, "err", err)
 			}
-			continue
+			ev = ChatEvent{Kind: ChatKindNotice, Text: damagedNotice}
+			if len(out) > 0 {
+				ev.Time = out[len(out)-1].Time
+			}
 		}
 		// An event joined to a cut one put the stored numbers after it one off.
 		ev.Seq = max(afterSeq, 0) + int64(i) + 1
