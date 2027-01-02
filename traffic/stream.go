@@ -97,6 +97,7 @@ func (s *sink) SSEStart(f *mproxy.Flow) {
 	st.tap, st.parser = newSSETap(&s.t.recorders), newSSEParser(maxStreamPayload, false)
 	if !s.t.goRecord(f, st.tap, func() { cutClient(f) }, func() { s.recordSSE(f, st, start) }, func() { s.abandonStream(f) }) {
 		s.takeStream(f)
+		replayOf(f).recorded("")
 		cutClient(f)
 	}
 }
@@ -141,6 +142,7 @@ func (s *sink) WebSocketEnd(f *mproxy.Flow) {
 }
 
 func (s *sink) recordSSE(f *mproxy.Flow, st *streamState, start func()) {
+	defer replayOf(f).finished()
 	start()
 	keep := func(events []sseEvent, size int) {
 		st.mu.Lock()
@@ -207,9 +209,14 @@ func (s *sink) prepareStream(f *mproxy.Flow, kind string) (st *streamState, star
 	rq.attr = s.t.attributionOf(f)
 	rq.egress = egressOf(f)
 	s.applyStreamResponse(f, res)
+	flight := replayOf(f)
+	if flight != nil {
+		flight.stream.Store(true)
+	}
 	return st, func() {
 		st.mu.Lock()
 		defer st.mu.Unlock()
+		defer func() { flight.recorded(st.id) }()
 		id, err := s.t.recordStreamStart(rq, rs, kind, lines)
 		if err != nil {
 			var re *recordError
