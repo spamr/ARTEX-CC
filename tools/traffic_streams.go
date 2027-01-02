@@ -16,17 +16,6 @@ import (
 // traffic_get returns, the limit traffic_blob has.
 const maxStreamRead = 8192
 
-func parseStreamTime(name, s string) (time.Time, error) {
-	if s = strings.TrimSpace(s); s == "" {
-		return time.Time{}, nil
-	}
-	t, err := time.Parse(time.RFC3339, s)
-	if err != nil {
-		return time.Time{}, fmt.Errorf("%s must be an RFC 3339 time such as 2026-01-31T15:04:05Z, got %q", name, s)
-	}
-	return t, nil
-}
-
 func searchTCPStreams(t *traffic.Traffic, f traffic.RawTCPFilter) (Result, error) {
 	streams, total, err := t.ListRawTCPStreams(f)
 	if err != nil {
