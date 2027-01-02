@@ -82,7 +82,10 @@ func TestExamplePlugin_TitleSearchStopsAt64KiB(t *testing.T) {
 }
 
 func TestExamplePlugin_ManyOpenTitlesWithoutClosingTagStayFast(t *testing.T) {
-	const size = 96 * 1024
+	// The old pattern took about 30 seconds for this page, so the limit can be
+	// loose enough for a busy machine.
+	const size = 256 * 1024
+	const limit = 10 * time.Second
 	page := bytes.Repeat([]byte("<title>"), size/7+1)[:size]
 	result, store, elapsed := probePage(t, page)
 	if result.IsError {
@@ -91,7 +94,7 @@ func TestExamplePlugin_ManyOpenTitlesWithoutClosingTagStayFast(t *testing.T) {
 	if len(store.assets) != 1 || store.assets[0].PageTitle != "" {
 		t.Errorf("assets = %+v, want one with no title", store.assets)
 	}
-	if elapsed > time.Second {
-		t.Errorf("probing a %d-byte page of unclosed <title tags took %s, want under 1s", size, elapsed)
+	if elapsed > limit {
+		t.Errorf("probing a %d-byte page of unclosed <title tags took %s, want under %s", size, elapsed, limit)
 	}
 }
