@@ -1,16 +1,12 @@
 package tools
 
 import (
-	"bytes"
 	"context"
-	"encoding/csv"
 	"encoding/json"
 	"fmt"
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/SREsAreHumanToo/ARTEX-CC/report"
 )
 
 func RegisterExportTools(reg *Registry, store Store, taskID, explorationID int64) {
@@ -164,12 +160,8 @@ func exportCSV(export *EngagementExport) (Result, error) {
 }
 
 func exportAssetsCSV(assets []map[string]any) (string, error) {
-	var buf bytes.Buffer
-	w := csv.NewWriter(&buf)
-	header := []string{"id", "type", "domain", "ip", "url", "service_name", "port", "status_code", "page_title"}
-	if err := w.Write(header); err != nil {
-		return "", err
-	}
+	var buf strings.Builder
+	writeCSVRow(&buf, []string{"id", "type", "domain", "ip", "url", "service_name", "port", "status_code", "page_title"})
 	for _, a := range assets {
 		row := []string{
 			csvMapStr(a, "id"),
@@ -182,21 +174,14 @@ func exportAssetsCSV(assets []map[string]any) (string, error) {
 			csvMapStr(a, "status_code"),
 			csvMapStr(a, "page_title"),
 		}
-		if err := writeCSVRow(w, row); err != nil {
-			return "", err
-		}
+		writeCSVRow(&buf, row)
 	}
-	w.Flush()
-	return buf.String(), w.Error()
+	return buf.String(), nil
 }
 
 func exportFindingsCSV(findings []map[string]any) (string, error) {
-	var buf bytes.Buffer
-	w := csv.NewWriter(&buf)
-	header := []string{"id", "name", "severity", "status", "summary", "asset_ids", "endpoint"}
-	if err := w.Write(header); err != nil {
-		return "", err
-	}
+	var buf strings.Builder
+	writeCSVRow(&buf, []string{"id", "name", "severity", "status", "summary", "asset_ids", "endpoint"})
 	for _, f := range findings {
 		assetIDs := ""
 		if ids, ok := f["asset_ids"]; ok {
@@ -227,21 +212,14 @@ func exportFindingsCSV(findings []map[string]any) (string, error) {
 				Parameter: csvMapStr(f, "parameter"), Operation: csvMapStr(f, "operation"),
 			}.String(),
 		}
-		if err := writeCSVRow(w, row); err != nil {
-			return "", err
-		}
+		writeCSVRow(&buf, row)
 	}
-	w.Flush()
-	return buf.String(), w.Error()
+	return buf.String(), nil
 }
 
 func exportNodesCSV(nodes []map[string]any) (string, error) {
-	var buf bytes.Buffer
-	w := csv.NewWriter(&buf)
-	header := []string{"id", "kind", "state", "text", "created_at"}
-	if err := w.Write(header); err != nil {
-		return "", err
-	}
+	var buf strings.Builder
+	writeCSVRow(&buf, []string{"id", "kind", "state", "text", "created_at"})
 	for _, n := range nodes {
 		text := ""
 		if p, ok := n["payload"]; ok {
@@ -258,19 +236,19 @@ func exportNodesCSV(nodes []map[string]any) (string, error) {
 			text,
 			csvMapStr(n, "created_at"),
 		}
-		if err := writeCSVRow(w, row); err != nil {
-			return "", err
-		}
+		writeCSVRow(&buf, row)
 	}
-	w.Flush()
-	return buf.String(), w.Error()
+	return buf.String(), nil
 }
 
-func writeCSVRow(w *csv.Writer, row []string) error {
+func writeCSVRow(b *strings.Builder, row []string) {
 	for i, c := range row {
-		row[i] = report.CSVCell(c)
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteString(csvQuote(c))
 	}
-	return w.Write(row)
+	b.WriteByte('\n')
 }
 
 func csvMapStr(m map[string]any, key string) string {

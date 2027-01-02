@@ -242,7 +242,7 @@ func TestActivityToCSVNeutralizesFormulas(t *testing.T) {
 	t.Parallel()
 	csv := activityToCSV([]Activity{{ID: 1, ExplorationID: 10, Worker: "@w", Kind: "+k", Tool: "-t",
 		Summary: `=HYPERLINK("http://evil.test","x")`, Detail: "\tx", CreatedAt: "2024-01-01 00:00:00"}})
-	want := "1,10,0,'@w,'+k,'-t,false,\"'=HYPERLINK(\"\"http://evil.test\"\",\"\"x\"\")\",'\tx,2024-01-01 00:00:00\n"
+	want := "1,10,0,'@w,'+k,'-t,false,\"'=HYPERLINK(\"\"http://evil.test\"\",\"\"x\"\")\",\"'\tx\",2024-01-01 00:00:00\n"
 	if got := strings.SplitN(csv, "\n", 2)[1]; got != want {
 		t.Errorf("row = %q, want %q", got, want)
 	}
