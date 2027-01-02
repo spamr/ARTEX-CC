@@ -419,27 +419,18 @@ func engineRequest(r *mproxy.Request) rewrite.Request {
 // takeReplayNonce removes every occurrence of X-Artex-Replay-Nonce from h
 // unconditionally and returns its value only when exactly one header value was
 // present.
-func takeReplayNonce(h http.Header) (nonce string, present bool) {
-	if h == nil {
-		return "", false
-	}
-	count := 0
+func takeReplayNonce(h http.Header) string {
+	var values []string
 	for k, vs := range h {
 		if strings.EqualFold(k, replayNonceHeader) {
-			present = true
-			for _, v := range vs {
-				count++
-				if count == 1 {
-					nonce = strings.TrimSpace(v)
-				}
-			}
+			values = append(values, vs...)
 			delete(h, k)
 		}
 	}
-	if count != 1 {
-		return "", present
+	if len(values) != 1 {
+		return ""
 	}
-	return nonce, present
+	return strings.TrimSpace(values[0])
 }
 
 // Request runs the request phase. The result goes on the flow only once the
@@ -449,10 +440,7 @@ func (s *sink) Request(f *mproxy.Flow) {
 	if s.t == nil || f.Request == nil || f.Request.URL == nil || s.t.anthropicOwns(f) {
 		return
 	}
-	// Strip the internal replay bypass header unconditionally before forwarding
-	// or running rules; honour it only when its value matches a registered nonce.
-	if nonce, present := takeReplayNonce(f.Request.Header); present && consumeReplayNonce(nonce) {
-		s.bypass.Store(keyOf(f), struct{}{})
+	if bypassesRules(f) {
 		return
 	}
 	set := s.t.rewriteRules.Load()
@@ -510,7 +498,7 @@ func (s *sink) Response(f *mproxy.Flow) {
 		s.t.recordAnthropic(f)
 		return
 	}
-	if _, bypassed := s.bypass.LoadAndDelete(keyOf(f)); bypassed {
+	if bypassesRules(f) {
 		s.t.record(f)
 		return
 	}
@@ -535,7 +523,7 @@ func (s *sink) Response(f *mproxy.Flow) {
 		Response: rewrite.Response{Status: rs.status, Header: rs.header, Body: rs.body},
 		IsBinary: rulesIsBinary,
 	})
-	s.t.recordViews(rq, rs, append(lines, res.Lines...))
+	replayOf(f).recorded(s.t.recordViews(rq, rs, append(lines, res.Lines...)))
 	if res.Changed {
 		f.Response.StatusCode, f.Response.Header, f.Response.Body = res.Response.Status, res.Response.Header, res.Response.Body
 	}
@@ -576,7 +564,7 @@ func (s *sink) applyResponse(f *mproxy.Flow, set *rewrite.Set, hooks *HookSet, i
 // upgrade, with no response on the flow: nothing of the handshake can change
 // there, so every candidate rule is traced "not rewritten: stream".
 func (s *sink) rewriteStream(f *mproxy.Flow, kind string) (rq requestView, rs responseView, lines []rewrite.TraceLine, res rewrite.Result) {
-	if _, bypassed := s.bypass.LoadAndDelete(keyOf(f)); bypassed {
+	if bypassesRules(f) {
 		rq = flowRequestView(f.Request)
 		if kind == "sse" {
 			rs = flowResponseView(f.Response)
@@ -657,7 +645,6 @@ func (s *sink) requestFailed(f *mproxy.Flow, err error) (rewritten bool) {
 		s.t.failAnthropic(f, err)
 	}
 	if f != nil {
-		s.bypass.Delete(keyOf(f))
 		if snap := s.t.snaps.take(keyOf(f)); snap != nil && snap.requestRewritten() {
 			ids := snap.appliedRuleIDs()
 			for _, id := range ids {
@@ -688,7 +675,6 @@ func (s *sink) StreamResponseModifier(f *mproxy.Flow, in io.Reader) (out io.Read
 	if f.SSE != nil {
 		return s.tapSSE(f, in)
 	}
-	s.bypass.Delete(keyOf(f))
 	snap := s.t.snaps.take(keyOf(f))
 	if snap == nil {
 		return in

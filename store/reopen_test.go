@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -212,9 +213,11 @@ func TestReopenIntentReopensGoalItAloneProved(t *testing.T) {
 		t.Errorf("engagement status = %s/%s, want running/open", task, exp)
 	}
 
-	if err := s.ProveGoal(ctx, expID, alone, fact); err != nil {
+	redone, err := s.AddFact(ctx, expID, intent, map[string]any{"text": "admin session of another user"}, nil)
+	if err != nil {
 		t.Fatal(err)
 	}
+	proveGoal(t, s, expID, alone, redone)
 	g, _ = s.NodeDetail(ctx, alone)
 	if _, ok := g.Payload["reopen_reason"]; ok {
 		t.Errorf("proved goal still carries reopen_reason: %v", g.Payload)
@@ -609,5 +612,166 @@ func TestReopenKeepsOneUnownedWindowFromCloseToClaim(t *testing.T) {
 	}
 	if n, _ := s.NodeDetail(ctx, intent); n.Payload["closed_at"] == nil {
 		t.Errorf("payload = %v, want closed_at kept until the intent closes again", n.Payload)
+	}
+}
+
+// intentYields reports a finding and records a fact under intent and returns
+// their nodes.
+func intentYields(t *testing.T, s *Store, taskID, expID, intent int64) (finding, fact int64) {
+	t.Helper()
+	ctx := context.Background()
+	_, finding, err := s.AddFinding(ctx, tools.FindingInput{
+		TaskID: taskID, ExplorationID: expID, IntentID: intent, VulnClass: "idor", Severity: "high", Summary: "idor",
+	})
+	if err != nil {
+		t.Fatalf("AddFinding: %v", err)
+	}
+	if fact, err = s.AddFact(ctx, expID, intent, map[string]any{"summary": "admin session"}, nil); err != nil {
+		t.Fatalf("AddFact: %v", err)
+	}
+	return finding, fact
+}
+
+func TestProveGoalRefusesSupersededEvidence(t *testing.T) {
+	t.Parallel()
+	s := testDB(t)
+	ctx := context.Background()
+	taskID, expID := testEngagement(t, s, "prove-superseded")
+	intent := doneIntent(t, s, expID, "got admin")
+	oldFinding, oldFact := intentYields(t, s, taskID, expID, intent)
+	other := doneIntent(t, s, expID, "got admin elsewhere")
+	otherFinding, otherFact := intentYields(t, s, taskID, expID, other)
+	if _, err := s.ReopenNode(ctx, expID, intent, "web-ui", "the session was a test account"); err != nil {
+		t.Fatalf("ReopenNode: %v", err)
+	}
+	newFinding, newFact := intentYields(t, s, taskID, expID, intent)
+
+	for _, tc := range []struct {
+		name     string
+		evidence int64
+		refused  bool
+	}{
+		{name: "superseded finding", evidence: oldFinding, refused: true},
+		{name: "superseded fact", evidence: oldFact, refused: true},
+		{name: "finding of an intent not reopened", evidence: otherFinding},
+		{name: "fact of an intent not reopened", evidence: otherFact},
+		{name: "new finding of the reopened intent", evidence: newFinding},
+		{name: "new fact of the reopened intent", evidence: newFact},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			goal := openGoal(t, s, expID, tc.name)
+			err := s.ProveGoal(ctx, expID, goal, tc.evidence)
+			if tc.refused {
+				if want := (tools.SupersededEvidenceError{IntentID: intent}); !errors.Is(err, want) {
+					t.Errorf("ProveGoal = %v, want %v", err, want)
+				}
+				if got := goalState(t, s, goal); got != "open" {
+					t.Errorf("goal state = %q, want open", got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("ProveGoal: %v", err)
+			}
+			if _, err := s.ReopenNode(ctx, expID, goal, "web-ui", "check again"); err != nil {
+				t.Fatalf("ReopenNode(goal): %v", err)
+			}
+			if err := s.ProveGoal(ctx, expID, goal, tc.evidence); err != nil {
+				t.Fatalf("ProveGoal after the goal was reopened: %v", err)
+			}
+			if got := goalState(t, s, goal); got != "met" {
+				t.Errorf("goal state = %q, want met", got)
+			}
+		})
+	}
+}
+
+func TestProveGoalReadsSupersededMark(t *testing.T) {
+	t.Parallel()
+	s := testDB(t)
+	ctx := context.Background()
+	_, expID := testEngagement(t, s, "prove-superseded-mark")
+	for _, tc := range []struct {
+		mark string
+		want error
+	}{
+		{mark: `null`},
+		{mark: `7`, want: tools.SupersededEvidenceError{IntentID: 7}},
+		{mark: `7.5`, want: tools.SupersededEvidenceError{}},
+		{mark: `1e30`, want: tools.SupersededEvidenceError{}},
+		{mark: `"7"`, want: tools.SupersededEvidenceError{}},
+		{mark: `{"id": 7}`, want: tools.SupersededEvidenceError{}},
+	} {
+		t.Run(tc.mark, func(t *testing.T) {
+			fact, err := s.AddFact(ctx, expID, 0, map[string]any{"summary": "admin session", "superseded_by_reopen": json.RawMessage(tc.mark)}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			goal := openGoal(t, s, expID, "goal "+tc.mark)
+			want := "open"
+			if tc.want == nil {
+				want = "met"
+			}
+			if err := s.ProveGoal(ctx, expID, goal, fact); !errors.Is(err, tc.want) {
+				t.Errorf("ProveGoal = %v, want %v", err, tc.want)
+			}
+			if got := goalState(t, s, goal); got != want {
+				t.Errorf("goal state = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+// A proof that starts while the reopening is still uncommitted passes every
+// check made before its transaction, so the mark has to be read inside it,
+// once the evidence is locked.
+func TestProveGoalWaitsForReopenOfItsEvidence(t *testing.T) {
+	t.Parallel()
+	s := testDB(t)
+	ctx := context.Background()
+	taskID, expID := testEngagement(t, s, "prove-waits-reopen")
+	intent := doneIntent(t, s, expID, "got admin")
+	finding, _ := intentYields(t, s, taskID, expID, intent)
+	goal := openGoal(t, s, expID, "own the box")
+	// The reopening locks the finding, then the goal it proves. Holding that
+	// goal stops it in between.
+	proved := openGoal(t, s, expID, "proved before")
+	proveGoal(t, s, expID, proved, finding)
+	tx, err := s.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback() //nolint:errcheck
+	var holder, reopener int
+	if err := tx.QueryRowContext(ctx, `SELECT pg_backend_pid() FROM exploration_nodes WHERE id = $1 FOR UPDATE`, proved).Scan(&holder); err != nil {
+		t.Fatal(err)
+	}
+
+	reopened, done := make(chan error, 1), make(chan error, 1)
+	go func() {
+		_, err := s.ReopenNode(ctx, expID, intent, "web-ui", "redo")
+		reopened <- err
+	}()
+	waitBlockedBy(t, s, holder)
+	if err := s.QueryRowContext(ctx,
+		`SELECT pid FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))`, holder).Scan(&reopener); err != nil {
+		t.Fatal(err)
+	}
+	go func() { done <- s.ProveGoal(ctx, expID, goal, finding) }()
+	waitBlockedBy(t, s, reopener)
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := <-reopened; err != nil {
+		t.Fatalf("ReopenNode: %v", err)
+	}
+	if err, want := <-done, (tools.SupersededEvidenceError{IntentID: intent}); !errors.Is(err, want) {
+		t.Errorf("ProveGoal = %v, want %v", err, want)
+	}
+	for _, g := range []int64{proved, goal} {
+		if got := goalState(t, s, g); got != "open" {
+			t.Errorf("goal %d state = %q, want open", g, got)
+		}
 	}
 }

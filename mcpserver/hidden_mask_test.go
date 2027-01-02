@@ -2,6 +2,7 @@ package mcpserver
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -86,4 +87,24 @@ func TestPasswordsWithHiddenCharactersAreMasked(t *testing.T) {
 	}
 	run("traffic_blob", fmt.Sprintf(`{"hash":%q}`, hash[1]), true)
 	run("traffic_replay", fmt.Sprintf(`{"id":%q}`, small), true)
+
+	// traffic_diff shows the names of JSON fields, a long one cut.
+	field := func(value int) string {
+		out := map[string]int{"ign\u202eore": value}
+		for _, p := range passwords {
+			out[p], out[strings.Repeat("a", 250)+" "+p] = value, value
+		}
+		b, _ := json.Marshal(out)
+		id := record("", string(b))
+		// The names of cookies and parameters can hold one too.
+		head := fmt.Sprintf("GET / HTTP/1.1\nCookie: %s=%d\n", passwords[0], value)
+		if _, err := tr.DB().Exec(`UPDATE exchange_bodies SET req_head=? WHERE id=?`, head, id); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tr.DB().Exec(`UPDATE exchanges SET method=?, url=? WHERE id=?`, passwords[0], fmt.Sprintf("%s/?%s=%d", target.URL, passwords[0], value), id); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	run("traffic_diff", fmt.Sprintf(`{"baseline_id":%q,"comparison_id":%q}`, field(1), field(2)), true)
 }

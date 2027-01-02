@@ -421,7 +421,7 @@ func TestExportCSVNeutralizesFormulas(t *testing.T) {
 	}
 	want := "id,name,severity,status,summary,asset_ids,endpoint\n" +
 		"1,'@SUM(1),high,'+x,'=1+1,,\"'=HYPERLINK(\"\"http://evil.test\"\",\"\"x\"\")&\"\" /a\"\n" +
-		"2,'-2,low,pending,'\tx,,parameter q\n"
+		"2,'-2,low,pending,\"'\tx\",,parameter q\n"
 	if findings != want {
 		t.Errorf("findings csv =\n%s\nwant\n%s", findings, want)
 	}

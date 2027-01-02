@@ -721,6 +721,10 @@ func shortDuration(d time.Duration) string {
 	return s
 }
 
+func supersededRefusal(evidenceID int64, why SupersededEvidenceError) Result {
+	return errResult(fmt.Sprintf("prove_goal refused: node %d was %s; record what redoing it shows as a new fact or finding, not merged into a superseded one, and prove the goal with that", evidenceID, why))
+}
+
 func makeProveGoal(store Store, explorationID int64) Tool {
 	return Tool{
 		Name:     "prove_goal",
@@ -730,6 +734,7 @@ func makeProveGoal(store Store, explorationID int64) Tool {
 			"or operator_input whose summary an operator hint from the web UI contains. A finding needs neither, " +
 			"unless it came from scanner output: a lead finding proves nothing until recorded evidence backs it, " +
 			"a bind_finding_traffic proof or verification binding or a capture bound with bind_finding_evidence. " +
+			"A fact or finding marked superseded_by_reopen does not count: the redone work has to record new evidence. " +
 			"When evidence (findings or facts) proves a goal met, call this. When all goals are proved, the engagement is complete.",
 		Schema: obj(map[string]any{
 			"goal_id":     intp("goal node id"),
@@ -765,6 +770,11 @@ func makeProveGoal(store Store, explorationID int64) Tool {
 			if evidenceNode == nil || (evidenceNode.Kind != KindFact && evidenceNode.Kind != KindFinding) {
 				return errResult("evidence_id must be a fact/finding node"), nil
 			}
+			// Said first, so nobody binds or verifies what can no longer count.
+			// ProveGoal checks it again once it holds the node.
+			if mark := evidenceNode.Payload["superseded_by_reopen"]; mark != nil {
+				return supersededRefusal(ev, SupersededEvidenceError{IntentID: payloadID(mark)}), nil
+			}
 
 			if lead, findingID := findingLead(evidenceNode); lead {
 				ok, why, err := leadFindingBacked(ctx, store, findingID)
@@ -796,6 +806,10 @@ func makeProveGoal(store Store, explorationID int64) Tool {
 			if err := store.ProveGoal(ctx, explorationID, goal, ev); err != nil {
 				if errors.Is(err, ErrDeadEvidence) {
 					return errResult(fmt.Sprintf("prove_goal refused: node %d is dismissed or merged; prove the goal with a live finding or fact", ev)), nil
+				}
+				var superseded SupersededEvidenceError
+				if errors.As(err, &superseded) {
+					return supersededRefusal(ev, superseded), nil
 				}
 				if errors.Is(err, ErrUnbackedLead) {
 					return errResult(fmt.Sprintf("prove_goal refused: node %d is a scanner lead and nothing bound to it is proof or verification now; bind what demonstrates the issue, then prove the goal", ev)), nil
