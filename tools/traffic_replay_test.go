@@ -572,11 +572,11 @@ func waitForProxy(t *testing.T, addr string) {
 }
 
 func TestDeleteHeaderTrimsNames(t *testing.T) {
-	h := map[string]string{"Host ": "a", "\tHOST": "b", "Hosts": "c"}
-	if v := headerValue(map[string]string{"cookie ": "sid"}, "Cookie"); v != "sid" {
-		t.Errorf("headerValue = %q", v)
+	if out, twice := trimHeaderNames(map[string]string{"Host ": "a", "\tHOST": "b", "Hosts": "c"}); twice == "" || out != nil {
+		t.Errorf("duplicate names: left %q, twice %q", out, twice)
 	}
-	if !deleteHeader(h, " host") || len(h) != 1 || h["Hosts"] != "c" {
-		t.Errorf("left %q", h)
+	out, twice := trimHeaderNames(map[string]string{" Host ": "a", "Hosts": "c"})
+	if twice != "" || len(out) != 2 || out["Host"] != "a" || out["Hosts"] != "c" {
+		t.Errorf("trimmed names: left %q, twice %q", out, twice)
 	}
 }
