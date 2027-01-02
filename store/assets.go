@@ -332,14 +332,13 @@ func (s *Store) insertAssetReturningID(tx *sql.Tx, taskID int64, item AssetInput
 	return id, s.addAssetAuth(tx, taskID, id, auth)
 }
 
-// mergedParamsSQL merges the non-null jsonb elements of %s (a jsonb array
-// expression) into distinct elements in first appearance order, as merged;
-// it yields NULL when there are none.
-const mergedParamsSQL = `SELECT jsonb_agg(item ORDER BY n) AS merged FROM (
-		SELECT item, min(n) AS n
-		FROM jsonb_array_elements(%s) WITH ORDINALITY e(item, n)
-		WHERE item <> 'null'
-		GROUP BY item) entries`
+// distinctParams selects the params that %s gives with their places, each once
+// and at its first place.
+const distinctParams = `
+	SELECT item, min(n) AS n
+	FROM %s e(item, n)
+	WHERE item <> 'null'
+	GROUP BY item`
 
 func upsertAsset(tx *sql.Tx, taskID int64, item AssetInput, fillMissing bool) (int64, error) {
 	extra := json.RawMessage("{}")
@@ -353,8 +352,9 @@ func upsertAsset(tx *sql.Tx, taskID int64, item AssetInput, fillMissing bool) (i
 	}
 	update := func(cols ...string) string {
 		set := `extra = ` + other + `.extra || ` + winner + `.extra || COALESCE((
-			        SELECT jsonb_build_object('params', merged) FROM (` + fmt.Sprintf(mergedParamsSQL, `'[]'::jsonb || (assets.extra->'params') || (EXCLUDED.extra->'params')`) + `) m
-			        WHERE merged IS NOT NULL), '{}'),
+			        SELECT jsonb_build_object('params', jsonb_agg(item ORDER BY n)) FROM (` +
+			fmt.Sprintf(distinctParams, `jsonb_array_elements('[]'::jsonb || (assets.extra->'params') || (EXCLUDED.extra->'params')) WITH ORDINALITY`) + `) entries
+			        HAVING count(*) > 0), '{}'),
 			    last_seen = now()`
 		for _, c := range cols {
 			set += ", " + c + " = COALESCE(" + winner + "." + c + ", " + other + "." + c + ")"

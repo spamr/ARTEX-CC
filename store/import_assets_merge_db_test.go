@@ -6,7 +6,9 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -372,10 +374,8 @@ func TestImportRepeatedOtherAssetTypes(t *testing.T) {
 	if len(rows) != 11 {
 		t.Fatalf("imported %d rows, want 11: %+v", len(rows), rows)
 	}
-	byID := map[int64]importedAssetRow{}
 	var others []importedAssetRow
 	for _, r := range rows {
-		byID[r.ID] = r
 		if r.Type == AssetService && r.ServiceType == "other" {
 			others = append(others, r)
 		}
@@ -427,8 +427,6 @@ func TestImportRepeatedOtherAssetTypes(t *testing.T) {
 	if len(nullPorts) != 4 || nullPorts[0].Port.Valid || nullPorts[1].Port.Valid || nullPorts[0].ID == nullPorts[1].ID {
 		t.Errorf("NULL-port services = %+v, want four distinct rows", nullPorts)
 	}
-
-	_ = byID
 }
 
 func TestImportRepeatedAssetParamsShapes(t *testing.T) {
@@ -451,6 +449,8 @@ func TestImportRepeatedAssetParamsShapes(t *testing.T) {
 		{"one then duplicate", []any{1.0}, []any{1.0, 2.0}, true, true, []any{1.0, 2.0}},
 		{"empty then one", []any{}, []any{1.0}, true, true, []any{1.0}},
 		{"single entry keeps raw list", []any{"z", "a", "z", nil}, nil, true, false, []any{"z", "a", "z", nil}},
+		{"lists in lists", []any{[]any{1.0}}, []any{[]any{1.0, 2.0}, []any{1.0}}, true, true, []any{[]any{1.0}, []any{1.0, 2.0}}},
+		{"NUL", []any{"a\x00"}, []any{"b\x00", "a\x00"}, true, true, []any{`a\x00`, `b\x00`}},
 		{"absent then one", nil, []any{1.0}, false, true, []any{1.0}},
 		{"one then absent", []any{1.0}, nil, true, false, []any{1.0}},
 		{"null then absent", nil, nil, true, false, nil},
@@ -486,8 +486,78 @@ func TestImportRepeatedAssetParamsShapes(t *testing.T) {
 	}
 }
 
-// The second of two equal entries updates the asset, which takes a record type
-// that is no string from extra. Later ones change nothing.
+// Each entry of these bundles has its own finding, login and param, which must
+// all end up on the asset that the entry belongs to.
+func TestImportRepeatedEntriesKeepWhatTheyBring(t *testing.T) {
+	t.Parallel()
+	s := testDB(t)
+	subdomain := func(extra string) string {
+		return `{"type":"subdomain","domain":"a.example.com","extra":` + extra + `}`
+	}
+	odd := subdomain(`{"record_type":5,"record_value":["x"]}`)
+	service := func(name, port string) string {
+		return `{"type":"service","service_name":"` + name + `"` + port + `,"extra":{}}`
+	}
+	http := `{"type":"service","service_type":"http","url":"http://a.example.com/","technologies":["nginx"],"extra":{}}`
+	for name, tt := range map[string]struct {
+		entries []string
+		want    []int // the asset of each entry, counted from 0
+	}{
+		// The third entry gives the first asset type A, so the fourth makes a
+		// new one. The fifth sets that one's type to 5 and makes another.
+		"record types that are no strings": {[]string{subdomain(`{"record_type":null,"record_value":null}`), odd, subdomain(`{"record_type":"A"}`), odd, odd}, []int{0, 0, 0, 1, 2}},
+		"equal subdomains":                 {[]string{subdomain(`{}`), subdomain(`{}`), subdomain(`{}`), subdomain(`{}`)}, []int{0, 0, 0, 0}},
+		"equal subdomains, type between":   {[]string{subdomain(`{}`), subdomain(`{}`), subdomain(`{"record_type":"A"}`), subdomain(`{"record_value":["x"]}`), subdomain(`{}`), subdomain(`{}`)}, []int{0, 0, 0, 1, 1, 1}},
+		"equal web services":               {[]string{http, http, http, http}, []int{0, 0, 0, 0}},
+		"equal services with a port":       {[]string{service("ssh", `,"port":22`), service("ssh", `,"port":22`), service("ftp", `,"port":21`), service("ssh", `,"port":22`)}, []int{0, 0, 1, 0}},
+		"equal services without a port":    {[]string{service("ssh", ""), service("ssh", ""), service("ssh", "")}, []int{0, 1, 2}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			bundle := &tools.EngagementExport{Version: 1}
+			for i, entry := range tt.entries {
+				var a map[string]any
+				if err := json.Unmarshal([]byte(entry), &a); err != nil {
+					t.Fatal(err)
+				}
+				a["id"] = float64(i + 1)
+				extra := a["extra"].(map[string]any)
+				extra["auth"], extra["params"] = []any{map[string]any{"user": fmt.Sprint(i)}}, []any{fmt.Sprint(i)}
+				bundle.Assets = append(bundle.Assets, a)
+				bundle.Findings = append(bundle.Findings, map[string]any{"id": float64(i + 1), "vulnclass": "idor", "severity": "high",
+					"summary": fmt.Sprint(i), "status": "confirmed", "asset_ids": []any{float64(i + 1)}})
+			}
+			taskID, _, err := s.ImportEngagementData(t.Context(), bundle)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rows := importedAssets(t, s, taskID)
+			want := make([][]any, slices.Max(tt.want)+1)
+			for i, asset := range tt.want {
+				want[asset] = append(want[asset], fmt.Sprint(i))
+			}
+			if len(rows) != len(want) {
+				t.Fatalf("imported %d assets, want %d: %+v", len(rows), len(want), rows)
+			}
+			for n, row := range rows {
+				var auth, findings []byte
+				if err := s.QueryRowContext(t.Context(), `
+					SELECT (SELECT jsonb_agg(l::jsonb->'user' ORDER BY n) FROM assets, unnest(auth) WITH ORDINALITY u(l, n) WHERE id = $1),
+					       (SELECT jsonb_agg(summary ORDER BY id) FROM findings WHERE task_id = $2 AND asset_ids = jsonb_build_array($1::bigint))`,
+					row.ID, taskID).Scan(&auth, &findings); err != nil {
+					t.Fatal(err)
+				}
+				for what, got := range map[string]any{"logins": json.RawMessage(auth), "findings": json.RawMessage(findings), "params": row.Extra["params"]} {
+					if !sameJSON(t, got, want[n]) {
+						t.Errorf("asset %d has the %s %s, want %v", n, what, got, want[n])
+					}
+				}
+			}
+		})
+	}
+}
+
+// The second entry updates the asset, which takes a record type that is no
+// string from extra.
 func TestImportRepeatedSubdomainFillsRecordType(t *testing.T) {
 	s := testDB(t)
 	entry := func(id int) map[string]any {
@@ -504,15 +574,29 @@ func TestImportRepeatedSubdomainFillsRecordType(t *testing.T) {
 	}
 }
 
-// A null list is refused also after equal entries whose list is empty.
-func TestImportNullTechnologiesAfterRepeats(t *testing.T) {
+// A list that the database refuses is reported with the entry that has it, not
+// the first one of its asset.
+func TestImportNamesEntryWithBadTechnologies(t *testing.T) {
+	t.Parallel()
 	s := testDB(t)
-	entry := func(technologies any) map[string]any {
-		return map[string]any{"type": AssetService, "service_type": "http", "url": "http://a.example.com/", "technologies": technologies}
-	}
-	_, _, err := s.ImportEngagementData(t.Context(), &tools.EngagementExport{Version: 1, Assets: []map[string]any{entry([]any{"php"}), entry([]any{}), entry([]any{"nginx"}), entry(nil)}})
-	if err == nil || !strings.Contains(err.Error(), "technologies") {
-		t.Errorf("error = %v, want the null list refused", err)
+	for name, tt := range map[string]struct {
+		bad  any
+		want string
+	}{
+		"null": {nil, "technologies"},
+		"NUL":  {[]any{"php", "a\x00b"}, "invalid byte sequence"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			bundle := &tools.EngagementExport{Version: 1}
+			for i, technologies := range []any{[]any{"php"}, []any{}, tt.bad, []any{"nginx"}} {
+				bundle.Assets = append(bundle.Assets, map[string]any{"id": float64(i + 1), "type": AssetService, "service_type": "http",
+					"url": "http://a.example.com/", "technologies": technologies})
+			}
+			_, _, err := s.ImportEngagementData(t.Context(), bundle)
+			if err == nil || !strings.Contains(err.Error(), "import asset (old id 3)") || !strings.Contains(err.Error(), tt.want) {
+				t.Errorf("error = %v, want entry 3 refused with %q", err, tt.want)
+			}
+		})
 	}
 }
 
@@ -541,67 +625,40 @@ func TestImportNullTechnologiesStillErrors(t *testing.T) {
 	}
 }
 
+// The entries of one asset list 200,000 params in all. Rewriting them for every
+// entry takes more than ten times the limit, and writing them once less than a
+// tenth.
 func TestImportRepeatedAssetIsFast(t *testing.T) {
 	s := testDB(t)
-	ctx := context.Background()
-	const n = 60000
-	assets := make([]map[string]any, 0, n)
-	for i := 0; i < n; i++ {
-		assets = append(assets, map[string]any{
-			"id": float64(i + 1), "type": "service", "service_type": "http",
-			"url": "http://repeat-perf.example/",
-			"extra": map[string]any{
-				"params": []any{map[string]any{"name": fmt.Sprintf("p%d", i)}},
-			},
+	for _, asset := range []map[string]any{
+		{"type": AssetService, "service_type": "http", "url": "http://a.example.com/"},
+		{"type": AssetSubdomain, "domain": "a.example.com"},
+	} {
+		t.Run(asset["type"].(string), func(t *testing.T) {
+			bundle := &tools.EngagementExport{Version: 1}
+			const entries, each = 2000, 100
+			for i := range entries {
+				params := make([]any, each)
+				for j := range params {
+					params[j] = fmt.Sprint("p", i*each+j)
+				}
+				entry := maps.Clone(asset)
+				entry["extra"] = map[string]any{"page_title": fmt.Sprint(i), "params": params}
+				bundle.Assets = append(bundle.Assets, entry)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
+			taskID, _, err := s.ImportEngagementData(ctx, bundle)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rows := importedAssets(t, s, taskID)
+			if len(rows) != 1 {
+				t.Fatalf("imported %d assets, want 1", len(rows))
+			}
+			if params, _ := rows[0].Extra["params"].([]any); len(params) != entries*each {
+				t.Errorf("params = %d, want %d", len(params), entries*each)
+			}
 		})
-	}
-	bundle := &tools.EngagementExport{Version: 1, Goal: "perf", Description: fmt.Sprintf("perf %d", time.Now().UnixNano()), Assets: assets}
-	start := time.Now()
-	taskID, _, err := s.ImportEngagementData(ctx, bundle)
-	elapsed := time.Since(start)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if elapsed > 25*time.Second {
-		t.Errorf("importing %d repeats took %s, want under 25s", n, elapsed)
-	}
-	rows := importedAssets(t, s, taskID)
-	if len(rows) != 1 {
-		t.Fatalf("imported %d rows, want 1", len(rows))
-	}
-	params, _ := rows[0].Extra["params"].([]any)
-	if len(params) != n {
-		t.Errorf("params = %d, want %d", len(params), n)
-	}
-}
-
-func TestImportRepeatedSubdomainIsFast(t *testing.T) {
-	s := testDB(t)
-	ctx := context.Background()
-	const n = 40000
-	assets := make([]map[string]any, 0, n)
-	for i := 0; i < n; i++ {
-		assets = append(assets, map[string]any{
-			"id": float64(i + 1), "type": "subdomain", "domain": "a.example.com",
-			"extra": map[string]any{"params": []any{map[string]any{"name": fmt.Sprintf("p%d", i)}}},
-		})
-	}
-	bundle := &tools.EngagementExport{Version: 1, Goal: "sub perf", Description: fmt.Sprintf("sub perf %d", time.Now().UnixNano()), Assets: assets}
-	start := time.Now()
-	taskID, _, err := s.ImportEngagementData(ctx, bundle)
-	elapsed := time.Since(start)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if elapsed > 30*time.Second {
-		t.Errorf("importing %d identical subdomain entries took %s, want under 30s", n, elapsed)
-	}
-	rows := importedAssets(t, s, taskID)
-	if len(rows) != 1 {
-		t.Fatalf("imported %d rows, want 1", len(rows))
-	}
-	params, _ := rows[0].Extra["params"].([]any)
-	if len(params) != n {
-		t.Errorf("params = %d, want %d", len(params), n)
 	}
 }
