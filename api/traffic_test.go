@@ -199,6 +199,10 @@ func TestHandleTraffic_FilterThatCannotBeApplied(t *testing.T) {
 		"/api/traffic/streams?port=0":   "port",
 		"/api/traffic?body=密码箱&status=4XX&tag=Valid&resp_min=0&resp_max=10": "",
 		"/api/traffic?until=2026-01-01T12:00:00+02:00":                      "until must be an RFC 3339 time", // the plus sign is not escaped
+		"/api/traffic?until=0001-01-01T00:00:00Z":                           "until is the zero time",
+		"/api/traffic?since=0001-01-01T00:00:00%2B00:00":                    "since is the zero time",
+		"/api/traffic?until=0001-01-01T05:00:00%2B05:00":                    "leaving it out means no limit",
+		"/api/traffic?since=0000-12-31T19:00:00-05:00":                      "since is the zero time",
 		"/api/traffic?q=id":            "",
 		"/api/traffic?sort=resp_len":   "",
 		"/api/traffic/streams?port=22": "",

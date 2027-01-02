@@ -197,7 +197,16 @@ func cutPlaces(text string) []int {
 	return out
 }
 
+// maskText masks framed target data apart from its frame, which would hide
+// that it is JSON or ends in a cut.
 func maskText(e *redact.Engine, text string) string {
+	if head, content, tail, ok := tools.SplitTargetData(text); ok {
+		return maskPart(e, head) + maskPart(e, content) + maskPart(e, tail)
+	}
+	return maskPart(e, text)
+}
+
+func maskPart(e *redact.Engine, text string) string {
 	if t := strings.TrimSpace(text); strings.HasPrefix(t, "{") || strings.HasPrefix(t, "[") {
 		if json.Valid([]byte(t)) {
 			out, _ := e.JSON([]byte(text))
