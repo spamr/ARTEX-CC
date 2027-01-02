@@ -169,7 +169,7 @@ func TestOOBInteractionsForwardsFilterAndPages(t *testing.T) {
 	if err := json.Unmarshal([]byte(res.Content), &got); err != nil {
 		t.Fatal(err)
 	}
-	if got.Count != 3 || got.NextCursor != 7 || got.DataNote == "" {
+	if got.Count != 3 || got.NextCursor != 7 || got.DataNote != dataNote("interactions") {
 		t.Errorf("result = %+v", got)
 	}
 }

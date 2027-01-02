@@ -535,6 +535,9 @@ func TestGraphOverviewToolCallsMock(t *testing.T) {
 	if !strings.Contains(result.Content, `"data_note":"`+overviewDataNote+`"`) {
 		t.Fatalf("expected content to carry the data note, got: %s", result.Content)
 	}
+	if !strings.Contains(overviewDataNote, "unrestored_target_changes") {
+		t.Errorf("the note does not name unrestored_target_changes: %s", overviewDataNote)
+	}
 	if strings.Contains(result.Content, `"operating_mode"`) {
 		t.Fatalf("expected no operating mode without Autonomous, got: %s", result.Content)
 	}

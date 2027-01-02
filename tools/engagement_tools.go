@@ -321,7 +321,7 @@ func makeEngagementActivity(store Store, explorationID int64) Tool {
 			for _, e := range entries {
 				lines = append(lines, fmt.Sprintf("%s - %s: %s", e.Timestamp, e.Kind, e.Summary))
 			}
-			return Result{Content: strings.Join(lines, "\n"), Note: BlockDataNote}, nil
+			return Result{Content: strings.Join(lines, "\n"), Note: TimelineDataNote}, nil
 		},
 	}
 }

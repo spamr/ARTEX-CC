@@ -616,7 +616,6 @@ func makeTrafficReplay(t *traffic.Traffic, store Store, taskID int64) Tool {
 				"duration_ms": result.DurationMS,
 				"truncated":   result.Truncated,
 				"raw":         mask.start(result.Raw, maxReplay),
-				"data_note":   targetDataNote,
 			}
 			switch {
 			case result.ExchangeID != "":
@@ -632,7 +631,7 @@ func makeTrafficReplay(t *traffic.Traffic, store Store, taskID int64) Tool {
 			if len(dropped) > 0 {
 				out["dropped_headers"] = dropped
 			}
-			return jsonResult(out)
+			return notedResult("raw", out)
 		},
 	}
 }

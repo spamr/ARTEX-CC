@@ -39,7 +39,7 @@ func runJSEndpoints(t *testing.T, ctx context.Context, tr *traffic.Traffic, inpu
 	if err := json.Unmarshal([]byte(r.Content), &out); err != nil {
 		t.Fatal(err)
 	}
-	if out.Note != jsEndpointsNote || out.DataNote != targetDataNote {
+	if out.Note != jsEndpointsNote || out.DataNote != dataNote("endpoints, other_script_hosts and the url of incomplete") {
 		t.Errorf("%s: a note is missing: %s", input, r.Content)
 	}
 	if !strings.Contains(r.Content, `"endpoints":[`) {

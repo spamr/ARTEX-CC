@@ -132,6 +132,9 @@ func makeLeaseStatus(store Store, explorationID int64) Tool {
 			if othersLive > 0 {
 				out["advice"] = "another holder has a live claim here: pick other work or stay read-only on this host"
 			}
+			if len(changes) > 0 {
+				return notedResult("unrestored_target_changes", out)
+			}
 			return jsonResult(out)
 		},
 	}

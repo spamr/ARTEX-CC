@@ -105,11 +105,14 @@ func makeStartIntent(store Store, explorationID int64) Tool {
 			if len(extra) == 0 {
 				return textResult(msg), nil
 			}
-			b, err := json.Marshal(extra)
-			if err != nil {
-				return errResult(err.Error()), nil
+			r, err := jsonResult(extra)
+			if extra["inherited_target_changes"] != nil || extra["adopted_changes"] != nil {
+				r, err = notedResult("inherited_target_changes and adopted_changes", extra)
 			}
-			return textResult(msg + "\n" + string(b)), nil
+			if err != nil || r.IsError {
+				return r, err
+			}
+			return textResult(msg + "\n" + r.Content), nil
 		},
 	}
 }

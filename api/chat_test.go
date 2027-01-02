@@ -1022,9 +1022,11 @@ func TestFlattenContent_Array(t *testing.T) {
 		t.Fatalf("want 'hello world', got %q", got)
 	}
 	// Without its note, the chat shows the result of list_findings as JSON.
-	raw, _ = json.Marshal([]map[string]string{{"text": `[{"id":1}]`}, {"text": tools.BlockDataNote}})
-	if got := flattenContent(raw); got != `[{"id":1}]` {
-		t.Errorf("list with its note = %q", got)
+	for _, note := range []string{tools.BlockDataNote, tools.TimelineDataNote} {
+		raw, _ = json.Marshal([]map[string]string{{"text": `[{"id":1}]`}, {"text": note}})
+		if got := flattenContent(raw); got != `[{"id":1}]` {
+			t.Errorf("result with its note = %q", got)
+		}
 	}
 }
 

@@ -82,6 +82,9 @@ func TestHandlerAppendsWrapupNotice(t *testing.T) {
 	fail := makeHandlerWithNotifier(tools.Tool{Name: "boom", Run: func(context.Context, json.RawMessage) (tools.Result, error) {
 		return tools.Result{Content: "bad input", IsError: true}, nil
 	}}, nil, cache, nil)
+	noted := makeHandlerWithNotifier(tools.Tool{Name: "list", Run: func(context.Context, json.RawMessage) (tools.Result, error) {
+		return tools.Result{Content: "[]", Note: tools.BlockDataNote}, nil
+	}}, nil, cache, nil)
 	call := func(h server.ToolHandlerFunc) *mcp.CallToolResult {
 		res, err := h(context.Background(), mcp.CallToolRequest{})
 		if err != nil {
@@ -99,6 +102,9 @@ func TestHandlerAppendsWrapupNotice(t *testing.T) {
 		got := resultTexts(t, call(ok))
 		if len(got) != 2 || got[0] != "pong" || got[1] != tools.WrapupNotice(level) {
 			t.Errorf("at %s: %q", level, got)
+		}
+		if got := resultTexts(t, call(noted)); len(got) != 3 || got[1] != tools.BlockDataNote || got[2] != tools.WrapupNotice(level) {
+			t.Errorf("result with a note at %s: %q", level, got)
 		}
 		res := call(fail)
 		if got := resultTexts(t, res); !res.IsError || len(got) != 2 || got[1] != tools.WrapupNotice(level) {

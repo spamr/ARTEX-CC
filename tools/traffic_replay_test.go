@@ -439,6 +439,7 @@ func TestTrafficReplayReturnsItsExchange(t *testing.T) {
 	replay := func() (out struct {
 		ExchangeID  *string `json:"exchange_id"`
 		NotRecorded *string `json:"not_recorded"`
+		DataNote    string  `json:"data_note"`
 	}) {
 		t.Helper()
 		if err := json.Unmarshal([]byte(call("traffic_replay", `{"id":"a"}`)), &out); err != nil {
@@ -456,6 +457,9 @@ func TestTrafficReplayReturnsItsExchange(t *testing.T) {
 	}
 	if out = replay(); out.ExchangeID != nil || out.NotRecorded == nil || *out.NotRecorded != replayNotRecorded {
 		t.Errorf("unrecorded replay: exchange_id %v, not_recorded %v", out.ExchangeID, out.NotRecorded)
+	}
+	if out.DataNote != dataNote("raw") {
+		t.Errorf("data_note = %q", out.DataNote)
 	}
 
 	// An answer that cannot be shown was recorded all the same.

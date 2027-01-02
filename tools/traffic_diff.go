@@ -67,7 +67,7 @@ func makeTrafficDiff(t *traffic.Traffic) Tool {
 			if err != nil {
 				return errResult("compare exchanges: " + err.Error()), nil
 			}
-			return jsonResult(diffResult(d, mask))
+			return notedResult("baseline, comparison, request_differences, credentials_* and json_differences", diffResult(d, mask))
 		},
 	}
 }
@@ -107,7 +107,6 @@ func diffResult(d *traffic.Diff, mask pageMask) map[string]any {
 		"credentials": d.Credentials,
 		"bodies":      d.Bodies,
 		"note":        trafficDiffNote,
-		"data_note":   targetDataNote,
 	}
 	names(out, "request_differences", d.RequestDiffers)
 	names(out, "credentials_differ", d.CredentialsDiffer)

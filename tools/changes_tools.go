@@ -168,8 +168,8 @@ func makeListChanges(store Store, taskID, explorationID int64) Tool {
 			if truncated {
 				out["note"] = "more changes pending; call list_changes again with this cursor"
 			}
-			if grouped["findings"] != nil || grouped["facts"] != nil || grouped["assets"] != nil {
-				return notedResult("findings, facts and assets", out)
+			if grouped["findings"] != nil || grouped["facts"] != nil || grouped["assets"] != nil || len(unrestored) > 0 {
+				return notedResult("findings, facts, assets and unrestored_target_changes", out)
 			}
 			return jsonResult(out)
 		},

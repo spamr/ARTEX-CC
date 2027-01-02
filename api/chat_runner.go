@@ -1653,9 +1653,9 @@ func flattenContent(raw json.RawMessage) string {
 	}
 	var b bytes.Buffer
 	for _, p := range parts {
-		// A note for the model, which would keep the page from showing the
-		// result before it as JSON.
-		if p.Text != tools.BlockDataNote {
+		// Notes for the model, which would keep the page from showing a result
+		// before them as JSON.
+		if p.Text != tools.BlockDataNote && p.Text != tools.TimelineDataNote {
 			b.WriteString(p.Text)
 		}
 	}

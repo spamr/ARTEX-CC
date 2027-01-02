@@ -76,7 +76,6 @@ func makeTrafficJSEndpoints(t *traffic.Traffic) Tool {
 				"total":        total,
 				"endpoints":    page,
 				"note":         jsEndpointsNote,
-				"data_note":    targetDataNote,
 			}
 			if to < total {
 				out["next_offset"] = to
@@ -90,7 +89,7 @@ func makeTrafficJSEndpoints(t *traffic.Traffic) Tool {
 			if w := jsEndpointWarnings(rep); len(w) > 0 {
 				out["warnings"] = w
 			}
-			return jsonResult(out)
+			return notedResult("endpoints, other_script_hosts and the url of incomplete", out)
 		},
 	}
 }

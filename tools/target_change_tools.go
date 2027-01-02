@@ -282,6 +282,7 @@ func makeRecordTargetChange(store Store, explorationID int64) Tool {
 					"do not use your own backup as the baseline. Coordinate with the other holders and restore to the baseline, "+
 					"then call record_target_restore with the fingerprint you observe.",
 					len(rec.Existing), c.Target, c.Resource, who, c.Baseline, c.BaselineChangeID)
+				return notedResult("existing_changes and baseline, also as quoted in warning,", out)
 			}
 			return jsonResult(out)
 		},
@@ -341,7 +342,7 @@ func makeRecordTargetRestore(store Store, explorationID int64) Tool {
 			if identityErr != "" {
 				out["identity_error"] = identityErr
 			}
-			return jsonResult(out)
+			return notedResult("the baseline, baseline_backup and previous_observed of results, also as quoted in message,", out)
 		},
 	}
 }

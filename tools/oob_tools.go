@@ -253,7 +253,6 @@ func makeOOBInteractions(store Store, src OOBSource, taskID int64) Tool {
 			out := map[string]any{
 				"interactions": list,
 				"count":        len(list),
-				"data_note":    targetDataNote,
 			}
 			if cursor > 0 {
 				out["next_cursor"] = cursor
@@ -264,7 +263,7 @@ func makeOOBInteractions(store Store, src OOBSource, taskID int64) Tool {
 			if len(warnings) > 0 {
 				out["warnings"] = warnings
 			}
-			return jsonResult(out)
+			return notedResult("interactions", out)
 		},
 	}
 }

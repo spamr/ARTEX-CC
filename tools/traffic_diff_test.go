@@ -104,7 +104,7 @@ func TestTrafficDiffOfReplays(t *testing.T) {
 	alice, bob, nobody := send("/any", `{}`), send("/any", `{"cookie":"sid=bob"}`), send("/any", `{"Cookie":""}`)
 	out, raw := runDiff(t, reg, alice, bob)
 	if out.Requests != "same_except_credentials" || out.Credentials != "different" || !slices.Equal(out.Differ, []string{"cookie sid"}) || out.Bodies != "identical" || out.Warnings != nil ||
-		out.Baseline.ID != alice || out.Comparison.ID != bob || out.Baseline.URL != target.URL+"/any" || out.Baseline.Bytes == nil || *out.Baseline.Bytes != 35 || out.Note == "" || out.DataNote != targetDataNote {
+		out.Baseline.ID != alice || out.Comparison.ID != bob || out.Baseline.URL != target.URL+"/any" || out.Baseline.Bytes == nil || *out.Baseline.Bytes != 35 || out.Note == "" || out.DataNote != dataNote("baseline, comparison, request_differences, credentials_* and json_differences") {
 		t.Errorf("as another account: %s", raw)
 	}
 	out, raw = runDiff(t, reg, alice, send("/any", `{"cookie":"sid=alice; sid=bob"}`))
