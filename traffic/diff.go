@@ -99,6 +99,7 @@ type diffExchange struct {
 	rewritten        bool
 	cut              bool // the response body is not whole
 	lost             bool // only the method and address of the request were kept
+	requestMessages  bool // req_len counts WebSocket messages, not a body
 }
 
 // diffBody is a stored body, without data when gap says why.
@@ -144,11 +145,20 @@ func (t *Traffic) Diff(ctx context.Context, baseline, comparison string) (*Diff,
 
 func readDiffExchange(e EvidenceExchange) (diffExchange, error) {
 	x := diffExchange{DiffSide: DiffSide{ExchangeID: e.ID, Method: e.Method, URL: withoutValues(e.URL), Status: e.Status, ContentType: e.ContentType}, address: e.URL}
+	websocket := x.Status == http.StatusSwitchingProtocols || strings.EqualFold(x.ContentType, "websocket")
+	reqLen, respLen := e.ReqLen, e.RespLen
+	if websocket {
+		reqLen = -1
+		x.requestMessages = e.ReqLen > 0
+	}
+	if x.streams() {
+		respLen = -1
+	}
 	var err error
-	if x.request, err = readDiffBody(e.Request, e.ReqLen, e.ReqHash); err != nil {
+	if x.request, err = readDiffBody(e.Request, reqLen, e.ReqHash); err != nil {
 		return x, err
 	}
-	if x.response, err = readDiffBody(e.Response, e.RespLen, e.RespHash); err != nil {
+	if x.response, err = readDiffBody(e.Response, respLen, e.RespHash); err != nil {
 		return x, err
 	}
 	x.lost = strings.Contains(e.ReqHead, "\n"+unavailableMarker)
@@ -170,7 +180,7 @@ func readDiffExchange(e EvidenceExchange) (diffExchange, error) {
 	if x.request.gap == "" && len(x.request.data) == 0 && announcesBody(reqHeaders) {
 		x.request.gap = noBody
 	}
-	if x.response.gap == "" && len(x.response.data) == 0 && e.Method != http.MethodHead && announcesBody(x.respHeaders) {
+	if x.response.gap == "" && len(x.response.data) == 0 && e.Method != http.MethodHead && !x.streams() && announcesBody(x.respHeaders) {
 		x.response.gap = noBody
 	}
 	x.Location = withoutValues(findHeaderValue(x.respHeaders, "Location"))
@@ -178,8 +188,8 @@ func readDiffExchange(e EvidenceExchange) (diffExchange, error) {
 	return x, nil
 }
 
-// readDiffBody reads a body of size bytes. The store holds less of it when
-// writing it to the blob store failed.
+// readDiffBody reads a body of size bytes, or any length when size is negative.
+// The store holds less of it when writing it to the blob store failed.
 func readDiffBody(r io.Reader, size int64, hash string) (diffBody, error) {
 	data, err := io.ReadAll(io.LimitReader(r, maxDiffBody+1))
 	switch {
@@ -187,7 +197,7 @@ func readDiffBody(r io.Reader, size int64, hash string) (diffBody, error) {
 		return diffBody{}, err
 	case len(data) > maxDiffBody:
 		return diffBody{hash: hash, gap: fmt.Sprintf("it is larger than %d MiB", maxDiffBody>>20)}, nil
-	case int64(len(data)) < size:
+	case size >= 0 && int64(len(data)) < size:
 		return diffBody{gap: fmt.Sprintf("only the first %d of %d bytes are in the traffic store", len(data), size)}, nil
 	}
 	return diffBody{data: data, hash: hash}, nil
@@ -367,13 +377,18 @@ func (d *Diff) compareRequests(a, b *diffExchange) {
 		differs = append([]string{"method"}, differs...)
 	}
 	d.RequestDiffers = append(differs, d.RequestDiffers...)
+	for _, x := range []*diffExchange{a, b} {
+		if x.requestMessages {
+			d.Unknown = append(d.Unknown, fmt.Sprintf("The request messages of exchange %s were not compared: read both with traffic_messages.", x.ExchangeID))
+		}
+	}
 	known := len(d.Unknown) == 0
 	if !sameStored(a.request, b.request) {
 		if gap := a.request.gap + b.request.gap; gap == "" {
 			d.RequestDiffers = append(d.RequestDiffers, "body")
 		} else {
 			known = false
-			d.gaps("request", a.ExchangeID, a.request.gap, b.ExchangeID, b.request.gap)
+			d.gaps("request", a.ExchangeID, a.request.gap, false, b.ExchangeID, b.request.gap, false)
 		}
 	}
 	switch {
@@ -387,11 +402,19 @@ func (d *Diff) compareRequests(a, b *diffExchange) {
 	}
 }
 
-func (d *Diff) gaps(what, idA, gapA, idB, gapB string) {
-	for _, g := range [][2]string{{idA, gapA}, {idB, gapB}} {
-		if g[1] != "" {
-			d.Unknown = append(d.Unknown, fmt.Sprintf("The %s body of exchange %s was not compared: %s.", what, g[0], g[1]))
+func (d *Diff) gaps(what, idA, gapA string, streamA bool, idB, gapB string, streamB bool) {
+	for _, g := range []struct {
+		id, gap string
+		stream  bool
+	}{{idA, gapA, streamA}, {idB, gapB, streamB}} {
+		if g.gap == "" {
+			continue
 		}
+		if g.stream {
+			d.Unknown = append(d.Unknown, fmt.Sprintf("The %s messages of exchange %s were not compared: %s.", what, g.id, g.gap))
+			continue
+		}
+		d.Unknown = append(d.Unknown, fmt.Sprintf("The %s body of exchange %s was not compared: %s.", what, g.id, g.gap))
 	}
 }
 
@@ -510,7 +533,7 @@ func (d *Diff) compareResponses(a, b *diffExchange) {
 	case stored && !a.partial() && !b.partial() && !a.cut && !b.cut:
 		d.Bodies = BodiesIdentical
 	case gapA+gapB != "":
-		d.gaps("response", a.ExchangeID, gapA, b.ExchangeID, gapB)
+		d.gaps("response", a.ExchangeID, gapA, a.streams(), b.ExchangeID, gapB, b.streams())
 	case bytes.Equal(x, y):
 		d.Bodies = BodiesIdentical
 	default:
