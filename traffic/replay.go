@@ -18,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -215,7 +216,8 @@ type ReplayHeader struct {
 
 // WholeRequest returns the request of exchange id as Get does, but with all of a
 // body that Get shows only the start of. It fails when the store does not hold
-// the body as it was recorded, and when the body is too large for Replay.
+// the body as it was recorded, when the record never had it, as an imported one
+// can, and when the body is too large for Replay.
 func (t *Traffic) WholeRequest(id string) (string, error) {
 	var head, blob sql.NullString
 	var body []byte
@@ -256,6 +258,13 @@ FROM exchanges e LEFT JOIN exchange_bodies b ON b.id=e.id WHERE e.id=?`, id).Sca
 	}
 	if !whole || len(body) != size {
 		return "", fmt.Errorf("the traffic store does not hold all %d bytes of the body as they were recorded", size)
+	}
+	if strings.Contains(head.String, "\n"+unavailableMarker) {
+		return "", errors.New("the headers and body of the original request were not recorded")
+	}
+	_, headers := parseStoredRequestHead(head.String)
+	if n, err := strconv.ParseInt(strings.TrimSpace(findHeaderValue(headers, "Content-Length")), 10, 64); err == nil && n != int64(size) {
+		return "", fmt.Errorf("the record has a body of %d bytes, but its Content-Length is %d", size, n)
 	}
 	return head.String + "\n" + string(body), nil
 }
