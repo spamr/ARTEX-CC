@@ -1924,12 +1924,14 @@ func (t *Traffic) Page(ctx context.Context, f PageQuery, page, size int) (rows [
 	if err != nil {
 		return nil, 0, err
 	}
+	col := "ts"
+	if by := strings.ToLower(strings.TrimSpace(f.Sort)); by != "" {
+		if col = sortColumns[by]; col == "" {
+			return nil, 0, fmt.Errorf("%w: sort %q is not ts, status or resp_len", ErrFilter, f.Sort)
+		}
+	}
 	if err = t.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM exchanges`+where, args...).Scan(&total); err != nil {
 		return nil, 0, err
-	}
-	col := sortColumns[strings.ToLower(strings.TrimSpace(f.Sort))]
-	if col == "" {
-		col = "ts"
 	}
 	dir := "DESC"
 	if strings.EqualFold(strings.TrimSpace(f.Order), "asc") {

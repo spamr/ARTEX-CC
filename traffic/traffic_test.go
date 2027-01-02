@@ -351,7 +351,7 @@ func TestPageHostPortAndDefaultPort(t *testing.T) {
 		{"https://MIXED.example.com/", []string{"caps"}},
 		{"shop.example.com", []string{"alt", "plain", "tls"}},
 	} {
-		rows, _, err := tr.Page(t.Context(), PageQuery{Host: tc.host, RespMin: -1, RespMax: -1, Sort: "id"}, 0, 50)
+		rows, _, err := tr.Page(t.Context(), PageQuery{Host: tc.host, RespMin: -1, RespMax: -1}, 0, 50)
 		if err != nil {
 			t.Fatal(err)
 		}

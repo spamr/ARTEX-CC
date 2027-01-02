@@ -193,12 +193,14 @@ func TestHandleTraffic_FilterThatCannotBeApplied(t *testing.T) {
 		"/api/traffic?resp_min=1k":      "resp_min",
 		"/api/traffic?resp_max=-5":      "resp_max",
 		"/api/traffic?since=14:05":      "since must be an RFC 3339 time",
+		"/api/traffic?sort=size":        "sort",
 		"/api/traffic/streams?tag=x":    "tag",
 		"/api/traffic/streams?port=ssh": "port",
 		"/api/traffic/streams?port=0":   "port",
 		"/api/traffic?body=密码箱&status=4XX&tag=Valid&resp_min=0&resp_max=10": "",
 		"/api/traffic?until=2026-01-01T12:00:00+02:00":                      "until must be an RFC 3339 time", // the plus sign is not escaped
 		"/api/traffic?q=id":            "",
+		"/api/traffic?sort=resp_len":   "",
 		"/api/traffic/streams?port=22": "",
 	} {
 		rec := httptest.NewRecorder()

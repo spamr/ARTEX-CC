@@ -59,6 +59,14 @@ describe('Traffic', () => {
     await waitFor(() => expect(screen.queryByRole('region', { name: 'Exchange details' })).not.toBeInTheDocument())
   })
 
+  it.each([['Time', 'ts'], ['Status', 'status'], ['Size', 'resp_len']])('sorts by %s', async (label, column) => {
+    const fetchMock = stubTraffic(() => new Response('{}', { status: 200 }))
+    const user = userEvent.setup()
+    renderTraffic()
+    await user.click(await screen.findByRole('button', { name: label }))
+    await waitFor(() => expect(fetchMock.mock.calls.some(([url]) => String(url).includes(`sort=${column}&order=desc`))).toBe(true))
+  })
+
   it('stops a search whose filter has changed', async () => {
     const signals: AbortSignal[] = []
     vi.stubGlobal('fetch', vi.fn((_: RequestInfo | URL, init?: RequestInit) => {

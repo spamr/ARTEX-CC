@@ -329,14 +329,14 @@ function Exchanges(detailHeight: DetailHeight) {
           <Table>
             <TableHeader>
               <TableRow>
-                <SortHead label="Time" dir={sortDir('time')} onToggle={() => toggleSort('time')} className="hidden w-20 md:table-cell md:pl-6" />
+                <SortHead label="Time" dir={sortDir('ts')} onToggle={() => toggleSort('ts')} className="hidden w-20 md:table-cell md:pl-6" />
                 <TableHead className="w-16 max-md:pl-3">Method</TableHead>
                 <SortHead label="Status" dir={sortDir('status')} onToggle={() => toggleSort('status')} className="w-18" />
                 <TableHead className="hidden md:table-cell">Host</TableHead>
                 <TableHead className="w-full">URL</TableHead>
                 <TableHead className="hidden lg:table-cell">Type</TableHead>
                 <TableHead className="hidden md:table-cell">Tag</TableHead>
-                <SortHead label="Size" dir={sortDir('size')} onToggle={() => toggleSort('size')} className="hidden w-18 pr-3 text-right sm:table-cell md:pr-6" />
+                <SortHead label="Size" dir={sortDir('resp_len')} onToggle={() => toggleSort('resp_len')} className="hidden w-18 pr-3 text-right sm:table-cell md:pr-6" />
               </TableRow>
             </TableHeader>
             <TableBody>
