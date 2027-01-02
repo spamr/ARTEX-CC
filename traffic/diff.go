@@ -78,6 +78,7 @@ type Diff struct {
 	Credentials       string
 	CredentialsDiffer []string
 	CredentialsSame   []string
+	CredentialsShared []string // where the same login value stands in both, apart from CredentialsSame
 
 	Bodies       string
 	Fields       []DiffField
@@ -283,27 +284,96 @@ var diffIgnored = map[string]bool{
 	"proxy-connection": true, "sec-websocket-key": true, "te": true, "trailer": true, "transfer-encoding": true,
 }
 
-// loginHeader reports whether a header, in lower case, may say who sends a
-// request.
-func loginHeader(name string) bool {
+// loginName reports whether a header or cookie, in lower case, may say who sends
+// a request. Of names that end in token or key only those of loginParams do: an
+// unknown one can be the next page or the object.
+func loginName(name string) bool {
 	if strings.Contains(name, "idempotency") || strings.Contains(name, "cache") {
 		return false
 	}
-	return credentialHeader(name) || slices.ContainsFunc([]string{"session", "csrf", "xsrf", "jwt"}, func(s string) bool { return strings.Contains(name, s) })
+	// An author is not who sends the request.
+	name = strings.NewReplacer("authoriz", "authoriz", "authoris", "authoris", "author", "writer").Replace(name)
+	if credentialWord(name) || slices.ContainsFunc([]string{"session", "csrf", "xsrf", "jwt"}, func(s string) bool { return strings.Contains(name, s) }) {
+		return true
+	}
+	if strings.HasSuffix(name, ".idtoken") || strings.HasSuffix(name, ".accesstoken") || strings.HasSuffix(name, ".refreshtoken") { // Cognito
+		return true
+	}
+	for _, prefix := range []string{"x-", "__host-", "__secure-"} {
+		name = strings.TrimPrefix(name, prefix)
+	}
+	words := strings.FieldsFunc(name, func(r rune) bool { return r == '-' || r == '_' || r == '.' })
+	return loginParam(name) || loginParam(strings.Join(words[max(0, len(words)-2):], ""))
+}
+
+// unknownToken reports whether a header or cookie, in lower case, is named as a
+// token or key that loginName does not know. With another value in each request it
+// is better shown as a difference. With the same one it can be the login of both.
+func unknownToken(name string) bool {
+	return !loginName(name) && (strings.HasSuffix(name, "token") || strings.HasSuffix(name, "key")) &&
+		!strings.Contains(name, "idempotency") && !strings.Contains(name, "cache")
 }
 
 // loginParams are the query parameters that carry a login, in lower case and
-// without - and _. Other tokens can be the next page or the object.
+// without - and _, and the last two words of headers and cookies that do. Other
+// tokens can be the next page or the object.
 var loginParams = map[string]bool{
-	"accesstoken": true, "apikey": true, "apitoken": true, "auth": true, "authkey": true, "authorization": true, "authtoken": true,
-	"authenticitytoken": true, "csrf": true, "csrftoken": true, "idtoken": true, "jsessionid": true, "jwt": true, "oauthtoken": true,
-	"phpsessid": true, "privatetoken": true, "refreshtoken": true, "session": true, "sessionid": true, "sessiontoken": true, "sid": true,
-	"sig": true, "signature": true, "token": true, "usertoken": true, "xamzcredential": true, "xamzsecuritytoken": true,
-	"xamzsignature": true, "xsrftoken": true,
+	"accesskey": true, "accesstoken": true, "admintoken": true, "antiforgerytoken": true, "apikey": true, "apitoken": true,
+	"auth": true, "authenticitytoken": true, "authkey": true, "authorization": true, "authtoken": true, "bearertoken": true,
+	"cftoken": true, "connect.sid": true, "consultoken": true, "csrf": true, "csrftoken": true, "functionskey": true, "gitlabtoken": true, "idtoken": true,
+	"jobtoken": true, "jsessionid": true, "jwt": true, "logintoken": true, "ltpatoken": true, "ltpatoken2": true, "masterkey": true, "oauthtoken": true, "phpsessid": true,
+	"privatetoken": true, "refreshtoken": true, "remembertoken": true, "requestverificationtoken": true, "securitytoken": true,
+	"servicetoken": true, "session": true, "sessionid": true, "sessiontoken": true, "sid": true, "sig": true, "signature": true, "ssotoken": true,
+	"subscriptionkey": true, "token": true, "usertoken": true, "vaulttoken": true, "xamzcredential": true,
+	"xamzsecuritytoken": true, "xamzsignature": true, "xsrftoken": true,
 }
 
 func loginParam(name string) bool {
 	return loginParams[strings.NewReplacer("-", "", "_", "").Replace(strings.ToLower(name))]
+}
+
+// heldLogin is where a request has a value.
+type heldLogin struct {
+	place string
+	login bool // the place has the name of a login, and is not just any cookie
+}
+
+// antiForgery are the names of tokens against CSRF, which do not say who sends a
+// request.
+var antiForgery = regexp.MustCompile(`(?i)csrf|xsrf|request-?verification|anti-?forgery|authenticity`)
+
+// loginValue returns a credential without quotes, escapes and the word before it,
+// such as Bearer, or "" when users have it in common: a short value or a word.
+func loginValue(v string) string {
+	if s, err := url.PathUnescape(v); err == nil {
+		v = s
+	}
+	v = strings.Trim(v, `" `)
+	if words := strings.Fields(v); len(words) == 2 {
+		v = words[1]
+	}
+	if len(v) < 5 || slices.Contains([]string{"false", "undefined", "anonymous", "guest", "default"}, strings.ToLower(v)) {
+		return ""
+	}
+	return v
+}
+
+// sharedLogins names the places of the values that both requests have, when at
+// least one of the two places has the name of a login.
+func sharedLogins(a, b map[string]heldLogin) []string {
+	var out []string
+	for v, x := range a {
+		y, ok := b[v]
+		switch {
+		case !ok || !x.login && !y.login:
+		case x.place == y.place:
+			out = append(out, x.place)
+		default:
+			out = append(out, x.place+" (baseline) and "+y.place+" (comparison)")
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
 }
 
 func (d *Diff) compareRequests(a, b *diffExchange) {
@@ -317,7 +387,17 @@ func (d *Diff) compareRequests(a, b *diffExchange) {
 		return
 	}
 	hasLogin := [2]bool{}
-	note := func(name string, x, y []string) {
+	held := [2]map[string]heldLogin{{}, {}}
+	hold := func(name string, login bool, x, y []string) {
+		for i, values := range [][]string{x, y} {
+			for _, v := range values {
+				if v = loginValue(v); v != "" && !antiForgery.MatchString(name) && !held[i][v].login {
+					held[i][v] = heldLogin{name, login}
+				}
+			}
+		}
+	}
+	note := func(name string, login bool, x, y []string) {
 		inX, inY := strings.Join(x, "") != "", strings.Join(y, "") != ""
 		hasLogin[0] = hasLogin[0] || inX
 		hasLogin[1] = hasLogin[1] || inY
@@ -327,28 +407,46 @@ func (d *Diff) compareRequests(a, b *diffExchange) {
 			d.CredentialsSame = append(d.CredentialsSame, name)
 		default:
 			d.CredentialsDiffer = append(d.CredentialsDiffer, name+oneSided(inX, inY))
+			hold(name, login, x, y)
+		}
+	}
+	other := func(name string, token bool, x, y []string) {
+		if token {
+			hold(name, false, x, y)
+		}
+		if !slices.Equal(x, y) {
+			d.RequestDiffers = append(d.RequestDiffers, name+oneSided(x != nil, y != nil))
 		}
 	}
 	for _, name := range bothKeys(a.headers, b.headers) {
-		x, y := a.headers[name], b.headers[name]
+		x, y, shown := a.headers[name], b.headers[name], "header "+http.CanonicalHeaderKey(name)
 		switch {
 		case diffIgnored[name]:
-		case loginHeader(name):
-			note("header "+http.CanonicalHeaderKey(name), x, y)
-		case !slices.Equal(x, y):
-			d.RequestDiffers = append(d.RequestDiffers, "header "+http.CanonicalHeaderKey(name)+oneSided(x != nil, y != nil))
+		case loginName(name):
+			note(shown, true, x, y)
+		case unknownToken(name) && slices.Equal(x, y):
+			note(shown, false, x, y)
+		default:
+			other(shown, unknownToken(name), x, y)
 		}
 	}
 	for _, name := range bothKeys(a.cookies, b.cookies) {
-		note("cookie "+name, a.cookies[name], b.cookies[name])
+		// Any cookie can be the session.
+		x, y, lower := a.cookies[name], b.cookies[name], strings.ToLower(name)
+		if unknownToken(lower) && !slices.Equal(x, y) {
+			other("cookie "+name, true, x, y)
+		} else {
+			note("cookie "+name, loginName(lower), x, y)
+		}
 	}
 	p, q := queryOf(a.address), queryOf(b.address)
 	for _, name := range bothKeys(p, q) {
 		if loginParam(name) {
-			note("query parameter "+name, p[name], q[name])
+			note("query parameter "+name, true, p[name], q[name])
 		}
 	}
-	note("login in the address", userOf(a.address), userOf(b.address))
+	note("login in the address", true, userOf(a.address), userOf(b.address))
+	d.CredentialsShared = sharedLogins(held[0], held[1])
 	switch {
 	case a.rewritten || b.rewritten:
 	case !hasLogin[0] && !hasLogin[1]:
