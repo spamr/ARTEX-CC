@@ -2,10 +2,13 @@ package traffic
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"database/sql"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -13,6 +16,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -20,6 +24,7 @@ import (
 	"time"
 
 	mproxy "github.com/lqqyt2423/go-mitmproxy/proxy"
+	"golang.org/x/net/http/httpguts"
 )
 
 // Replay sends an edited HTTP request through the local recording proxy, so the
@@ -79,9 +84,9 @@ func (f *replayFlight) finished() {
 
 // exchange returns the id of the recorded exchange, "" when there is none. Of a
 // stream the client read whole, it waits for the last event to be recorded too.
-// pending reports that f.wait or ctx ran out first: the exchange, or with an id
-// some of its events, can still follow. Call it only once the answer arrived or
-// failed.
+// pending reports that the exchange, or with an id some of its events, can
+// still follow: f.wait or ctx ran out first, or the client read only a part.
+// Call it only once the answer arrived or failed.
 func (f *replayFlight) exchange(ctx context.Context, whole bool) (id string, pending bool) {
 	if !f.stream.Load() {
 		select {
@@ -103,7 +108,16 @@ func (f *replayFlight) exchange(ctx context.Context, whole bool) (id string, pen
 			return "", true
 		}
 	}
-	if whole && id != "" {
+	if id == "" {
+		return id, false
+	}
+	if !whole {
+		select {
+		case <-f.ended:
+		default:
+			pending = true
+		}
+	} else {
 		select {
 		case <-f.ended:
 		case <-ctx.Done():
@@ -199,6 +213,53 @@ type ReplayHeader struct {
 	Value string `json:"value"`
 }
 
+// WholeRequest returns the request of exchange id as Get does, but with all of a
+// body that Get shows only the start of. It fails when the store does not hold
+// the body as it was recorded, and when the body is too large for Replay.
+func (t *Traffic) WholeRequest(id string) (string, error) {
+	var head, blob sql.NullString
+	var body []byte
+	var size int
+	var legacy string
+	err := t.db.QueryRow(`SELECT b.req_head,b.req_body,b.req_blob,e.req_len,e.path
+FROM exchanges e LEFT JOIN exchange_bodies b ON b.id=e.id WHERE e.id=?`, id).Scan(&head, &body, &blob, &size, &legacy)
+	if err != nil {
+		return "", err
+	}
+	if head.Valid && len(body) == 0 && blob.String == "" {
+		// spill keeps at least the start of any body, so there was none: req_len
+		// then counts the messages a WebSocket client sent.
+		size = 0
+	}
+	if size > maxReplayBody {
+		return "", fmt.Errorf("%w: body is %d bytes, over the %d-byte limit", ErrReplayTooLarge, size, maxReplayBody)
+	}
+	if !head.Valid { // recorded before bodies moved into SQLite
+		raw, err := os.ReadFile(filepath.Join(t.dir, legacy, "request.http"))
+		if err != nil {
+			return "", fmt.Errorf("read the recorded request: %w", err)
+		}
+		start, rest, _ := bytes.Cut(raw, []byte("\n\n"))
+		head.String, body = string(start)+"\n", rest
+	}
+	whole := true
+	if blob.String != "" {
+		f, _, err := t.Blob(blob.String)
+		if err != nil {
+			return "", fmt.Errorf("read the recorded body of %d bytes: %w", size, err)
+		}
+		defer f.Close()
+		if body, err = io.ReadAll(io.LimitReader(f, int64(size))); err != nil {
+			return "", fmt.Errorf("read the recorded body of %d bytes: %w", size, err)
+		}
+		whole = fmt.Sprintf("%x", sha256.Sum256(body)) == blob.String
+	}
+	if !whole || len(body) != size {
+		return "", fmt.Errorf("the traffic store does not hold all %d bytes of the body as they were recorded", size)
+	}
+	return head.String + "\n" + string(body), nil
+}
+
 // ReplayRequest is the edited request to send.
 type ReplayRequest struct {
 	Method     string
@@ -242,21 +303,26 @@ var replayDropped = map[string]bool{
 	http.CanonicalHeaderKey(replayNonceHeader): true,
 }
 
-// RecordedScheme returns "http" or "https" from the URL exchange id was
-// recorded with, or "" when the record has no usable one.
-func (t *Traffic) RecordedScheme(id string) (string, error) {
+// RecordedOrigin returns "http" or "https" and the host with any port from the
+// URL exchange id was recorded with, each "" when the record has no usable one.
+func (t *Traffic) RecordedOrigin(id string) (scheme, host string, err error) {
 	var recorded string
 	if err := t.db.QueryRow(`SELECT COALESCE(url, '') FROM exchanges WHERE id=?`, id).Scan(&recorded); err != nil {
-		return "", err
+		return "", "", err
 	}
-	scheme, _, _ := strings.Cut(recorded, "://")
+	scheme, rest, _ := strings.Cut(recorded, "://")
 	switch strings.ToLower(scheme) {
 	case "http", "ws":
-		return "http", nil
+		scheme = "http"
 	case "https", "wss":
-		return "https", nil
+		scheme = "https"
+	default:
+		return "", "", nil
 	}
-	return "", nil
+	if i := strings.IndexAny(rest, "/?#"); i >= 0 {
+		rest = rest[:i]
+	}
+	return scheme, rest[strings.LastIndexByte(rest, '@')+1:], nil
 }
 
 func replayInvalid(format string, args ...any) error {
@@ -343,16 +409,19 @@ func (t *Traffic) Replay(ctx context.Context, req ReplayRequest) (ReplayResult, 
 			// A protocol upgrade (WebSocket, h2c) cannot be replayed as one request.
 			return ReplayResult{}, replayInvalid("Upgrade requests cannot be replayed")
 		case canonical == "Host":
-			// A Host override is refused because the URL and the destination diverge.
-			// For plain http, net/http puts Request.Host in the absolute-form request
-			// target it sends to the proxy, so the proxy dials the Host value and ignores
-			// the URL host. For https, the CONNECT tunnel stays on the URL host but
-			// go-mitmproxy records the exchange under the inner Host (attacker.ServeHTTP
-			// sets URL.Host from req.Host), so the recorded URL is not the host contacted.
-			// Either way the replay would not do what the URL says; edit the URL instead.
+			// Over https a Host other than the URL's is refused: the CONNECT
+			// tunnel stays on the URL host, but go-mitmproxy records the exchange
+			// under the inner Host (attacker.ServeHTTP sets URL.Host from
+			// req.Host), so the recorded URL is not the host contacted.
 			host = strings.TrimSpace(h.Value)
-			if !strings.EqualFold(host, target.Host) {
-				return ReplayResult{}, replayInvalid("Host %q differs from the URL host %q; the replay would contact or record a different host than the URL says, so edit the URL instead", host, target.Host)
+			if strings.EqualFold(host, target.Host) {
+				continue
+			}
+			if target.Scheme == "https" {
+				return ReplayResult{}, replayInvalid("Host %q differs from the URL host %q; over https the replay would be recorded under another host than the one contacted, so edit the URL instead", host, target.Host)
+			}
+			if host == "" || !httpguts.ValidHostHeader(host) { // net/http would send another
+				return ReplayResult{}, replayInvalid("Host %q is not a valid Host header", host)
 			}
 		case replayDropped[canonical], connectionNamed[canonical]:
 			// recomputed by net/http, or hop-by-hop
@@ -383,6 +452,14 @@ func (t *Traffic) Replay(ctx context.Context, req ReplayRequest) (ReplayResult, 
 	httpReq.Header = header
 	if host != "" {
 		httpReq.Host = host
+		if !strings.EqualFold(host, target.Host) {
+			// net/http otherwise names Host to the proxy as the destination.
+			addr, err := httpguts.PunycodeHostPort(httpReq.URL.Host)
+			if err != nil {
+				return ReplayResult{}, replayInvalid("%v", err)
+			}
+			httpReq.URL.Opaque = "//" + addr + cmp.Or(httpReq.URL.EscapedPath(), "/")
+		}
 	}
 
 	flight := newReplayFlight(req.ApplyRules)

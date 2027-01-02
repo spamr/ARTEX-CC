@@ -80,6 +80,11 @@ func (s *sink) answerFailed(f *mproxy.Flow, err error) {
 type upstreamTransport struct{ http.RoundTripper }
 
 func (t upstreamTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if host, ok := req.Context().Value(sentHostKey{}).(string); ok {
+		r := *req // a RoundTripper must not change its request
+		r.Host = host
+		req = &r
+	}
 	res, err := t.RoundTripper.RoundTrip(req)
 	w, ok := req.Context().Value(answerWatchKey{}).(*answerWatch)
 	if !ok || w.large || errors.Is(err, context.Canceled) { // the client has left

@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -447,11 +448,18 @@ func startHTTPServer(rc runConfig) (string, func(), error) {
 		logFile.Close()
 	}
 
+	// serve opens the port before migrating the database. Any HTTP response,
+	// including the 404 at /, means it has started serving requests.
+	baseURL := "http://" + addr
+	client := &http.Client{
+		Timeout:       time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
 	deadline := time.Now().Add(30 * time.Second)
 	for {
-		conn, err := net.DialTimeout("tcp", addr, time.Second)
+		resp, err := client.Get(baseURL + "/")
 		if err == nil {
-			conn.Close()
+			resp.Body.Close()
 			break
 		}
 		select {
@@ -462,9 +470,9 @@ func startHTTPServer(rc runConfig) (string, func(), error) {
 		}
 		if time.Now().After(deadline) {
 			stop()
-			return "", nil, fmt.Errorf("artex http server did not listen on %s within 30s; see %s", addr, logPath)
+			return "", nil, fmt.Errorf("artex http server did not respond on %s within 30s; see %s", addr, logPath)
 		}
 	}
 	slog.Info("artex http server started", "addr", addr, "log", logPath)
-	return "http://" + addr + "/mcp", stop, nil
+	return baseURL + "/mcp", stop, nil
 }

@@ -136,6 +136,13 @@ func TestDiffRequests(t *testing.T) {
 			RequestsSame, CredentialsNone, nil, nil, nil},
 		{"every kind of login header", diffCase{req: "X-Xsrf: 1\nX-Jwt: 1\nX-Csrf: 1\nX-Cache-Key: 1"}, diffCase{req: "X-Xsrf: 2\nX-Jwt: 2\nX-Csrf: 2\nX-Cache-Key: 1"},
 			RequestsSameButLogin, CredentialsDifferent, nil, []string{"header X-Csrf", "header X-Jwt", "header X-Xsrf"}, nil},
+		{"tokens that are no login", diffCase{req: "Cookie: sid=alice; page_token=1; resourceKey=1\nX-Continuation-Token: 1\nX-Resource-Key: 1\nX-Author-Id: 1"},
+			diffCase{req: "Cookie: sid=bob; page_token=2\nX-Continuation-Token: 2\nX-Resource-Key: 1\nX-Author-Id: 2"},
+			RequestsDifferent, CredentialsDifferent, []string{"header X-Author-Id", "header X-Continuation-Token", "cookie page_token", "cookie resourceKey (only in baseline)"}, []string{"cookie sid"}, []string{"header X-Resource-Key"}},
+		{"tokens that are no login, alike", diffCase{req: "Cookie: page_token=1\nX-Resource-Key: 1"}, diffCase{req: "Cookie: page_token=1\nX-Resource-Key: 1"}, RequestsSame, CredentialsSame, nil, nil, []string{"header X-Resource-Key", "cookie page_token"}},
+		{"an unknown token in both", diffCase{req: "Circle-Token: T\nIdempotency-Key: 1\nCookie: sid=alice; acme_key=K"}, diffCase{req: "Circle-Token: T\nIdempotency-Key: 1\nCookie: sid=bobby; acme_key=K"},
+			RequestsSameButLogin, CredentialsDifferent, nil, []string{"cookie sid"}, []string{"header Circle-Token", "cookie acme_key"}},
+		{"a token cookie that is a login", diffCase{req: "Cookie: Access_Token=1"}, diffCase{req: "Cookie: Access_Token=2"}, RequestsSameButLogin, CredentialsDifferent, nil, []string{"cookie Access_Token"}, nil},
 		{"body of a request left out", diffCase{req: "Content-Length: 5"}, diffCase{body: "hello"}, RequestsUnknown, CredentialsNone, nil, nil, nil},
 		{"escaped path", diffCase{url: "https://app.test/a%2Fb"}, diffCase{url: "https://app.test/a/b"},
 			RequestsDifferent, CredentialsNone, []string{"path"}, nil, nil},
@@ -323,6 +330,41 @@ func TestDiffOfEventStreams(t *testing.T) {
 	}
 }
 
+// The length of a WebSocket's request counts the messages of its client.
+func TestDiffOfWebSockets(t *testing.T) {
+	tr := openTestTraffic(t)
+	record := func(sent int64) string {
+		u, _ := url.Parse("https://ws.test/socket")
+		id, err := tr.recordStreamStart(requestView{method: "GET", url: u, proto: "HTTP/1.1", header: http.Header{}}, responseView{}, "websocket", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tr.finishStream(&streamState{kind: "websocket", id: id, reqBytes: sent, respBytes: 7})
+		return id
+	}
+	quiet, short, long := record(0), record(6), record(maxDiffBody+1)
+	for _, c := range []struct {
+		a, b, requests string
+		unknown        []string
+	}{
+		{quiet, quiet, RequestsSame, nil},
+		{short, short, RequestsUnknown, []string{short, short}},
+		{quiet, long, RequestsUnknown, []string{long}},
+	} {
+		var want []string
+		for _, id := range c.unknown {
+			want = append(want, "The request body of exchange "+id+" was not compared: it is a stream; read both with traffic_messages.")
+		}
+		for _, id := range []string{c.a, c.b} {
+			want = append(want, "The response body of exchange "+id+" was not compared: it is a stream; read both with traffic_messages.")
+		}
+		d, err := tr.Diff(context.Background(), c.a, c.b)
+		if err != nil || d.Requests != c.requests || !slices.Equal(d.Unknown, want) {
+			t.Errorf("requests %s, want %s; unknown %q, want %q (%v)", d.Requests, c.requests, d.Unknown, want, err)
+		}
+	}
+}
+
 // The Host of the address counts when the record has none.
 func TestDiffWithoutHostHeader(t *testing.T) {
 	tr := openTestTraffic(t)
@@ -376,6 +418,65 @@ func TestDiffRewrittenRequest(t *testing.T) {
 			if d.Requests != RequestsUnknown || d.Credentials != credentials || len(d.Unknown) != 1 || !strings.Contains(d.Unknown[0], id) || d.Bodies != BodiesIdentical {
 				t.Errorf("%+v", d)
 			}
+		}
+	}
+}
+
+func TestLoginName(t *testing.T) {
+	for name, want := range map[bool]string{
+		true: "authorization proxy-authorization x-api-key x-auth-token x-access-token x-csrf-token x-xsrf-token csrftoken private-token x-amz-security-token x-token token sid x-sid " +
+			"x-goog-api-key x-mbx-apikey x-shopify-access-token x-vault-token ocp-apim-subscription-key x-functions-key x-auth-email x-client-secret " +
+			"x-session-id authorisation x-authenticated-user x-metabase-session requestverificationtoken request-verification-token __requestverificationtoken " +
+			"__host-token __secure-next-auth.session-token connect.sid phpsessid access_token remember_user_token meteor_login_token sb-abc-auth-token " +
+			"ltpatoken ltpatoken2 cftoken sso_token x-consul-token job-token cognitoidentityserviceprovider.4abc.alice.idtoken cognitoidentityserviceprovider.4abc.alice.accesstoken",
+		false: "x-application-key x-continuation-token x-resource-key x-page-token x-next-token x-sync-token x-partition-key x-device-token x-client-token x-public-key x-acme-token x-account-sid " +
+			"x-author x-author-id x-author-token x-authority idempotency-key x-cache-key page_token pagetoken resource_key x-key key accept lang x-user-id",
+	} {
+		for n := range strings.FieldsSeq(want) {
+			if loginName(n) != name {
+				t.Errorf("loginName(%q) = %v", n, !name)
+			}
+		}
+	}
+}
+
+func TestDiffSharedLogins(t *testing.T) {
+	tr := openTestTraffic(t)
+	const token, other = "T0K9f3a7c1e5+b2d8460", "U0K9f3a7c1e5+b2d8460"
+	query := func(p string) string { return "https://app.test/api/invoices/7?full=1" + p }
+	for _, c := range []struct {
+		name string
+		a, b diffCase
+		want []string
+	}{
+		{"a cookie twice", diffCase{req: "Cookie: sid=alice"}, diffCase{req: "Cookie: sid=alice; sid=bob"}, []string{"cookie sid"}},
+		{"a cookie twice, in the baseline", diffCase{req: "Cookie: sid=bob; sid=alice"}, diffCase{req: "Cookie: sid=alice"}, []string{"cookie sid"}},
+		{"a cookie twice in both", diffCase{req: "Cookie: sid=alice; sid=bobby"}, diffCase{req: "Cookie: sid=bobby; sid=alice"}, []string{"cookie sid"}},
+		{"moved to a cookie", diffCase{req: "Authorization: Bearer " + token}, diffCase{req: "Cookie: token=" + token}, []string{"header Authorization (baseline) and cookie token (comparison)"}},
+		{"moved to a cookie of any name", diffCase{req: "Cookie: acme=" + token}, diffCase{req: "Authorization: DPoP  " + token}, []string{"cookie acme (baseline) and header Authorization (comparison)"}},
+		{"moved to an unknown token", diffCase{req: "Authorization: Bearer " + token}, diffCase{req: "Cookie: acme_token=" + token}, []string{"header Authorization (baseline) and cookie acme_token (comparison)"}},
+		{"moved from an unknown token", diffCase{req: "Circle-Token: " + token}, diffCase{req: "Authorization: Bearer " + token}, []string{"header Circle-Token (baseline) and header Authorization (comparison)"}},
+		{"quoted and escaped", diffCase{req: "X-Api-Key: " + token}, diffCase{req: `Cookie: acme="Bearer%20` + url.QueryEscape(token) + `"`}, []string{"header X-Api-Key (baseline) and cookie acme (comparison)"}},
+		{"moved to the query", diffCase{req: "Authorization: " + token}, diffCase{url: query("&access_token=" + url.QueryEscape(token))}, []string{"header Authorization (baseline) and query parameter access_token (comparison)"}},
+		{"without its scheme", diffCase{req: "Authorization: Bearer " + token}, diffCase{req: "Authorization: " + token}, []string{"header Authorization"}},
+		{"a cookie with the name of a login first", diffCase{req: "Cookie: acme=" + token + "; sid=" + token + "; zone=" + token}, diffCase{req: "X-Token: " + token}, []string{"cookie sid (baseline) and header X-Token (comparison)"}},
+		{"one of two logins", diffCase{req: "X-Api-Key: " + token + "\nCookie: sid=alice"}, diffCase{req: "X-Token: " + token + "\nCookie: sid=bobby"}, []string{"header X-Api-Key (baseline) and header X-Token (comparison)"}},
+
+		{"two accounts", diffCase{req: "Authorization: Bearer " + token}, diffCase{req: "Authorization: Bearer " + other}, nil},
+		{"no login", diffCase{req: "Authorization: Bearer " + token}, diffCase{}, nil},
+		{"what credentials_same names", diffCase{req: "Cookie: sid=alice; tenant=acme-corp; AWSALB=" + token}, diffCase{req: "Cookie: sid=bobby; tenant=acme-corp; AWSALB=" + token}, nil},
+		{"next page", diffCase{req: "X-Page-Token: " + token}, diffCase{req: "Cookie: page_token=" + token}, nil},
+		{"load balancer", diffCase{req: "Cookie: sid=alice; AWSALB=" + token}, diffCase{req: "Cookie: sid=bobby; AWSALBCORS=" + token}, nil},
+		{"tenant and locale", diffCase{req: "Cookie: sid=alice; tenant=acme-corp; lang=en-US; lang=de-DE"}, diffCase{req: "Cookie: sid=bobby; org=acme-corp; lang=en-US"}, nil},
+		{"CSRF token", diffCase{req: "X-CSRF-Token: " + token}, diffCase{req: "Cookie: csrftoken=" + token}, nil},
+		{"CSRF token of ASP.NET", diffCase{req: "RequestVerificationToken: " + token}, diffCase{req: "Cookie: __RequestVerificationToken=" + token}, nil},
+		{"CSRF token of Rails", diffCase{url: query("&authenticity_token=" + url.QueryEscape(token))}, diffCase{req: "Cookie: acme=" + token}, nil},
+		{"short values", diffCase{req: "X-Auth: 1\nX-Session: true"}, diffCase{req: "Cookie: auth=1; session=true"}, nil},
+		{"words", diffCase{req: "X-Auth: False\nX-Session: undefined\nX-Token: anonymous"}, diffCase{req: "Cookie: auth=False; session=undefined; token=anonymous"}, nil},
+	} {
+		d := diffOf(t, tr, c.a, c.b)
+		if !slices.Equal(d.CredentialsShared, c.want) {
+			t.Errorf("%s: shared %q, want %q", c.name, d.CredentialsShared, c.want)
 		}
 	}
 }

@@ -549,10 +549,11 @@ func (s *Store) BindFindingEvidence(ctx context.Context, taskID, findingID int64
 	return fmt.Errorf("finding %d not found", findingID)
 }
 
-// LiveFinding returns the finding that holds findingID's evidence now: a
-// finding merged into another is followed through merged_into, so a chain of
-// merges ends at the finding that still stands. It returns 0 when taskID has no
-// finding findingID.
+// LiveFinding returns the finding that stands for findingID now: a finding
+// merged into another is followed through merged_into, so a chain of merges
+// ends at the finding that was kept. That one need not hold all the evidence,
+// since a superseded finding keeps its captures. It returns 0 when taskID has
+// no finding findingID.
 func (s *Store) LiveFinding(ctx context.Context, taskID, findingID int64) (int64, error) {
 	seen := make(map[int64]bool, 4)
 	for findingID != 0 {
@@ -849,14 +850,24 @@ func (s *Store) mergeFindings(ctx context.Context, taskID, primaryID int64, seco
 			merging = append(merging, secID)
 		}
 	}
-	if err := checkPreLeadCapturesTx(ctx, tx, primary, merging); err != nil {
+	// The primary's node too: it takes the goal proofs and a location below, and
+	// a ProveGoal that cites it holds it while it waits for a goal.
+	if err := lockProofNodesTx(ctx, tx, append(slices.Clone(merging), rootID)); err != nil {
 		return nil, err
 	}
-	if err := lockProofNodesTx(ctx, tx, merging); err != nil {
+	// What a finding superseded by a reopen proved has to be shown again, so it
+	// gives the primary no goal proof and nothing that could back a scanner lead,
+	// now or when the primary is merged into one later.
+	superseded, err := supersededFindingsTx(ctx, tx, merging)
+	if err != nil {
+		return nil, err
+	}
+	proving := slices.DeleteFunc(slices.Clone(merging), func(id int64) bool { return slices.Contains(superseded, id) })
+	if err := checkPreLeadCapturesTx(ctx, tx, primary, proving); err != nil {
 		return nil, err
 	}
 	if primary.Status == FindingStatusLead {
-		goals, err := goalsRestingOnTx(ctx, tx, rootID, merging)
+		goals, err := goalsRestingOnTx(ctx, tx, rootID, proving)
 		if err != nil {
 			return nil, err
 		}
@@ -870,10 +881,20 @@ func (s *Store) mergeFindings(ctx context.Context, taskID, primaryID int64, seco
 	// Every binding moves before any goal proof does, since what backs a lead
 	// can come from a different finding than its proofs.
 	for _, secID := range merging {
-		if err := copyTrafficBindingsTx(ctx, tx, secID, rootID); err != nil {
+		if err := copyOOBBindingsTx(ctx, tx, secID, rootID); err != nil {
 			return nil, err
 		}
-		if err := copyOOBBindingsTx(ctx, tx, secID, rootID); err != nil {
+		if slices.Contains(superseded, secID) {
+			// Its captures stay behind, since a capture is only ever bound as
+			// proof or verification.
+			if primary.Status != FindingStatusLead {
+				if err := copyOldTrafficBindingsTx(ctx, tx, secID, rootID); err != nil {
+					return nil, err
+				}
+			}
+			continue
+		}
+		if err := copyTrafficBindingsTx(ctx, tx, secID, rootID); err != nil {
 			return nil, err
 		}
 		if err := moveFindingEvidenceTx(ctx, tx, secID, rootID); err != nil {
@@ -908,7 +929,7 @@ func (s *Store) mergeFindings(ctx context.Context, taskID, primaryID int64, seco
 		if err != nil {
 			return nil, fmt.Errorf("dismiss secondary %d node: %w", secID, err)
 		}
-		if primaryLive {
+		if primaryLive && slices.Contains(proving, secID) {
 			if err := moveGoalProofsTx(ctx, tx, secID, *primary.NodeID); err != nil {
 				return nil, err
 			}
@@ -1040,6 +1061,18 @@ func lockProofNodesTx(ctx context.Context, tx *sql.Tx, findingIDs []int64) error
 	return nil
 }
 
+// supersededFindingsTx returns those of findingIDs that came from an intent
+// reopened since. The caller holds the locks of lockProofNodesTx.
+func supersededFindingsTx(ctx context.Context, tx *sql.Tx, findingIDs []int64) ([]int64, error) {
+	ids, err := queryIDList(ctx, tx, `
+		SELECT f.id FROM findings f JOIN exploration_nodes n ON n.id = f.node_id
+		WHERE f.id = ANY($1) AND (n.payload->>'superseded_by_reopen') IS NOT NULL`, findingIDs)
+	if err != nil {
+		return nil, fmt.Errorf("superseded findings of %v: %w", findingIDs, err)
+	}
+	return ids, nil
+}
+
 // moveGoalProofsTx copies the proves edges of a finding's node onto toNode.
 func moveGoalProofsTx(ctx context.Context, tx *sql.Tx, findingID, toNode int64) error {
 	_, err := tx.ExecContext(ctx, `
@@ -1062,6 +1095,14 @@ func copyTrafficBindingsTx(ctx context.Context, tx *sql.Tx, findingID, toFinding
 	return copyBindingsTx(ctx, tx, "finding_traffic_bindings", "snapshot_id", findingID, toFinding)
 }
 
+// copyOldTrafficBindingsTx copies the traffic bindings of a finding superseded
+// by a reopen onto toFinding. What was proof or verification becomes
+// supporting there, and no binding of toFinding changes.
+func copyOldTrafficBindingsTx(ctx context.Context, tx *sql.Tx, findingID, toFinding int64) error {
+	return insertBindingsTx(ctx, tx, "finding_traffic_bindings", "snapshot_id",
+		"CASE WHEN s.role IN ('proof', 'verification') THEN 'supporting' ELSE s.role END", findingID, toFinding)
+}
+
 // copyOOBBindingsTx copies the callbacks bound to a merged finding onto
 // toFinding.
 func copyOOBBindingsTx(ctx context.Context, tx *sql.Tx, findingID, toFinding int64) error {
@@ -1082,9 +1123,15 @@ func copyBindingsTx(ctx context.Context, tx *sql.Tx, table, column string, findi
 		findingID, toFinding); err != nil {
 		return fmt.Errorf("upgrade shared %s of finding %d: %w", table, findingID, err)
 	}
+	return insertBindingsTx(ctx, tx, table, column, "s.role", findingID, toFinding)
+}
+
+// insertBindingsTx is the part of copyBindingsTx that adds what toFinding does
+// not bind yet, with the role that the SQL expression role gives for a row s.
+func insertBindingsTx(ctx context.Context, tx *sql.Tx, table, column, role string, findingID, toFinding int64) error {
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO `+table+` (finding_id, `+column+`, role, note, position, created_at)
-		SELECT $2, s.`+column+`, s.role, s.note,
+		SELECT $2, s.`+column+`, `+role+`, s.note,
 		       (SELECT COALESCE(MAX(position) + 1, 0) FROM `+table+` WHERE finding_id = $2)
 		         + ROW_NUMBER() OVER (ORDER BY s.position, s.id) - 1,
 		       s.created_at

@@ -35,6 +35,7 @@ type diffOut struct {
 	Credentials string   `json:"credentials"`
 	Differ      []string `json:"credentials_differ"`
 	Same        []string `json:"credentials_same"`
+	Shared      []string `json:"credentials_shared"`
 	Bodies      string   `json:"bodies"`
 	Fields      []struct {
 		Path, Change string
@@ -106,6 +107,10 @@ func TestTrafficDiffOfReplays(t *testing.T) {
 		out.Baseline.ID != alice || out.Comparison.ID != bob || out.Baseline.URL != target.URL+"/any" || out.Baseline.Bytes == nil || *out.Baseline.Bytes != 35 || out.Note == "" || out.DataNote != targetDataNote {
 		t.Errorf("as another account: %s", raw)
 	}
+	out, raw = runDiff(t, reg, alice, send("/any", `{"cookie":"sid=alice; sid=bob"}`))
+	if out.Requests != "same_except_credentials" || !slices.Equal(out.Shared, []string{"cookie sid"}) || len(out.Warnings) != 1 || !strings.Contains(out.Warnings[0], "credentials_shared") || strings.Contains(raw, "alice") {
+		t.Errorf("both accounts at once: %s", raw)
+	}
 	out, raw = runDiff(t, reg, nobody, alice)
 	if out.Requests != "same_except_credentials" || out.Credentials != "only_in_comparison" || out.Bodies != "different" || out.Baseline.Status != 302 || out.Baseline.Location != "/login" || len(out.Warnings) != 2 || !strings.Contains(out.Warnings[0], "The baseline should be") || !strings.Contains(out.Warnings[1], "redirected (302)") {
 		t.Errorf("without a login: %s", raw)
@@ -134,6 +139,7 @@ func TestTrafficDiffWarnings(t *testing.T) {
 		{traffic.Diff{Credentials: traffic.CredentialsSame}, []string{"is the same in both requests"}},
 		{traffic.Diff{Credentials: traffic.CredentialsNone}, []string{"Neither recorded request"}},
 		{traffic.Diff{Credentials: traffic.CredentialsDifferent, CredentialsSame: []string{"cookie x"}}, []string{"credentials_same"}},
+		{traffic.Diff{Credentials: traffic.CredentialsDifferent, CredentialsSame: []string{"cookie x"}, CredentialsShared: []string{"cookie y"}}, []string{"credentials_same", "the same login value"}},
 		{traffic.Diff{Requests: traffic.RequestsDifferent, RequestDiffers: many}, []string{"more than credentials", "request_differences lists 30 of 32"}},
 		{traffic.Diff{Unknown: []string{"not known"}, Bodies: traffic.BodiesEmpty}, []string{"not known", "no body"}},
 		{traffic.Diff{Baseline: side("a", 401), Comparison: side("b", 403)}, []string{"a was refused with 401", "b was refused with 403"}},

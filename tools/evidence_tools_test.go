@@ -675,6 +675,34 @@ func TestCaptureCommandOutputHappy(t *testing.T) {
 	if !strings.Contains(r.Content, "hello world") {
 		t.Errorf("expected output preview, got: %s", r.Content)
 	}
+	if !strings.Contains(r.Content, `"next":"bind this output to finding 1`) {
+		t.Errorf("expected next, got: %s", r.Content)
+	}
+	if !strings.HasSuffix(r.Content, `,"data_note":"`+commandDataNote+`"}`) {
+		t.Errorf("data_note is not the last field: %s", r.Content)
+	}
+	for _, absent := range []string{"note", "risk", "timed_out", "truncated"} {
+		if strings.Contains(r.Content, `"`+absent+`":`) {
+			t.Errorf("unexpected %s in %s", absent, r.Content)
+		}
+	}
+}
+
+type unrecordedCaptureStore struct{ evidenceMockStore }
+
+func (*unrecordedCaptureStore) FinishCommandCapture(context.Context, int64, string, string, int64) error {
+	return errors.New("db down")
+}
+
+func TestCaptureCommandOutputNotesUnrecordedCapture(t *testing.T) {
+	t.Parallel()
+	reg := NewRegistry()
+	RegisterEvidenceTools(reg, newEvidenceStore(t), &unrecordedCaptureStore{}, 1, 1, ExecConfig{}, nil)
+	tool, _ := reg.Lookup("capture_command_output")
+	r, err := tool.Run(t.Context(), json.RawMessage(`{"command":"echo hi"}`))
+	if err != nil || r.IsError || !strings.Contains(r.Content, `"note":"the capture could not be recorded`) || !strings.Contains(r.Content, "db down") {
+		t.Errorf("result = %s, %v", r.Content, err)
+	}
 }
 
 func TestCaptureCommandOutputNonZeroExit(t *testing.T) {

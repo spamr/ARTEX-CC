@@ -44,8 +44,16 @@ func findQuote(text, evidence string) (found, byNUL bool) {
 	return byNUL, byNUL
 }
 
+// unreadable is how a byte that is not text shows in a tool result. In a quote
+// it matches any such byte, so it does not count toward minEvidenceQuote.
+const unreadable = "\uFFFD"
+
+func withoutUnreadable(evidence string) string {
+	return normalizeQuote(strings.ReplaceAll(evidence, unreadable, ""))
+}
+
 func withoutNUL(evidence string) string {
-	return strings.ReplaceAll(normalizeQuote(evidence), visibleNUL, "")
+	return strings.ReplaceAll(withoutUnreadable(evidence), visibleNUL, "")
 }
 
 var writtenOut = regexp.MustCompile(`\\x\{[0-9A-Fa-f]{2}(?: [0-9A-Fa-f]{2})*\}`)
@@ -135,7 +143,7 @@ func makeBindFactTraffic(store Store, explorationID int64, exchangeText func(id 
 		Category: CategoryExploration,
 		Description: "Verify a fact against captured traffic so it can prove a goal. " +
 			"The server reads the exchange and checks that the fact's evidence line appears in its request or response " +
-			"(case and whitespace ignored; decoded body; at least " + fmt.Sprint(minEvidenceQuote) + " characters). " +
+			"(case and whitespace ignored; decoded body; at least " + fmt.Sprint(minEvidenceQuote) + " characters, not counting �). " +
 			"On a match the fact is marked verified, and a tool_output or target_response fact with no confidence becomes observed; " +
 			"prove_goal accepts a fact only when it is verified this way or with bind_fact_evidence, " +
 			"or when it is operator_input whose summary an operator hint contains. " +
@@ -169,8 +177,11 @@ func makeBindFactTraffic(store Store, explorationID int64, exchangeText func(id 
 				return errResult("fact_id must be a fact node"), nil
 			}
 			evidence, _ := node.Payload["evidence"].(string)
-			tooShort := fmt.Sprintf("fact %d needs an evidence line of at least %d characters quoted from the exchange; record a new fact with one", factID, minEvidenceQuote)
-			if len(normalizeQuote(evidence)) < minEvidenceQuote {
+			tooShort := fmt.Sprintf("fact %d needs an evidence line of at least %d characters, not counting �, quoted from the exchange; record a new fact with one", factID, minEvidenceQuote)
+			if strings.Contains(evidence, unreadable) {
+				tooShort += `. � stands for a byte that is not text: write the byte itself as traffic_get shows it, such as \x{E9}, and it counts`
+			}
+			if len(withoutUnreadable(evidence)) < minEvidenceQuote {
 				return errResult(tooShort), nil
 			}
 			text, err := exchangeText(trafficID)
@@ -181,13 +192,13 @@ func makeBindFactTraffic(store Store, explorationID int64, exchangeText func(id 
 			if !found && writtenOut.MatchString(evidence) {
 				// The quote may hold characters as traffic_get writes them out.
 				exact, whole := readBack(evidence), exactText(text)
-				if len(strings.NewReplacer(visibleNUL, "", "\x00", "").Replace(exact)) < minEvidenceQuote {
+				if len(strings.NewReplacer(visibleNUL, "", "\x00", "", unreadable, "").Replace(exact)) < minEvidenceQuote {
 					return errResult(tooShort), nil
 				}
 				found = strings.Contains(whole, exact) || strings.Contains(whole, strings.ReplaceAll(exact, visibleNUL, "\x00"))
 			}
 			if !found {
-				return errResult(fmt.Sprintf("fact %d not verified: its evidence does not appear in exchange %s (bodies stored as blobs are not searched)", factID, trafficID)), nil
+				return errResult(fmt.Sprintf("fact %d not verified: its evidence does not appear in exchange %s (each body is searched up to its first 4 MiB)", factID, trafficID)), nil
 			}
 			if byNUL && len(withoutNUL(evidence)) < minEvidenceQuote {
 				return errResult(tooShort), nil

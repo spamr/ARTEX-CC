@@ -451,7 +451,7 @@ func TestParseRawRequest(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			method, reqURL, headers, body := parseRawRequest(tt.raw, "https")
+			method, reqURL, headers, body := parseRawRequest(tt.raw, "https", "")
 			if method != tt.wantMethod {
 				t.Errorf("method = %q, want %q", method, tt.wantMethod)
 			}
@@ -459,8 +459,8 @@ func TestParseRawRequest(t *testing.T) {
 				t.Errorf("url = %q, want %q", reqURL, tt.wantURL)
 			}
 			if tt.wantHost != "" {
-				if headers["Host"] != tt.wantHost {
-					t.Errorf("host = %q, want %q", headers["Host"], tt.wantHost)
+				if got := headerValue(headers, "Host"); got != tt.wantHost {
+					t.Errorf("host = %q, want %q", got, tt.wantHost)
 				}
 			}
 			if tt.wantBody != "" {

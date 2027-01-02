@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"compress/gzip"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -53,14 +54,51 @@ VALUES('1700001200-0001',1700001200,'api.example.com','GET','/login','http://api
 		got.URL != "http://api.example.com/login" || got.Status != 200 || got.Identity != "chat/1" || got.ClientAddr != "127.0.0.1" {
 		t.Fatalf("metadata = %+v, body %s", got, rec.Body)
 	}
-	if got.Request == "" || got.Response == "" {
-		t.Fatalf("bodies missing: %s", rec.Body)
+	if got.Request == "" || got.Response != "HTTP/1.1 200 OK\nok" || strings.Contains(rec.Body.String(), "response_decoded") {
+		t.Fatalf("bodies: %s", rec.Body)
 	}
 
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/traffic/does-not-exist", nil))
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("unknown exchange = %d %s, want 404", rec.Code, rec.Body)
+	}
+}
+
+func TestHandleTrafficDetail_DecodesResponse(t *testing.T) {
+	tr, err := traffic.Open(t.TempDir(), "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { tr.Close() })
+	var gz bytes.Buffer
+	w := gzip.NewWriter(&gz)
+	w.Write([]byte("<html>welcome admin</html>"))
+	w.Close()
+	if err := tr.RecordExternal(traffic.ExternalExchange{
+		Method: "GET", URL: "http://api.example.com/home",
+		ResponseHeaders: map[string]string{"content-type": "text/html", "content-encoding": "gzip"},
+		ResponseBody:    gz.String(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rows, _, err := tr.Page(t.Context(), traffic.PageQuery{Host: "api.example.com", RespMin: -1, RespMax: -1}, 0, 10)
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("Page: %d rows, err=%v", len(rows), err)
+	}
+	rec := httptest.NewRecorder()
+	New(&mockStore{}, tr, 1, 10).Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/traffic/"+rows[0].ID, nil))
+	var got struct {
+		Response        string `json:"response"`
+		ResponseDecoded bool   `json:"response_decoded"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode %s: %v", rec.Body, err)
+	}
+	// The order of the headers is not fixed.
+	if !strings.HasPrefix(got.Response, "HTTP 200\n") || !strings.Contains(got.Response, "\ncontent-encoding: gzip\n") ||
+		!strings.HasSuffix(got.Response, "\n\n<html>welcome admin</html>") || !got.ResponseDecoded {
+		t.Fatalf("detail = %+v, want the head and the decoded body", got)
 	}
 }
 
@@ -192,11 +230,19 @@ func TestHandleTraffic_FilterThatCannotBeApplied(t *testing.T) {
 		"/api/traffic?tag=claimed":      "tag",
 		"/api/traffic?resp_min=1k":      "resp_min",
 		"/api/traffic?resp_max=-5":      "resp_max",
+		"/api/traffic?since=14:05":      "since must be an RFC 3339 time",
+		"/api/traffic?sort=size":        "sort",
 		"/api/traffic/streams?tag=x":    "tag",
 		"/api/traffic/streams?port=ssh": "port",
 		"/api/traffic/streams?port=0":   "port",
 		"/api/traffic?body=密码箱&status=4XX&tag=Valid&resp_min=0&resp_max=10": "",
+		"/api/traffic?until=2026-01-01T12:00:00+02:00":                      "until must be an RFC 3339 time", // the plus sign is not escaped
+		"/api/traffic?until=0001-01-01T00:00:00Z":                           "until is the zero time",
+		"/api/traffic?since=0001-01-01T00:00:00%2B00:00":                    "since is the zero time",
+		"/api/traffic?until=0001-01-01T05:00:00%2B05:00":                    "leaving it out means no limit",
+		"/api/traffic?since=0000-12-31T19:00:00-05:00":                      "since is the zero time",
 		"/api/traffic?q=id":            "",
+		"/api/traffic?sort=resp_len":   "",
 		"/api/traffic/streams?port=22": "",
 	} {
 		rec := httptest.NewRecorder()
@@ -207,6 +253,44 @@ func TestHandleTraffic_FilterThatCannotBeApplied(t *testing.T) {
 		}
 		if rec.Code != code || !strings.Contains(rec.Body.String(), want) {
 			t.Errorf("%s = %d %s, want %d naming %q", query, rec.Code, rec.Body, code, want)
+		}
+	}
+}
+
+func TestHandleTraffic_Time(t *testing.T) {
+	tr, err := traffic.Open(t.TempDir(), "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { tr.Close() })
+	noon := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC).Unix()
+	for i := range 3 {
+		if _, err := tr.DB().Exec(`INSERT INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path) VALUES(?,?,'a.test','GET','/','http://a.test/',200,'',0,0,'')`, string(rune('a'+i)), noon+int64(i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h := New(&mockStore{}, tr, 1, 10).Handler()
+	for query, want := range map[string]string{
+		"since=2026-01-01T12:00:01Z":                                   "cb",
+		"until=2026-01-01T12:00:01.000Z":                               "a",
+		"since=2026-01-01T14:00:01%2B02:00&until=2026-01-01T12:00:02Z": "b",
+		"since=&until=": "cba",
+	} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/traffic?"+query, nil))
+		var page struct {
+			Rows  []struct{ ID string }
+			Total int
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &page); err != nil {
+			t.Fatal(err)
+		}
+		var got string
+		for _, r := range page.Rows {
+			got += r.ID
+		}
+		if got != want || page.Total != len(want) {
+			t.Errorf("%s = %q of %d, want %q", query, got, page.Total, want)
 		}
 	}
 }
