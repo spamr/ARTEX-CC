@@ -345,6 +345,11 @@ func TestJSEndpointsTimeLimit(t *testing.T) {
 		t.Errorf("incomplete: %+v", rep.Incomplete)
 	}
 
+	// The next page is another call, which may get further.
+	if !strings.Contains(rep.Incomplete[0].Reason, "missing between two pages") {
+		t.Errorf("reason = %q", rep.Incomplete[0].Reason)
+	}
+
 	start := clock
 	if rep, err = tr.jsEndpoints(t.Context(), "all.example.com", tick); err != nil {
 		t.Fatal(err)

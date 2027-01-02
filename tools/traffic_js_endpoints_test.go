@@ -142,6 +142,9 @@ func TestJSEndpointWarnings(t *testing.T) {
 			t.Errorf("warnings = %q, want %q at %d", got, want, i)
 		}
 	}
+	if !strings.Contains(got[0], "missing between two pages") {
+		t.Errorf("warning = %q", got[0])
+	}
 }
 
 func TestTrafficJSEndpointsRefusals(t *testing.T) {

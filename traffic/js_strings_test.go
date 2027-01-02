@@ -105,6 +105,10 @@ func TestScanJS(t *testing.T) {
 		{"route groups", `a="/(auth)/login";b="/(.)photo/[id]";c="/x/[id]-[slug]";d="/(?:a)/b"`, []string{"/(auth)/login", "/(.)photo/[id]", "/x/[id]-[slug]"}},
 		{"template over lines", "fetch(`/api/search?q=${q}\n  &n=1`)", []string{"/api/search?q={}…"}},
 		{"spaces of other scripts", "a=\"/a?b=ignore\u00a0all\";b=\"/a?c=x\\u2003y\";c=\"/ignore\u2028all\"", []string{"/a?b=ignore…", "/a?c=x…"}},
+		{"brackets after plus", `"/u/"+e+(t?"/edit":"/view")`, []string{"/u/{}", "/edit", "/view"}},
+		{"regular expressions that end in a quote", `r=o.match(/"/g);return((r?.length??0)%2==0&&!r||b);if(/^'/.test(e)?a:b)c;x=/a\/[^"]*"/i,y=e;/\//g;return /\\"/gm.exec(e)?.[1];t=>/'/g;z=/b\/"/g.exec(e)?.[1];y="/api/x"`, []string{"/api/x"}},
+		{"paths after a slash", `a=b/c+"/g/x";d=(e)/2+"/i";'</b><a href="/s)x">';f("/"+b+"/g)x","/x?/"+e+"/:id","/u.json",/a/,"/g.test/a");g(/"/);h("/m");/* a */k("/m.json");/* b */
+"/s)y"`, []string{"{}/g/x", "{}/i", "/s)x", "{}/g)x", "/x?/{}", "{}/:id", "/u.json", "/g.test/a", "/m", "/m.json", "/s)y"}},
 		{"not URLs", `"/","//","/*","/>","</div>","text/html","application/json","MM/DD/YYYY","./chunk-1","react/jsx-runtime","https://","/[a-z]+/x","/a b/c","//# sourceMappingURL=x","//comment","/g,","a/b","http://","/^x$/","data:image/png;base64,AA/BB"`, nil},
 		{"code between quotes", "a=/[\"]/g,b=/[\"]/;c=/`{3,}/.exec(r)?.[0]??`x`;d=\"/Items(\"+e+\")\"", []string{"/Items({}"}},
 		{"media type and plain key in a call", `h.get("text/html");m.get("users");`, nil},
@@ -157,7 +161,7 @@ func TestScanJSCountsWhatItLeavesOut(t *testing.T) {
 func TestScanJSHostileInputIsFast(t *testing.T) {
 	t.Parallel()
 	const size = 512 << 10
-	for _, unit := range []string{"`${", "`${`}", "\"${", "\"${}", "`/${'\"", "`/${``}", "`/a${`", "`/a${``}${", "`/a${{{", "\"/%2F%2F:", "\"//a:b@", "\"/?//a%3A//", "${`a`/1}", "`/${`a`/1}", "\"/a\"+", "'\\", "(\"/", "get(\"a/b\",", "open(\"get\",\"/a", "\"/a@\",", "\"{a}/b\"", "\"/\\u002f", "{", "\"/a b", "\"/a b'", "`/a|${", "\"/?a=//b:c", "\"/a%2F%2F%40\"", ".concat(\"/a\",", "\"" + strings.Repeat(" ", 200), "url:`{", "${href=\\\"{}.concat(return/}", ".concat(//", ".concat(/*", ".concat(,/[", "].concat(", ".concat([({", ".concat(a`${", "href=\"${", "'/a\"", "\"/" + strings.Repeat("a", 3000)} {
+	for _, unit := range []string{"`${", "`${`}", "\"${", "\"${}", "`/${'\"", "`/${``}", "`/a${`", "`/a${``}${", "`/a${{{", "\"/%2F%2F:", "\"//a:b@", "\"/?//a%3A//", "${`a`/1}", "`/${`a`/1}", "\"/a\"+", "'\\", "(\"/", "get(\"a/b\",", "open(\"get\",\"/a", "\"/a@\",", "\"{a}/b\"", "\"/\\u002f", "{", "\"/a b", "\"/a b'", "`/a|${", "\"/?a=//b:c", "\"/a%2F%2F%40\"", ".concat(\"/a\",", "\"" + strings.Repeat(" ", 200), "url:`{", "${href=\\\"{}.concat(return/}", ".concat(//", ".concat(/*", ".concat(,/[", "].concat(", ".concat([({", ".concat(a`${", "href=\"${", "'/a\"", "\\/\"/g)", "(/[(/[\"/g)", "\"/" + strings.Repeat("a", 3000)} {
 		src := []byte(strings.Repeat(unit, size/len(unit)))
 		start := time.Now()
 		scanJS(src, neverStop, func(jsURL) {})
