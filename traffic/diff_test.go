@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/SREsAreHumanToo/ARTEX-CC/traffic/rewrite"
-	mproxy "github.com/lqqyt2423/go-mitmproxy/proxy"
 )
 
 // diffCase is one exchange to record: req and resp are header lines.
@@ -324,73 +323,38 @@ func TestDiffOfEventStreams(t *testing.T) {
 	}
 }
 
-func recordStreamDiff(t *testing.T, tr *Traffic, kind string, c2s, s2c []byte) string {
-	t.Helper()
-	u, _ := url.Parse("https://ws.test/socket")
-	rq := requestView{method: "GET", url: u, proto: "HTTP/1.1", header: http.Header{}}
-	rs := responseView{status: 200, header: http.Header{"Content-Type": {"text/event-stream"}}}
-	id, err := tr.recordStreamStart(rq, rs, kind, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	st := &streamState{kind: kind, id: id}
-	if kind == "websocket" {
-		var msgs []*mproxy.WebSocketMessage
-		if len(c2s) > 0 {
-			msgs = append(msgs, &mproxy.WebSocketMessage{FromClient: true, Content: c2s, Type: wsText, Timestamp: time.Now()})
-		}
-		if len(s2c) > 0 {
-			msgs = append(msgs, &mproxy.WebSocketMessage{Content: s2c, Type: wsText, Timestamp: time.Now()})
-		}
-		tr.persistStream(st, messageRows(msgs, st))
-	} else {
-		st.respBytes = int64(len(s2c))
-		if len(s2c) > 0 {
-			tr.persistStream(st, []streamRow{{direction: "s2c", kind: 1, size: len(s2c), payload: s2c, ctype: "text/event-stream"}})
-		}
-	}
-	tr.finishStream(st)
-	return id
-}
-
-// A WebSocket handshake has no body, and the bytes in req_len and resp_len are
-// the messages; an SSE response's events are messages too.
-func TestDiffOfStreamMessages(t *testing.T) {
+// The length of a WebSocket's request counts the messages of its client.
+func TestDiffOfWebSockets(t *testing.T) {
 	tr := openTestTraffic(t)
+	record := func(sent int64) string {
+		u, _ := url.Parse("https://ws.test/socket")
+		id, err := tr.recordStreamStart(requestView{method: "GET", url: u, proto: "HTTP/1.1", header: http.Header{}}, responseView{}, "websocket", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tr.finishStream(&streamState{kind: "websocket", id: id, reqBytes: sent, respBytes: 7})
+		return id
+	}
+	quiet, short, long := record(0), record(6), record(maxDiffBody+1)
 	for _, c := range []struct {
-		name     string
-		kind     string
-		c2s, s2c []byte
-		want     string
-		requests string
+		a, b, requests string
+		unknown        []string
 	}{
-		{"websocket request messages", "websocket", []byte("hello!"), nil, "request messages", RequestsUnknown},
-		{"websocket response messages", "websocket", nil, []byte("world!!"), "response messages", RequestsSame},
-		{"SSE response events", "sse", nil, []byte("data: hi\n\n"), "response messages", RequestsSame},
+		{quiet, quiet, RequestsSame, nil},
+		{short, short, RequestsUnknown, []string{short, short}},
+		{quiet, long, RequestsUnknown, []string{long}},
 	} {
-		t.Run(c.name, func(t *testing.T) {
-			a := recordStreamDiff(t, tr, c.kind, c.c2s, c.s2c)
-			b := recordStreamDiff(t, tr, c.kind, c.c2s, c.s2c)
-			d, err := tr.Diff(context.Background(), a, b)
-			if err != nil {
-				t.Fatal(err)
-			}
-			joined := strings.Join(d.Unknown, "\n")
-			if strings.Contains(joined, "only the first") || strings.Contains(joined, "body of exchange") {
-				t.Errorf("false body warning: %v", d.Unknown)
-			}
-			if !strings.Contains(joined, c.want) {
-				t.Errorf("warnings %q do not name %q", d.Unknown, c.want)
-			}
-			for _, w := range d.Unknown {
-				if !strings.Contains(w, "traffic_messages") {
-					t.Errorf("warning %q does not name traffic_messages", w)
-				}
-			}
-			if d.Requests != c.requests {
-				t.Errorf("requests = %s, want %s", d.Requests, c.requests)
-			}
-		})
+		var want []string
+		for _, id := range c.unknown {
+			want = append(want, "The request body of exchange "+id+" was not compared: it is a stream; read both with traffic_messages.")
+		}
+		for _, id := range []string{c.a, c.b} {
+			want = append(want, "The response body of exchange "+id+" was not compared: it is a stream; read both with traffic_messages.")
+		}
+		d, err := tr.Diff(context.Background(), c.a, c.b)
+		if err != nil || d.Requests != c.requests || !slices.Equal(d.Unknown, want) {
+			t.Errorf("requests %s, want %s; unknown %q, want %q (%v)", d.Requests, c.requests, d.Unknown, want, err)
+		}
 	}
 }
 
