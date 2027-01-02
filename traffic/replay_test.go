@@ -3,6 +3,8 @@ package traffic
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 )
@@ -125,6 +127,36 @@ func TestReplayDroppedKeys(t *testing.T) {
 	} {
 		if !replayDropped[key] {
 			t.Errorf("replayDropped missing %q", key)
+		}
+	}
+}
+
+// req_len of a stream is what its client sent: a WebSocket's messages, which
+// are no request body, and the body of the request for server-sent events.
+func TestWholeRequestOfStreams(t *testing.T) {
+	t.Parallel()
+	tr := openTestTraffic(t)
+	u, _ := url.Parse("http://stream.test/s")
+	big := strings.Repeat("b", maxInlineBody+1)
+	for _, c := range []struct {
+		kind, body string
+		sent       int64
+	}{
+		{"websocket", "", 3},
+		{"websocket", "", maxReplayBody + 1},
+		{"sse", "a\n\nb", 4},
+		{"sse", big, int64(len(big))},
+	} {
+		id, err := tr.recordStreamStart(requestView{method: "POST", url: u, proto: "HTTP/1.1", header: http.Header{}, body: []byte(c.body)}, responseView{status: 200}, c.kind, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := "POST /s HTTP/1.1\nHost: stream.test\n\n" + c.body
+		for _, when := range []string{"live", "ended"} {
+			if got, err := tr.WholeRequest(id); err != nil || got != want {
+				t.Errorf("%s of %d bytes, %s: %d bytes, %v; want %d", c.kind, c.sent, when, len(got), err, len(want))
+			}
+			tr.finishStream(&streamState{kind: c.kind, id: id, reqBytes: c.sent})
 		}
 	}
 }
