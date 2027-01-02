@@ -284,6 +284,34 @@ func TestTrafficReplaySendsTheWholeBody(t *testing.T) {
 	}
 	replay("too large", record("too-large", "text/plain", text(limit+1)), "", "", "body is 8388609 bytes, over the 8388608-byte limit")
 
+	imported := func(name, length, postData string) string {
+		t.Helper()
+		har := fmt.Sprintf(`{"log":{"version":"1.2","entries":[{"startedDateTime":"2026-01-01T00:00:00Z","request":{"method":"POST","url":%q,"httpVersion":"HTTP/1.1","headers":[{"name":"Host","value":%q}%s]%s},"response":{"status":200,"content":{}}}]}}`,
+			target.URL+"/"+name, hostOfURL(t, target.URL), length, postData)
+		if r, err := tr.ImportHAR([]byte(har), traffic.HARImportOptions{}); err != nil || r.Imported != 1 {
+			t.Fatalf("%s: %+v, %v", name, r, err)
+		}
+		var id string
+		if err := tr.DB().QueryRow(`SELECT id FROM exchanges WHERE url=?`, target.URL+"/"+name).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	length := func(v string) string { return `,{"name":"content-length","value":"` + v + `"}` }
+	hello := `,"postData":{"mimeType":"text/plain","text":"hello"}`
+	replay("HAR", imported("har", length("5"), hello), "", "hello", "")
+	replay("HAR with an unreadable length", imported("har-odd", length("x"), hello), "", "hello", "")
+	replay("HAR without a length", imported("har-none", "", ""), "", "", "")
+	replay("HAR with length 0", imported("har-zero", length("0"), ""), "", "", "")
+	left := imported("har-left-out", length("400000"), "")
+	replay("HAR without its body", left, "", "", "the record has a body of 0 bytes, but its Content-Length is 400000")
+	replay("HAR without its body, another given", left, "other", "other", "")
+	replay("HAR with a part of its body", imported("har-part", length("9"), hello), "", "", "a body of 5 bytes, but its Content-Length is 9")
+	lost := imported("lost", "", "")
+	exec(`UPDATE exchange_bodies SET req_head=req_head||'[original request unavailable]'||char(10) WHERE id=?`, lost)
+	replay("original request unavailable", lost, "", "", "the headers and body of the original request were not recorded")
+	replay("marker in the body", record("marker", "text/plain", "a\n[original request unavailable]\n"), "", "a\n[original request unavailable]\n", "")
+
 	small := text(300)
 	replay("legacy", legacy("legacy", small, len(small)), "", small, "")
 	replay("legacy, a preview", legacy("legacy-preview", small+marks, 300_000), "", "", "all 300000 bytes")
