@@ -504,40 +504,35 @@ func makeTrafficReplay(t *traffic.Traffic, store Store, taskID int64) Tool {
 				method = a.ModifyMethod
 			}
 			for k := range a.ModifyHeaders {
-				deleteHeader(headers, k)
+				deleteHeader(&headers, k)
 			}
 			var dropped []string
 			if moved {
 				// As curl does on a redirect, so that one target's session does
 				// not reach another. A record without a scheme matches either.
 				for _, name := range []string{"Cookie", "Authorization", "Proxy-Authorization"} {
-					if deleteHeader(headers, name) {
+					if deleteHeader(&headers, name) {
 						dropped = append(dropped, name)
 					}
 				}
 			}
 			for k, v := range a.ModifyHeaders {
 				if v != "" {
-					headers[k] = v
+					headers = append(headers, traffic.ReplayHeader{Name: k, Value: v})
 				}
 			}
-			deleteHeader(headers, "Host")
+			deleteHeader(&headers, "Host")
 			if sentHost != "" {
-				headers["Host"] = sentHost
+				headers = append(headers, traffic.ReplayHeader{Name: "Host", Value: sentHost})
 			}
 			if a.ModifyBody != nil {
 				body = []byte(*a.ModifyBody)
 			}
 
-			var replayHeaders []traffic.ReplayHeader
-			for k, v := range headers {
-				replayHeaders = append(replayHeaders, traffic.ReplayHeader{Name: k, Value: v})
-			}
-
 			result, err := t.Replay(ctx, traffic.ReplayRequest{
 				Method:     method,
 				URL:        reqURL,
-				Headers:    replayHeaders,
+				Headers:    headers,
 				Body:       body,
 				ApplyRules: a.ApplyRules,
 			})
@@ -705,32 +700,34 @@ func sameHeader(a, b string) bool {
 func trimHeaderNames(headers map[string]string) (map[string]string, string) {
 	out := make(map[string]string, len(headers))
 	for k, v := range headers {
-		if k = strings.TrimSpace(k); deleteHeader(out, k) {
-			return nil, k
+		k = strings.TrimSpace(k)
+		for have := range out {
+			if sameHeader(have, k) {
+				return nil, k
+			}
 		}
 		out[k] = v
 	}
 	return out, ""
 }
 
-// deleteHeader deletes name in any case and reports whether it was there.
-func deleteHeader(headers map[string]string, name string) bool {
-	before := len(headers)
-	for k := range headers {
-		if sameHeader(k, name) {
-			delete(headers, k)
-		}
-	}
-	return len(headers) < before
+// deleteHeader deletes every line named name in any case and reports whether
+// there was one.
+func deleteHeader(headers *[]traffic.ReplayHeader, name string) bool {
+	before := len(*headers)
+	*headers = slices.DeleteFunc(*headers, func(h traffic.ReplayHeader) bool { return sameHeader(h.Name, name) })
+	return len(*headers) < before
 }
 
-func headerValue(headers map[string]string, name string) string {
-	for k, v := range headers {
-		if sameHeader(k, name) {
-			return v
+// headerValue returns the last line named name, in any case.
+func headerValue(headers []traffic.ReplayHeader, name string) string {
+	v := ""
+	for _, h := range headers {
+		if sameHeader(h.Name, name) {
+			v = h.Value
 		}
 	}
-	return ""
+	return v
 }
 
 // siteURL returns rawURL with the host its request names in the Host header.
@@ -765,8 +762,7 @@ func sameOrigin(a, b string, anyScheme bool) bool {
 // request-URI (/path?query), so the full URL is rebuilt from scheme and, over
 // http, host, since the Host header may name another. Otherwise it is rebuilt
 // from the Host header, which an https URL is recorded with.
-func parseRawRequest(raw, scheme, host string) (method, reqURL string, headers map[string]string, body []byte) {
-	headers = map[string]string{}
+func parseRawRequest(raw, scheme, host string) (method, reqURL string, headers []traffic.ReplayHeader, body []byte) {
 	parts := strings.SplitN(raw, "\n\n", 2)
 	head := parts[0]
 	if len(parts) == 2 {
@@ -786,15 +782,16 @@ func parseRawRequest(raw, scheme, host string) (method, reqURL string, headers m
 
 	for _, line := range lines[1:] {
 		if idx := strings.IndexByte(line, ':'); idx > 0 {
-			name := strings.TrimSpace(line[:idx])
-			value := strings.TrimSpace(line[idx+1:])
-			headers[name] = value
+			headers = append(headers, traffic.ReplayHeader{
+				Name:  strings.TrimSpace(line[:idx]),
+				Value: strings.TrimSpace(line[idx+1:]),
+			})
 		}
 	}
 
 	if strings.HasPrefix(reqURL, "/") {
 		if scheme != "http" || host == "" {
-			host = headers["Host"]
+			host = headerValue(headers, "Host")
 		}
 		if host != "" {
 			reqURL = scheme + "://" + host + reqURL
