@@ -724,6 +724,45 @@ func TestConcurrentMergeAndProveGoalDoNotDeadlock(t *testing.T) {
 	}
 }
 
+// A merge that copies a location onto the kept finding's node, while
+// prove_goal cites that node for a goal the merge holds.
+func TestMergeWaitsForProveGoalOnThePrimary(t *testing.T) {
+	t.Parallel()
+	s := testDB(t)
+	ctx := context.Background()
+	taskID, expID := testEngagement(t, s, "merge-prove-primary")
+	primary := addAt(t, s, taskID, expID, "", "/login")
+	node := findingNodeID(t, s, primary)
+	secondary, secondaryNode := addTestFinding(t, s, taskID, expID)
+	goal := provedGoal(t, s, expID, secondaryNode)
+
+	// The open insert stops the merge at the goal proof it is about to copy.
+	tx, pid := txPID(t, s)
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO exploration_edges(exploration_id, src_id, rel, dst_id) VALUES ($1, $2, 'proves', $3)`, expID, node, goal); err != nil {
+		t.Fatal(err)
+	}
+	merged, proved := make(chan error, 1), make(chan error, 1)
+	go func() { _, err := s.MergeFindings(ctx, taskID, primary, []int64{secondary}); merged <- err }()
+	waitBlockedBy(t, s, pid)
+	var mergePID int
+	if err := s.QueryRowContext(ctx, `SELECT pid FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))`, pid).Scan(&mergePID); err != nil {
+		t.Fatal(err)
+	}
+	go func() { proved <- s.ProveGoal(ctx, expID, goal, node) }()
+	waitBlockedBy(t, s, mergePID)
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-merged; err != nil {
+		t.Errorf("MergeFindings: %v", err)
+	}
+	if err := <-proved; err != nil {
+		t.Errorf("ProveGoal: %v", err)
+	}
+	wantGoal(t, s, goal, "met")
+}
+
 func TestConcurrentCrossedProveGoalsDoNotDeadlock(t *testing.T) {
 	t.Parallel()
 	s := testDB(t)
