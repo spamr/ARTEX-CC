@@ -67,19 +67,21 @@ func TestServiceProtocols(t *testing.T) {
 		"sctp is the third":            {[]step{record("sctp", "a"), record("tcp", "b")}, []string{"domain sctp a", "domain tcp b"}},
 		"case and spaces":              {[]step{record("tcp", "a"), record(" TCP\n", "b"), record("\tUdp ", "c")}, []string{"domain tcp b", "domain udp c"}},
 		"part of a word":               {[]step{imported("notudp", "a"), record("tcp", "b")}, []string{"domain tcp b"}},
-		"known after unknown":          {[]step{record("", "a"), record("udp", "b"), record("tcp", "c")}, []string{"domain udp b", "domain tcp c"}},
-		"unknown joins the oldest":     {[]step{record("udp", "a"), record("tcp", "b"), record("", "c")}, []string{"domain udp c", "domain tcp b"}},
+		"known after unknown":          {[]step{record("", "a"), record("udp", "b"), record("tcp", "c")}, []string{"domain tcp c", "domain udp b"}},
+		"unknown joins tcp":            {[]step{record("udp", "a"), record("tcp", "b"), record("", "c")}, []string{"domain udp a", "domain tcp c"}},
+		"unknown beside udp":           {[]step{record("udp", "a"), record("", "b"), record("sctp", "c"), record("", "d")}, []string{"domain udp a", "domain - d", "domain sctp c"}},
 		"unknown alone":                {[]step{record("", "a"), record("", "b")}, []string{"domain - b"}},
 		"other value is unknown":       {[]step{record("tcp", "a"), record("tls", "b")}, []string{"domain tcp b"}},
 		"other value alone is kept":    {[]step{record("tls", "a"), record("", "b")}, []string{"domain tls b"}},
 		"known after other value":      {[]step{record("tls", "a"), record("tcp", "b")}, []string{"domain tcp b"}},
 		"legacy spelling":              {[]step{stored(`{"proto":" TCP "}`), record("tcp", "a"), record("", "b")}, []string{"domain tcp b"}},
-		"legacy number":                {[]step{stored(`{"proto":6}`), record("udp", "a")}, []string{"domain udp a"}},
+		"legacy number":                {[]step{stored(`{"proto":6}`), record("udp", "a"), record("tcp", "b")}, []string{"domain tcp b", "domain udp a"}},
 		"legacy list":                  {[]step{stored(`{"proto":["tcp"]}`), record("tcp", "a")}, []string{"domain tcp a"}},
 		"legacy extra that is a text":  {[]step{stored(`"proto"`), record("tcp", "a"), record("tcp", "b")}, []string{`"proto"`, "domain tcp b"}},
-		"both stored":                  {[]step{stored(`{}`), stored(`{"proto":"tcp"}`), record("tcp", "a"), record("udp", "b")}, []string{"domain udp b", "domain tcp a"}},
+		"both stored":                  {[]step{stored(`{}`), stored(`{"proto":"tcp"}`), record("tcp", "a"), record("udp", "b")}, []string{"domain -", "domain tcp a", "domain udp b"}},
 		"imported, two protocols":      {[]step{imported("tcp", "a"), imported("udp", "b"), imported("tcp", "c")}, []string{"domain tcp a", "domain udp b"}},
-		"imported known after unknown": {[]step{imported(nil, "a"), imported("udp", "b")}, []string{"domain udp a"}},
+		"imported known after unknown": {[]step{imported(nil, "a"), imported("udp", "b"), imported("tcp", "c")}, []string{"domain tcp a", "domain udp b"}},
+		"imported unknown beside udp":  {[]step{imported("udp", "a"), imported(nil, "b")}, []string{"domain udp a", "domain - b"}},
 		"imported unknown":             {[]step{imported("udp", "a"), imported("tcp", "b"), imported(nil, "c")}, []string{"domain udp a", "domain tcp b"}},
 		"imported number":              {[]step{imported(17, "a"), imported("tcp", "b")}, []string{"domain tcp a"}},
 		"imported null, then object":   {[]step{imported(map[string]any{"x": nil}, "a"), imported(nil, "b"), imported("tcp", "c")}, []string{"domain tcp a"}},
@@ -95,6 +97,33 @@ func TestServiceProtocols(t *testing.T) {
 				t.Errorf("services = %q, want %q", got, tt.want)
 			}
 		})
+	}
+}
+
+// A UDP port is not hidden behind a service of its name that was recorded
+// without a protocol and tested.
+func TestServiceWithoutProtocolLeavesUDPUntested(t *testing.T) {
+	t.Parallel()
+	s := testDB(t)
+	ctx := context.Background()
+	for _, order := range [][]string{{"", "udp"}, {"udp", ""}} {
+		taskID, expID := testEngagement(t, s, "service-untested")
+		for _, proto := range order {
+			id, err := s.InsertAsset(ctx, taskID, tools.AssetInput{Type: AssetService, ServiceName: "domain", IP: "192.0.2.53", Port: 53, Proto: proto})
+			if err == nil && proto == "" {
+				_, err = s.AddFact(ctx, expID, 0, map[string]any{"summary": "tested"}, []int64{id})
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		untested, _, err := s.ListUntestedAssets(ctx, taskID, AssetService, 10, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(untested) != 1 || untested[0].Label != "domain/udp" {
+			t.Errorf("order %q: untested = %+v, want the UDP service", order, untested)
+		}
 	}
 }
 
@@ -203,12 +232,12 @@ func TestAssignSetAsideWhileRecordingService(t *testing.T) {
 			}
 		})
 		wg.Go(func() {
-			if _, err := s.InsertAsset(ctx, taskID, tools.AssetInput{Type: AssetService, ServiceName: "x", IP: "192.0.2.1", Port: port, Proto: "udp"}); err != nil {
+			if _, err := s.InsertAsset(ctx, taskID, tools.AssetInput{Type: AssetService, ServiceName: "x", IP: "192.0.2.1", Port: port, Proto: "tcp"}); err != nil {
 				t.Error(err)
 			}
 		})
 		wg.Wait()
-		wantStrings(t, s, fmt.Sprintf("port %d", port), []string{"udp"},
+		wantStrings(t, s, fmt.Sprintf("port %d", port), []string{"tcp"},
 			`SELECT COALESCE(extra->>'proto', '-') FROM assets WHERE task_id = $1 AND port = $2`, taskID, port)
 	}
 }

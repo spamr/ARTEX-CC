@@ -1548,7 +1548,7 @@
          "type": "integer"
         },
         "proto": {
-         "description": "transport protocol of a non-HTTP service (optional); TCP and UDP on one port are two services. Without it, or with any other value, the oldest service of that name on the port is updated",
+         "description": "transport protocol of a non-HTTP service (optional); TCP and UDP on one port are two services. Without it, or with any other value, the service counts as TCP",
          "enum": [
           "tcp",
           "udp",

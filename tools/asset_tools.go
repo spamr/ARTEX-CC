@@ -72,7 +72,7 @@ func makeInsertAssets(store Store, taskID int64) Tool {
 					"service_name": str("service name, e.g. ssh/mysql/redis (required for non-HTTP service)"),
 					"service_ip":   str("optional enrichment IP"),
 					"port":         intp("port number (required for non-HTTP service)"),
-					"proto":        enm([]string{"tcp", "udp", "sctp"}, "transport protocol of a non-HTTP service (optional); TCP and UDP on one port are two services. Without it, or with any other value, the oldest service of that name on the port is updated"),
+					"proto":        enm([]string{"tcp", "udp", "sctp"}, "transport protocol of a non-HTTP service (optional); TCP and UDP on one port are two services. Without it, or with any other value, the service counts as TCP"),
 					"method":       str("HTTP method (required for endpoint)"),
 					"params":       map[string]any{"type": "array", "description": "request parameters (optional)", "items": map[string]any{"type": "object"}},
 				}, "type"),

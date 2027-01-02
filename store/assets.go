@@ -476,14 +476,15 @@ func upsertAsset(tx *sql.Tx, taskID int64, item AssetInput, fillMissing bool) (i
 		}
 		domain, ip := DomainKey(item.Domain), strings.TrimSpace(item.IP)
 		stored, given := serviceProto("extra"), serviceProto("$6::jsonb")
-		// The protocol to store, that of the oldest service here when none is
-		// given, and the service without one that takes it. Planned on each call:
-		// a plan kept from when the table was small reads all of it.
+		// The protocol to store, and the service without one that takes it. A
+		// missing protocol counts as TCP, or it would hide a UDP port nobody has
+		// looked at. Planned on each call: a plan kept from when the table was
+		// small reads all of it.
 		var proto string
 		var untyped int64
 		err := tx.QueryRow(`
-			SELECT COALESCE(NULLIF(`+given+`, ''), (array_agg(`+stored+` ORDER BY id))[1], ''),
-			       CASE WHEN `+given+` = '' OR bool_or(`+stored+` = `+given+`) THEN 0
+			SELECT CASE WHEN `+given+` = '' AND bool_or(`+stored+` = 'tcp') THEN 'tcp' ELSE `+given+` END,
+			       CASE WHEN `+given+` <> 'tcp' OR bool_or(`+stored+` = 'tcp') THEN 0
 			       ELSE COALESCE(min(id) FILTER (WHERE `+stored+` = '' AND jsonb_typeof(extra) = 'object'), 0) END
 			FROM assets WHERE type='service' AND service_type='other' AND task_id = $1 AND service_name = $2
 			  AND COALESCE(domain,'') = $3 AND COALESCE(ip,'') = $4 AND port = $5`,
