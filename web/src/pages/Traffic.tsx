@@ -419,7 +419,7 @@ function Exchanges(detailHeight: DetailHeight) {
           {detail.data ? (
             <div className="flex min-h-0 flex-1 divide-border md:divide-x">
               <HttpPanel label="Request" content={detail.data.request} url={detail.data.url} className={cn('md:pl-3', pane !== 'request' && 'max-md:hidden')} />
-              <HttpPanel label="Response" content={detail.data.response} className={cn('md:pr-3', pane !== 'response' && 'max-md:hidden')} />
+              <HttpPanel label="Response" content={detail.data.response} decoded={detail.data.response_decoded} className={cn('md:pr-3', pane !== 'response' && 'max-md:hidden')} />
             </div>
           ) : detail.error ? (
             <ErrorNotice what="this exchange" error={detail.error} onRetry={() => detail.refetch()} className="m-3 md:mx-6" />
@@ -456,7 +456,7 @@ function shortContentType(ct: string): string {
   return base.replace('application/', '').replace('text/', '')
 }
 
-function HttpPanel({ label, content, url, className }: { label: string; content: string; url?: string; className?: string }) {
+function HttpPanel({ label, content, url, decoded, className }: { label: string; content: string; url?: string; decoded?: boolean; className?: string }) {
   const [copied, setCopied] = useState(false)
   const [copiedCurl, setCopiedCurl] = useState(false)
   const { shown, note } = useMemo(() => formatHttp(content), [content])
@@ -504,6 +504,7 @@ function HttpPanel({ label, content, url, className }: { label: string; content:
         </div>
       </div>
       <div className="min-h-0 flex-1 overflow-auto px-3 pb-3">
+        {decoded && <p className="pb-1 text-xs text-muted-foreground">Body decoded from its Content-Encoding.</p>}
         {note && <p className="pb-1 text-xs text-muted-foreground">{note}</p>}
         <pre className="font-mono text-xs leading-relaxed whitespace-pre-wrap break-all">
           {shown}

@@ -469,10 +469,10 @@ func TestMergeFindingsMock(t *testing.T) {
 		))
 
 	mock.ExpectExec(`SELECT n.id FROM exploration_nodes n`).
-		WithArgs([]int64{20}).
+		WithArgs([]int64{20, 10}).
 		WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectExec(`SELECT g.id FROM exploration_nodes g`).
-		WithArgs([]int64{20}, RelProves, KindGoal).
+		WithArgs([]int64{20, 10}, RelProves, KindGoal).
 		WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectQuery(`SELECT f.id FROM findings f JOIN exploration_nodes n`).
 		WithArgs([]int64{20}).
@@ -574,10 +574,10 @@ func TestMergeFindingsRefusesPreLeadCaptureMock(t *testing.T) {
 			"", "", "", "",
 		))
 	mock.ExpectExec(`SELECT n.id FROM exploration_nodes n`).
-		WithArgs([]int64{20}).
+		WithArgs([]int64{20, 10}).
 		WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectExec(`SELECT g.id FROM exploration_nodes g`).
-		WithArgs([]int64{20}, RelProves, KindGoal).
+		WithArgs([]int64{20, 10}, RelProves, KindGoal).
 		WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectQuery(`SELECT f.id FROM findings f JOIN exploration_nodes n`).
 		WithArgs([]int64{20}).

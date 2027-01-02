@@ -160,7 +160,7 @@ func (t *Traffic) jsEndpoints(ctx context.Context, host string, now func() time.
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
-			gap = fmt.Sprintf("reading it took too long: only its first %d of %d bytes were read", n, len(src))
+			gap = fmt.Sprintf("reading it took too long: only its first %d of %d bytes were read. Another page may read more or less of it, so entries can be missing between two pages", n, len(src))
 			bodies[hash] = gap
 		}
 		if gap != "" {
