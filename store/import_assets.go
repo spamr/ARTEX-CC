@@ -44,7 +44,8 @@ func (s *Store) importAssets(ctx context.Context, tx *sql.Tx, taskID int64, comp
 		if err != nil || kerr != nil {
 			return s.importAssetsEach(ctx, tx, taskID, companyIDs, assets)
 		}
-		p.key, p.input, p.lists = string(key), input, lists
+		// The JSON leaves out an empty list as well as a null one, which is refused.
+		p.key, p.input, p.lists = fmt.Sprintf("%t %s", input.Technologies == nil, key), input, lists
 		p.lists.oldID = exportMapInt64(a, "id")
 		repeated = repeated || seen[p.key]
 		seen[p.key] = true
@@ -55,18 +56,20 @@ func (s *Store) importAssets(ctx context.Context, tx *sql.Tx, taskID int64, comp
 	}
 	ids := map[int64]int64{}
 	lists := map[int64]*importedLists{}
-	written, lastSub := map[string]int64{}, map[string]string{}
+	written, settled, lastSub := map[string]int64{}, map[string]bool{}, map[string]string{}
 	urls, order := []string(nil), []int64(nil)
 	for i := range prepared {
 		p := &prepared[i]
 		urls = append(urls, p.url)
+		// The first upsert inserts and the second updates, which can still fill a
+		// column. From then on an identical entry changes nothing.
 		id, known := written[p.key]
-		upsert := !known
+		upsert := !settled[p.key]
 		if p.input.Type == AssetSubdomain {
 			// Which row a subdomain entry belongs to depends on earlier entries;
 			// only an identical entry right after one for the same domain is safe.
 			domain := DomainKey(p.input.Domain)
-			upsert = !known || lastSub[domain] != p.key
+			upsert = upsert || lastSub[domain] != p.key
 			lastSub[domain] = p.key
 		} else if p.input.Type == AssetService && p.input.Port == nil && p.input.ServiceType != "http" {
 			// No unique index matches a NULL port: this makes a new asset.
@@ -77,7 +80,7 @@ func (s *Store) importAssets(ctx context.Context, tx *sql.Tx, taskID int64, comp
 			if id, err = upsertAsset(tx, taskID, p.input, true); err != nil {
 				return nil, nil, fmt.Errorf("import asset (old id %d): %w", p.lists.oldID, err)
 			}
-			written[p.key] = id
+			written[p.key], settled[p.key] = id, known
 		}
 		if p.lists.oldID > 0 {
 			ids[p.lists.oldID] = id

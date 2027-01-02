@@ -486,6 +486,36 @@ func TestImportRepeatedAssetParamsShapes(t *testing.T) {
 	}
 }
 
+// The second of two equal entries updates the asset, which takes a record type
+// that is no string from extra. Later ones change nothing.
+func TestImportRepeatedSubdomainFillsRecordType(t *testing.T) {
+	s := testDB(t)
+	entry := func(id int) map[string]any {
+		return map[string]any{"id": float64(id), "type": AssetSubdomain, "domain": "a.example.com",
+			"extra": map[string]any{"record_type": float64(5), "params": []any{fmt.Sprint("p", id)}}}
+	}
+	taskID, _, err := s.ImportEngagementData(t.Context(), &tools.EngagementExport{Version: 1, Assets: []map[string]any{entry(1), entry(2), entry(3)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := importedAssets(t, s, taskID)
+	if len(got) != 1 || got[0].RecordType != "5" || !sameJSON(t, got[0].Extra["params"], []any{"p1", "p2", "p3"}) {
+		t.Errorf("assets = %+v, want one with record type 5 and all params", got)
+	}
+}
+
+// A null list is refused also after equal entries whose list is empty.
+func TestImportNullTechnologiesAfterRepeats(t *testing.T) {
+	s := testDB(t)
+	entry := func(technologies any) map[string]any {
+		return map[string]any{"type": AssetService, "service_type": "http", "url": "http://a.example.com/", "technologies": technologies}
+	}
+	_, _, err := s.ImportEngagementData(t.Context(), &tools.EngagementExport{Version: 1, Assets: []map[string]any{entry([]any{"php"}), entry([]any{}), entry([]any{"nginx"}), entry(nil)}})
+	if err == nil || !strings.Contains(err.Error(), "technologies") {
+		t.Errorf("error = %v, want the null list refused", err)
+	}
+}
+
 func TestImportNullTechnologiesStillErrors(t *testing.T) {
 	t.Parallel()
 	s := testDB(t)
