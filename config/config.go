@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/BurntSushi/toml"
+
+	"github.com/SREsAreHumanToo/ARTEX-CC/internal/atomicfile"
 )
 
 const engagementFile = ".artex.json"
@@ -63,7 +65,7 @@ func SaveEngagement(dataDir string, cfg EngagementConfig) error {
 		return err
 	}
 	data = append(data, '\n')
-	return os.WriteFile(filepath.Join(dataDir, engagementFile), data, 0o600)
+	return atomicfile.WriteFile(filepath.Join(dataDir, engagementFile), data)
 }
 
 // LoadOrDefault reads a config file at path. Both JSON (.json) and TOML (.toml)
