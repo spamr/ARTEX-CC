@@ -176,12 +176,13 @@ type tunnelURL struct {
 }
 
 // nameTunnelTarget has f's URL name the CONNECT target of its TLS tunnel, if f
-// is sent there and asks for another host. It also gives all requests of a
+// is sent there and asks for another host: an absolute http:// URL is not, and
+// keeps its own. It also gives all requests of a
 // tunnel one address, or the transport would start to read the tunnel's only
 // connection a second time.
 func (t *Traffic) nameTunnelTarget(f *mproxy.Flow) {
 	raw, cc, u := f.Request.Raw(), f.ConnContext, f.Request.URL
-	if t == nil || raw == nil || cc == nil || cc.ClientConn == nil || !cc.ClientConn.Tls {
+	if t == nil || raw == nil || cc == nil || cc.ClientConn == nil || !cc.ClientConn.Tls || otherUpstream(f) {
 		return
 	}
 	host, port, connect := t.destination(f)

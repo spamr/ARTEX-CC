@@ -355,7 +355,9 @@ func TestTunnelHostStreamsAndFailures(t *testing.T) {
 	if _, got := sendOn(t, c, br, "GET /sse HTTP/1.1\r\nHost: v.test\r\n\r\n"); got != "data: v.test\n\n" {
 		t.Errorf("event stream %q", got)
 	}
-	fa.wait(t, audit.EventHTTP, 1)
+	if got := fa.wait(t, audit.EventHTTP, 1)[0].Attrs["artex.http.host_header"]; got != "v.test" {
+		t.Errorf("artex.http.host_header %v, want v.test", got)
+	}
 	rows := pageAll(t, tr, PageQuery{})
 	if len(rows) != 1 || rows[0].URL != s.URL+"/sse" || recordedHost(t, tr, rows[0].ID) != "v.test" {
 		t.Errorf("recorded %+v, want %s/sse with Host v.test", rows, s.URL)
@@ -392,6 +394,37 @@ func TestTunnelPortWithLeadingZero(t *testing.T) {
 	}
 	if n := len(scopeAlerts(fa)); n != 1 {
 		t.Errorf("%d alerts for one tunnel", n)
+	}
+}
+
+// An absolute http:// URL that names the tunnel's target does not go through the
+// tunnel. It keeps its port: without ":443" it would go to port 80.
+func TestAbsoluteURLInTunnelKeepsItsPort(t *testing.T) {
+	for _, listen := range []string{"127.0.0.1:0", "127.0.0.1:443"} {
+		t.Run(listen, func(t *testing.T) {
+			l, err := net.Listen("tcp", listen)
+			if err != nil {
+				t.Skip(err) // port 443 can need root
+			}
+			s := httptest.NewUnstartedServer(http.NotFoundHandler())
+			s.Listener.Close()
+			s.Listener = l
+			s.StartTLS()
+			t.Cleanup(s.Close)
+			_, port, _ := net.SplitHostPort(l.Addr().String())
+			tr, fa := startTaggedProxy(t)
+			onlyLocalhost(t, tr)
+			c, br := tlsTunnel(t, tr, "localhost:"+port, "localhost")
+			own := "http://localhost:0" + port + "/x"
+			// The target answers 400 to HTTP without TLS.
+			if code, body := sendOn(t, c, br, "GET "+own+" HTTP/1.1\r\nHost: localhost\r\n\r\n"); code != http.StatusBadRequest {
+				t.Errorf("%d %q, want the answer of port %s", code, body, port)
+			}
+			fa.wait(t, audit.EventHTTP, 1)
+			if rows := pageAll(t, tr, PageQuery{}); len(rows) != 1 || rows[0].URL != own {
+				t.Errorf("recorded %+v, want %s", rows, own)
+			}
+		})
 	}
 }
 
