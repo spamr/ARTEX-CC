@@ -625,7 +625,7 @@ func TestImportNullTechnologiesStillErrors(t *testing.T) {
 	}
 }
 
-// The entries of one asset list 200,000 params in all. Rewriting them for every
+// The entries of one asset list 300,000 params in all. Rewriting them for every
 // entry takes more than ten times the limit, and writing them once less than a
 // tenth.
 func TestImportRepeatedAssetIsFast(t *testing.T) {
@@ -636,7 +636,7 @@ func TestImportRepeatedAssetIsFast(t *testing.T) {
 	} {
 		t.Run(asset["type"].(string), func(t *testing.T) {
 			bundle := &tools.EngagementExport{Version: 1}
-			const entries, each = 2000, 100
+			const entries, each = 3000, 100
 			for i := range entries {
 				params := make([]any, each)
 				for j := range params {
@@ -646,7 +646,7 @@ func TestImportRepeatedAssetIsFast(t *testing.T) {
 				entry["extra"] = map[string]any{"page_title": fmt.Sprint(i), "params": params}
 				bundle.Assets = append(bundle.Assets, entry)
 			}
-			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 			defer cancel()
 			taskID, _, err := s.ImportEngagementData(ctx, bundle)
 			if err != nil {
