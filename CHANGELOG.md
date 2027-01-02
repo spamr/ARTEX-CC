@@ -56,6 +56,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The **Add MCP server** form takes one argument per line, so an argument can contain spaces. It split them at every space, and `--dir "/my path"` reached the server as three arguments with the quotes still in them. A server saved that way keeps the split arguments: delete it and add it again. An environment line that is not `KEY=value` is now named and nothing is saved; it was dropped without a message. (#886)
 - `prove_goal` refuses a fact or finding that was superseded when its intent was reopened, and names the intent (#839). It took them, so a goal that the reopening had set back to open could be marked met again with the evidence set aside. The redone work has to record new evidence; a goal can still be proved again with evidence that was never superseded.
 - A wrap-up decision could skip another conversation in the moment between its status changing to held and its pause notice being written, and it then stayed paused (#859).
+- The **Size** column of the Traffic page sorts by size. The page asked for a column name that the server did not know, which then sorted by time without a message. `GET /api/traffic` now refuses an unknown `sort` with status 400.
 
 ## [0.16.1] - 2027-01-01
 
