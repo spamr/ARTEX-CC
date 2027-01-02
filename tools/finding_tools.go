@@ -318,7 +318,7 @@ func makeMergeFindings(store Store, taskID int64) Tool {
 		Description: "Merge two or more findings into a single primary finding. " +
 			"Evidence, bound traffic, bound callbacks, bound captures and assets from secondary findings are folded into the primary: " +
 			"traffic and callback bindings are copied and capture bindings move, since one capture backs one finding. " +
-			"A merge into a scanner lead is refused if any secondary holds a capture that started before the lead was imported; use that finding as primary_id instead. " +
+			"A merge into a scanner lead is refused if any secondary not marked superseded_by_reopen holds a capture that started before the lead was imported; use that finding as primary_id instead. " +
 			"So is one that would leave a met goal resting on a scanner lead with nothing bound as proof or verification. A secondary marked superseded_by_reopen gives the primary none of its goal proofs, and a scanner lead none of its traffic and captures. " +
 			"Secondary findings are marked as duplicates with a pointer to the primary. " +
 			"If primary_id was already merged, the merge goes to the live finding it now points to: " +
