@@ -1773,6 +1773,9 @@ func parseTime(name, s string) (time.Time, error) {
 	if err != nil {
 		return time.Time{}, fmt.Errorf("%s must be an RFC 3339 time such as 2026-01-31T15:04:05Z, got %q", name, s)
 	}
+	if t.IsZero() {
+		return time.Time{}, fmt.Errorf("%s is the zero time 0001-01-01T00:00:00Z; leaving it out means no limit, got %q", name, s)
+	}
 	return t, nil
 }
 
