@@ -19,11 +19,10 @@ const (
 	maxJSLiteral = 4 * maxJSURL
 	// jsPart stands in a URL for what the script fills in when it runs.
 	jsPart = "{}"
-	// jsCallWindow is how much code before a string is searched for the call
-	// that takes it.
-	jsCallWindow = 48
 	// maxJSNested is how many backquotes of inner templates a template may have.
 	maxJSNested = 8
+	maxJSInner  = 256 // bytes of the expressions in an attribute, when they have quotes
+	maxJSName   = 32  // longer than any name looked for
 	jsSpace     = " \t\r\n"
 	jsQuotes    = jsSpace + "\"'`\\" // and the space around them
 	// jsCut ends a URL of which the rest is not shown.
@@ -42,6 +41,8 @@ var (
 	// also in a URL that is percent-encoded once or twice, and after variables at
 	// the start: (colon)slashes(host).
 	jsAuthorityRe = regexp.MustCompile(`(?i)(?:(:|%(?:25)?3A|)(?:/|%(?:25)?2F){2,}|^(?:\{[\w.$-]*\})+)([^/?#&]*)`)
+	// jsBareLoginRe matches the login of a URL without a scheme.
+	jsBareLoginRe = regexp.MustCompile(`^[^/?#:@%{]+:[^/?#@]*@`)
 	// jsHostEndRe matches what ends the host of an encoded URL. In one that is
 	// not, these belong to a password.
 	jsHostEndRe = regexp.MustCompile(`(?i)%(?:25)?(?:2F|3F|23|26|20)`)
@@ -53,6 +54,10 @@ var (
 	// jsBaseRe matches the variables, {} or named, that stand before a path.
 	jsBaseRe = regexp.MustCompile(`^(?:\{[\w.$-]*\})+`)
 	jsVarRe  = regexp.MustCompile(`\{[^{}]*\}`)
+	// jsSchemeRe matches the start of javascript:, mailto: and the like.
+	jsSchemeRe = regexp.MustCompile(`^[\w+.-]+:`)
+	// jsPageRe matches the name of a page or data file.
+	jsPageRe = regexp.MustCompile(`(?i)^[^#]*\.(?:php\d?|[sx]?html?|as[hmp]x?|jspx?|do|action|cgi|pl|cfm|json|xml|js|csv|pdf)(?:#|$)`)
 	// jsRouteRe matches a parameter of a Next.js route: [id], [...slug].
 	jsRouteRe = regexp.MustCompile(`[-/._]\[{1,2}(?:\.\.\.)?\w+(?:-\w{2,})*\]{1,2}`)
 	// jsGroupRe matches a group at the start of one: /(auth), /(..).
@@ -78,23 +83,33 @@ type jsLeftOut struct {
 // at most maxJSNested quotes of its kind before its end, so the time is linear in
 // len(src).
 func scanJS(src []byte, emit func(jsURL)) (left jsLeftOut) {
+	calls := newJSConcat(src)
 	for i, c := range src {
+		if c == '(' || len(calls.open) > 0 {
+			calls.step(src, i)
+		}
 		if c != '"' && c != '\'' && c != '`' {
 			continue
 		}
-		value, end, state := readJSLiteral(src, i)
+		argument := calls.argument()
+		// The backslash is that of a quote inside another string.
+		before := argument != nil || bytes.HasSuffix(bytes.TrimRight(src[:i], jsSpace+`\`), []byte("+"))
+		value, end, state := readJSLiteral(src, i, before, &calls)
 		if state == jsNone || value == "" {
 			continue
 		}
 		method, call := jsCall(src[:i])
-		if !strings.ContainsAny(value, "/?") && call != jsTakesURL {
+		if !strings.ContainsAny(value, "/?") && call != jsTakesURL && call != jsAttribute {
 			continue
 		}
-		before, after := jsJoined(src, i, end)
+		if argument == nil && src[end-2] != '\\' {
+			argument = calls.around(src[end-1])
+		}
+		after := state == jsWhole && jsContinues(src[end:], argument)
 		if before && !strings.HasPrefix(value, jsPart) {
 			value = jsPart + value
 		}
-		if after && state == jsWhole && !strings.HasSuffix(value, jsPart) {
+		if after && !strings.HasSuffix(value, jsPart) {
 			value += jsPart
 		}
 		if state == jsOdd {
@@ -121,11 +136,11 @@ func scanJS(src []byte, emit func(jsURL)) (left jsLeftOut) {
 		case slices.Contains(jsStaticExts, strings.ToLower(path.Ext(file))):
 			left.static++
 			continue
-		case state == jsOdd:
+		case state != jsWhole:
 			value += jsCut
 		}
 		u := jsURL{method: method}
-		u.value, u.login = removeJSLogin(value, state == jsOdd)
+		u.value, u.login = removeJSLogin(value, state != jsWhole)
 		emit(u)
 	}
 	return left
@@ -139,6 +154,10 @@ func scanJS(src []byte, emit func(jsURL)) (left jsLeftOut) {
 func removeJSLogin(value string, cut bool) (stripped string, found bool) {
 	if !strings.ContainsAny(value, ":@%") {
 		return value, false
+	}
+	if bare := jsBareLoginRe.FindString(value); bare != "" && !strings.HasPrefix(bare, "mailto:") {
+		stripped, _ = removeJSLogin(value[len(bare):], cut)
+		return stripped, true
 	}
 	var out strings.Builder
 	done := 0
@@ -192,41 +211,6 @@ func jsLastMatch(re *regexp.Regexp, s string) []int {
 	return all[len(all)-1]
 }
 
-// jsJoined reports whether the script joins the string in src[start:end] to
-// something before it and after it, with + or concat.
-func jsJoined(src []byte, start, end int) (before, after bool) {
-	prev := bytes.TrimRight(src[max(0, start-jsCallWindow):start], jsSpace)
-	prev = bytes.TrimRight(prev, `\`) // of a quote inside another string
-	next := bytes.TrimLeft(src[end:min(end+jsCallWindow, len(src))], jsSpace)
-	before = bytes.HasSuffix(bytes.TrimRight(prev, jsSpace), []byte("+"))
-	after = bytes.HasPrefix(next, []byte("+")) || bytes.HasPrefix(next, []byte(".concat("))
-	if i := bytes.LastIndex(prev, []byte(".concat(")); i >= 0 {
-		if bytes.HasSuffix(prev[:i], []byte("]")) { // a list of strings
-			return before, after
-		}
-		depth := 1
-		for _, c := range prev[i+len(".concat("):] {
-			switch c {
-			case '(':
-				depth++
-			case ')':
-				depth--
-			case '[': // a list of strings
-				return before, after
-			}
-			if depth == 0 {
-				return before, after
-			}
-		}
-		if depth > 1 { // in a call that concat takes the result of
-			return before, after
-		}
-		before = true
-		after = after || bytes.HasPrefix(next, []byte(",")) || bytes.HasPrefix(next, []byte(").concat("))
-	}
-	return before, after
-}
-
 // How readJSLiteral read a string.
 type jsState int
 
@@ -234,14 +218,16 @@ const (
 	jsNone  jsState = iota // it cannot be a URL
 	jsWhole                // to its end
 	jsOdd                  // to a character that no URL has
+	jsOpen                 // to a template expression whose end is not found
 	jsLong                 // to maxJSLiteral
 )
 
 // readJSLiteral returns the string that starts at the quote src[start] and the
 // offset where reading it ended. Template expressions become jsPart; one
 // whose end is not found ends the string. A quote behind backslashes is its end too,
-// which is how a string inside a string looks.
-func readJSLiteral(src []byte, start int) (value string, end int, state jsState) {
+// which is how a string inside a string looks. joined says that the script joins it
+// to something before it.
+func readJSLiteral(src []byte, start int, joined bool, calls *jsConcat) (value string, end int, state jsState) {
 	quote := src[start]
 	if start+1 >= len(src) || !jsURLStart(src[start+1]) {
 		return "", start, jsNone
@@ -249,6 +235,7 @@ func readJSLiteral(src []byte, start int) (value string, end int, state jsState)
 	stop := min(len(src), start+maxJSLiteral)
 	var out []byte
 	ticks := 0
+	outer, inner := quote, stop // the kind of string that expressions are in, and where the last one ends
 	odd := func(i int) (string, int, jsState) {
 		// Code between two strings looks the same but for the end of the line.
 		n := bytes.IndexByte(src[i:stop], quote)
@@ -267,11 +254,17 @@ func readJSLiteral(src []byte, start int) (value string, end int, state jsState)
 			return string(out), i + 1, jsWhole
 		case c == '$' && i+1 < stop && src[i+1] == '{':
 			out = append(out, jsPart...)
-			if i = jsExpressionEnd(src[:stop], i+2, quote, &ticks); i < 0 {
-				if quote != '`' {
+			from := i + 2
+			i = jsExpressionEnd(src[:inner], from, outer, &ticks)
+			if i < 0 && outer != '`' { // an attribute inside a template
+				if _, call := jsCall(src[:start]); call == jsNoCall {
 					return "", start, jsNone
 				}
-				return string(out), stop, jsWhole
+				outer, inner = '`', min(stop, from+maxJSInner)
+				i = jsExpressionEnd(src[:inner], from, outer, &ticks)
+			}
+			if i < 0 {
+				return string(out), stop, jsOpen
 			}
 		case c == '\\':
 			at := i
@@ -282,7 +275,7 @@ func readJSLiteral(src []byte, start int) (value string, end int, state jsState)
 				return "", i, jsNone
 			}
 			i++
-			if src[i] == quote {
+			if src[i] == quote || jsInnerEnd(src, i, quote, joined, calls) {
 				return string(out), i + 1, jsWhole
 			}
 			r, n := jsEscape(src[i:stop])
@@ -300,6 +293,8 @@ func readJSLiteral(src []byte, start int) (value string, end int, state jsState)
 			i += n - 1
 		case jsURLChar(c):
 			out = append(out, c)
+		case jsInnerEnd(src, i, quote, joined, calls):
+			return string(out), i + 1, jsWhole
 		default:
 			return odd(i)
 		}
@@ -308,6 +303,24 @@ func readJSLiteral(src []byte, start int) (value string, end int, state jsState)
 		return "", stop, jsNone
 	}
 	return string(out), stop, jsLong
+}
+
+// jsInnerEnd reports whether the string that began with quote ends at src[i]
+// because one of them is inside the other, as in
+//
+//	'<a href="/users/'+id+'/edit">'
+//
+// The script goes on after the quote when that is the end of the outer string. Else
+// the string was joined to one that began the inner string, which ends here.
+func jsInnerEnd(src []byte, i int, quote byte, joined bool, calls *jsConcat) bool {
+	c := src[i]
+	if c == quote || c != '"' && c != '\'' && c != '`' {
+		return false
+	}
+	if jsContinues(src[i+1:], calls.around(c)) {
+		return true
+	}
+	return joined && i+1 < len(src) && strings.IndexByte(" \t\r\n>/,;:)]}\\"+string(quote), src[i+1]) >= 0
 }
 
 // jsExpressionEnd returns the offset of the brace that closes the template
@@ -415,7 +428,11 @@ func looksLikeURL(s string, call jsCallKind) bool {
 	if strings.HasPrefix(rest, "/") {
 		return jsLetterOrDigit(rest[1]) || jsGroupRe.MatchString(rest) || strings.IndexByte("_.~@:{%-?#[", rest[1]) >= 0
 	}
-	return call == jsTakesURL || call == jsMayTakeURL && strings.ContainsAny(rest, "/?") &&
+	if call == jsTakesURL {
+		return true
+	}
+	page := strings.ContainsAny(rest, "/?") || call == jsAttribute && jsPageRe.MatchString(rest)
+	return call != jsNoCall && page && (call != jsAttribute || !jsSchemeRe.MatchString(rest)) &&
 		!slices.ContainsFunc(mimeTypes, func(m string) bool { return strings.HasPrefix(lower, m) })
 }
 
@@ -430,8 +447,12 @@ type jsCallKind int
 const (
 	jsNoCall     jsCallKind = iota
 	jsMayTakeURL            // a call such as get, which maps and headers have too
+	jsAttribute             // an attribute that links, which a variable may be named as too
 	jsTakesURL              // a call or property that is for URLs
 )
+
+// jsAttributes are the attributes of HTML that hold a URL, without data-.
+var jsAttributes = strings.Fields("href src action formaction")
 
 // jsCallers are the names of calls that take a URL first, in lower case, with
 // the method the name gives.
@@ -448,13 +469,17 @@ var jsCallers = map[string]struct {
 // which that code names.
 func jsCall(before []byte) (method string, kind jsCallKind) {
 	// The backslash is that of a quote inside another string.
-	before = bytes.TrimRight(before[max(0, len(before)-jsCallWindow):], jsSpace+`\`)
+	before = bytes.TrimRight(before, jsSpace+`\`)
 	if base, ok := bytes.CutSuffix(before, []byte("+")); ok { // get(this.base + "
 		before = bytes.TrimRight(base, jsSpace)
 		for len(before) > 0 && (jsNameChar(before[len(before)-1]) || before[len(before)-1] == '.') {
 			before = before[:len(before)-1]
 		}
-		if before = bytes.TrimRight(before, jsSpace); !bytes.HasSuffix(before, []byte("(")) && !bytes.HasSuffix(before, []byte(",")) {
+		before = bytes.TrimRight(before, jsSpace)
+		if text, ok := bytes.CutSuffix(before, []byte("+")); ok { // 'href="' + base + '
+			before = bytes.TrimRight(text, jsQuotes)
+		}
+		if len(before) == 0 || strings.IndexByte("(,:=", before[len(before)-1]) < 0 {
 			return "", jsNoCall
 		}
 	}
@@ -473,9 +498,12 @@ func jsCall(before []byte) (method string, kind jsCallKind) {
 		if name, _ := jsLastName(before); ok && (name == "open" || name == "request") && jsCallers[verb].method != "" {
 			return jsCallers[verb].method, jsTakesURL
 		}
-	case ':', '=': // url: "
-		if name, _ := jsLastName(bytes.TrimRight(before, jsQuotes)); name == "url" {
+	case ':', '=': // url: " or href="
+		switch name, _ := jsLastName(bytes.TrimRight(before, jsQuotes)); {
+		case name == "url":
 			return "", jsTakesURL
+		case last == '=' && slices.Contains(jsAttributes, name):
+			return "", jsAttribute
 		}
 	}
 	return "", jsNoCall
@@ -489,7 +517,7 @@ func jsLastName(b []byte) (name string, before []byte) {
 	for i > 0 && jsNameChar(b[i-1]) {
 		i--
 	}
-	return strings.ToLower(string(b[i:])), b[:i]
+	return strings.ToLower(string(b[i:min(len(b), i+maxJSName)])), b[:i]
 }
 
 // jsURLHost returns the host that a URL from a script names, "" for a path. The

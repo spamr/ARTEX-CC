@@ -10,9 +10,10 @@ import (
 )
 
 const jsEndpointsNote = "Leads, not findings: an endpoint here is a string in a script, which may be unused, or answer nothing. " +
-	"{} stands for a part that the script fills in, and a path may continue a base URL that is not shown. " +
+	"{} stands for a part that the script fills in, … for an end that is not shown, and a path may continue a base URL that is not shown. " +
 	"An endpoint that is missing here can still exist. Only string literals are read, so a URL put together from variables does not show, " +
 	"and a relative path such as api/users is missing unless the code right before it, such as get( or url:, marks it as a URL. " +
+	"In HTML that a script builds, an address without quotes, as in href=/x, does not show. " +
 	"Only responses with a JavaScript type or a .js, .mjs or .cjs address are read, and only those that passed the recording proxy, which does not record a response of 5 MiB or more."
 
 // maxGapURL is how much of a script's address is shown.
