@@ -10,6 +10,10 @@ import (
 // the list before one, may be to be recognized.
 const maxJSRegexp = 256
 
+// jsBeforeRegexp are the characters after which a slash starts a regular
+// expression. After < it does too, but a closing tag in a string is more likely.
+const jsBeforeRegexp = "(,=:[!&|?{};+-*%~^>"
+
 // Kinds of an open bracket in jsConcat, beside '(', '[', '{' and '`'.
 const (
 	jsOfString  = 's' // concat of a string literal
@@ -219,7 +223,7 @@ func (p *jsConcat) skip(src []byte, i int) int {
 	case len(rest) == 0 || rest[0] == '*' || rest[0] == '/':
 		return i
 	}
-	if strings.IndexByte("(,=:[!&|?{};+-*%~^<>", p.prev) < 0 && !bytes.HasSuffix(bytes.TrimRight(src[max(0, i-16):i], jsSpace), []byte("return")) {
+	if strings.IndexByte(jsBeforeRegexp+"<", p.prev) < 0 && !bytes.HasSuffix(bytes.TrimRight(src[max(0, i-16):i], jsSpace), []byte("return")) {
 		return i
 	}
 	class := false
@@ -256,4 +260,23 @@ func jsContinues(src, open []byte) bool {
 		next = bytes.TrimLeft(rest, jsSpace)
 	}
 	return slices.ContainsFunc([]string{"+", ".concat(", "?.concat("}, func(s string) bool { return bytes.HasPrefix(next, []byte(s)) })
+}
+
+// jsEndsRegexp reports whether the quote at src[i] is the last character of a
+// regular expression, as in /"/g, so that the slash after it starts no path.
+func jsEndsRegexp(src []byte, i int) bool {
+	if !jsAfterRegexpRe.Match(src[i+1 : min(len(src), i+32)]) {
+		return false
+	}
+	before := src[max(0, i-maxJSRegexp):i]
+	before, escape := before[bytes.LastIndexByte(before, '\n')+1:], true
+	for escape {
+		slash := bytes.LastIndexByte(before, '/')
+		if slash < 0 {
+			return false
+		}
+		before, escape = bytes.CutSuffix(before[:slash], []byte(`\`))
+	}
+	before = bytes.TrimRight(before, jsSpace)
+	return len(before) == 0 || strings.IndexByte(jsBeforeRegexp, before[len(before)-1]) >= 0 || bytes.HasSuffix(before, []byte("return"))
 }

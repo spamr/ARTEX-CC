@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -191,7 +192,7 @@ func ProxyEnv(dir, proxyURL, caCert string) ([]string, error) {
 		return nil, fmt.Errorf("read the proxy CA: %w", err)
 	}
 	caPath := filepath.Join(dir, proxyCAFile)
-	if err := os.WriteFile(caPath, ca, 0o644); err != nil { //nolint:gosec // a CA certificate is public; executors must read it
+	if err := writeIfChanged(caPath, ca); err != nil {
 		return nil, err
 	}
 	bundle := append([]byte(nil), ca...)
@@ -202,7 +203,7 @@ func ProxyEnv(dir, proxyURL, caCert string) ([]string, error) {
 		}
 	}
 	bundlePath := filepath.Join(dir, proxyCABundle)
-	if err := os.WriteFile(bundlePath, bundle, 0o644); err != nil { //nolint:gosec // public certificates
+	if err := writeIfChanged(bundlePath, bundle); err != nil {
 		return nil, err
 	}
 	var env []string
@@ -214,6 +215,15 @@ func ProxyEnv(dir, proxyURL, caCert string) ([]string, error) {
 		env = append(env, name+"="+bundlePath)
 	}
 	return append(env, "NODE_EXTRA_CA_CERTS="+caPath), nil
+}
+
+// writeIfChanged leaves a file that already holds data alone: commands may be
+// reading it, and a full disk would cut it under them.
+func writeIfChanged(path string, data []byte) error {
+	if old, err := os.ReadFile(path); err == nil && bytes.Equal(old, data) { //nolint:gosec // a fixed name in the data dir
+		return nil
+	}
+	return os.WriteFile(path, data, 0o644) //nolint:gosec // a CA certificate is public; executors must read it
 }
 
 var proxyURLNames = []string{"HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "ALL_PROXY", "all_proxy"}
