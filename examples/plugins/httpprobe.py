@@ -9,7 +9,6 @@ httpprobe_probe. See https://artex-cc.com/docs/plugins/ for the contract.
 import ipaddress
 import json
 import os
-import re
 import ssl
 import sys
 import urllib.error
@@ -39,7 +38,23 @@ MANIFEST = {
 
 MAX_TIMEOUT = 120
 
-TITLE_RE = re.compile(rb"<title[^>]*>(.*?)</title>", re.IGNORECASE | re.DOTALL)
+TITLE_LIMIT = 64 * 1024
+
+
+def page_title(body):
+    # Plain byte searches over the first 64 KiB: a backtracking pattern over a
+    # body with many unclosed <title tags took time quadratic in its size.
+    head = body[:TITLE_LIMIT].lower()
+    start = head.find(b"<title")
+    if start < 0:
+        return ""
+    tag_end = head.find(b">", start + len(b"<title"))
+    if tag_end < 0:
+        return ""
+    close = head.find(b"</title>", tag_end + 1)
+    if close < 0:
+        return ""
+    return body[tag_end + 1:close].decode("utf-8", "replace").strip()
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -89,11 +104,10 @@ def fetch(opener, url, timeout):
         resp = e
     with resp:
         body = resp.read(1 << 20)
-        m = TITLE_RE.search(body)
         return {
             "status": resp.status,
             "length": len(body),
-            "title": m.group(1).decode("utf-8", "replace").strip() if m else "",
+            "title": page_title(body),
             "server": resp.headers.get("Server", ""),
         }
 

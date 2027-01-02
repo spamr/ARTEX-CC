@@ -11,14 +11,16 @@ export function downloadFile(content: string, filename: string, mimeType: string
   URL.revokeObjectURL(url)
 }
 
-// csvCell quotes a leading character on OWASP's CSV injection list (=, +, -,
-// @, tab, carriage return, line feed, full-width ＝＋－＠) as report.CSVCell
-// does, so a spreadsheet does not read the cell as a formula, and wraps the
-// cell in double quotes when it needs them.
+// csvCell puts a ' before a formula start (=, +, -, @, tab, CR, LF, full-width
+// ＝＋－＠) at the start of a cell and before =, +, -, @ or their full-width
+// forms after a semicolon, tab or line break, looking past spaces and double
+// quotes, as report.CSVCell does. A comma is not a boundary: a cell holding a
+// comma is double-quoted, as is one holding a semicolon, tab, quote, line
+// break or leading space.
 export function csvCell(v: unknown): string {
   const s = v == null ? '' : String(v)
-  const safe = /^[=+\-@\t\r\n＝＋－＠]/.test(s) ? `'${s}` : s
-  return /[",\r\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe
+  const safe = s.replace(/^(?=[ "]*[=+\-@\t\r\n＝＋－＠])|(?<=[;\t\r\n])(?=[ "]*[=+\-@＝＋－＠])/g, "'")
+  return /[",\r\n;\t]/.test(safe) || /^ /.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe
 }
 
 export function exportCSV(findings: Finding[], filename: string) {
