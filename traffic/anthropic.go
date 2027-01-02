@@ -209,12 +209,18 @@ var authSchemes = map[string]bool{"bearer": true, "basic": true, "digest": true,
 // anthropic stream masks before anything is written.
 func credentialHeader(name string) bool {
 	n := strings.ToLower(name)
+	return credentialWord(n) || strings.HasSuffix(n, "token") || strings.HasSuffix(n, "-key")
+}
+
+// credentialWord reports whether a name in lower case has a word that is about
+// credentials wherever it stands, unlike token and key.
+func credentialWord(n string) bool {
 	for _, s := range []string{"auth", "api-key", "apikey", "secret", "password", "credential", "cookie", "signature"} {
 		if strings.Contains(n, s) {
 			return true
 		}
 	}
-	return strings.HasSuffix(n, "token") || strings.HasSuffix(n, "-key")
+	return false
 }
 
 // maskHeaders copies h with every credential header value masked. An
