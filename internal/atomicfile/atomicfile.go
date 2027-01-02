@@ -17,13 +17,21 @@ const TempSuffix = ".tmp-"
 // rename onto it. The file is 0600, or has the mode and owner of old, the file
 // it replaces, when that is not nil.
 func Temp(path string, data []byte, old os.FileInfo) (string, error) {
+	return temp(path, data, old, 0o600)
+}
+
+func temp(path string, data []byte, old os.FileInfo, perm os.FileMode) (string, error) {
 	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+TempSuffix+"*")
 	if err != nil {
 		return "", err
 	}
 	_, err = f.Write(data)
-	if err == nil && old != nil {
-		err = keepModeAndOwner(f, old)
+	if err == nil {
+		if old != nil {
+			err = keepModeAndOwner(f, old)
+		} else if perm != 0o600 {
+			err = f.Chmod(perm)
+		}
 	}
 	if err == nil {
 		err = f.Sync()
@@ -38,11 +46,12 @@ func Temp(path string, data []byte, old os.FileInfo) (string, error) {
 	return f.Name(), nil
 }
 
-// WriteFile is os.WriteFile with mode 0600, but replaces the file whole. Where
-// that is not possible it writes in place, as os.WriteFile does: a file mounted
-// on its own into a container, a directory this user cannot write to, or a file
-// whose owner this user cannot give to another.
-func WriteFile(path string, data []byte) error {
+// WriteFile is os.WriteFile with perm for a new file, but replaces the file
+// whole. An existing file keeps its mode and owner. Where that is not possible
+// it writes in place, as os.WriteFile does: a file mounted on its own into a
+// container, a directory this user cannot write to, or a file whose owner this
+// user cannot give to another.
+func WriteFile(path string, data []byte, perm os.FileMode) error {
 	if target, err := filepath.EvalSymlinks(path); err == nil {
 		path = target
 	}
@@ -51,20 +60,30 @@ func WriteFile(path string, data []byte) error {
 		return err
 	}
 	if _, err := os.Lstat(path); err == nil && old == nil { // A link to a file that does not exist yet.
-		return os.WriteFile(path, data, 0o600)
+		return writeInPlace(path, data, perm, old)
 	}
-	tmp, err := Temp(path, data, old)
+	tmp, err := temp(path, data, old, perm)
 	if errors.Is(err, fs.ErrPermission) || errors.Is(err, syscall.EROFS) {
-		return os.WriteFile(path, data, 0o600)
+		return writeInPlace(path, data, perm, old)
 	}
 	if err != nil {
 		return err
 	}
 	if err := os.Rename(tmp, path); err != nil {
 		os.Remove(tmp)
-		return os.WriteFile(path, data, 0o600)
+		return writeInPlace(path, data, perm, old)
 	}
 	return nil
+}
+
+// writeInPlace is os.WriteFile, giving a new file perm even when the umask
+// would take bits away, and leaving an existing file's mode alone.
+func writeInPlace(path string, data []byte, perm os.FileMode, old os.FileInfo) error {
+	err := os.WriteFile(path, data, perm)
+	if err == nil && old == nil {
+		err = os.Chmod(path, perm)
+	}
+	return err
 }
 
 // writable describes the file at path, nil when there is none. It fails for one

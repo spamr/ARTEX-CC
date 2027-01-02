@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/SREsAreHumanToo/ARTEX-CC/internal/atomicfile"
 )
 
 // execEnvNames are the server variables an executor's command keeps: a chat
@@ -223,7 +225,7 @@ func writeIfChanged(path string, data []byte) error {
 	if old, err := os.ReadFile(path); err == nil && bytes.Equal(old, data) { //nolint:gosec // a fixed name in the data dir
 		return nil
 	}
-	return os.WriteFile(path, data, 0o644) //nolint:gosec // a CA certificate is public; executors must read it
+	return atomicfile.WriteFile(path, data, 0o644)
 }
 
 var proxyURLNames = []string{"HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "ALL_PROXY", "all_proxy"}

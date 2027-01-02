@@ -37,7 +37,7 @@ func want(t *testing.T, path, content string) {
 func TestWriteFileKeepsTheOldFileOnAFullDisk(t *testing.T) {
 	path, fresh := seed(t, 0o600), filepath.Join(t.TempDir(), "f")
 	restore := shortwrite.Limit(t, 4)
-	err, freshErr := WriteFile(path, []byte("newer")), WriteFile(fresh, []byte("newer"))
+	err, freshErr := WriteFile(path, []byte("newer"), 0o600), WriteFile(fresh, []byte("newer"), 0o600)
 	restore()
 	if err == nil || freshErr == nil {
 		t.Errorf("errors = %v, %v, want both writes to fail", err, freshErr)
@@ -55,7 +55,7 @@ func TestWriteFileReplacesTheFileWhole(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer reader.Close()
-	if err := WriteFile(path, []byte("newer")); err != nil {
+	if err := WriteFile(path, []byte("newer"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	want(t, path, "newer")
@@ -76,7 +76,7 @@ func TestWriteFileKeepsTheOwner(t *testing.T) {
 	if err := os.Chown(path, 1234, 2345); err != nil {
 		t.Fatal(err)
 	}
-	if err := WriteFile(path, []byte("newer")); err != nil {
+	if err := WriteFile(path, []byte("newer"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	want(t, path, "newer")
@@ -93,7 +93,7 @@ func TestWriteFileFollowsALink(t *testing.T) {
 		if err := os.Symlink(path, link); err != nil {
 			t.Fatal(err)
 		}
-		if err := WriteFile(link, []byte("newer")); err != nil {
+		if err := WriteFile(link, []byte("newer"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		want(t, path, "newer")
@@ -113,7 +113,7 @@ func TestWriteFileWhereTheDirectoryIsReadOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.Chmod(dir, 0o700) })
-	if err := WriteFile(path, []byte("newer")); err != nil {
+	if err := WriteFile(path, []byte("newer"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	want(t, path, "newer")
@@ -124,8 +124,33 @@ func TestWriteFileRefusesAReadOnlyFile(t *testing.T) {
 		t.Skip("root may write anywhere")
 	}
 	path := seed(t, 0o400)
-	if err := WriteFile(path, []byte("newer")); err == nil {
+	if err := WriteFile(path, []byte("newer"), 0o600); err == nil {
 		t.Error("replaced a file its owner made read-only")
 	}
 	want(t, path, "old")
+}
+
+func TestWriteFileNewModeIgnoresUmask(t *testing.T) {
+	old := syscall.Umask(0o077)
+	t.Cleanup(func() { syscall.Umask(old) })
+	path := filepath.Join(t.TempDir(), "f")
+	if err := WriteFile(path, []byte("new"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o644 {
+		t.Errorf("new file mode = %v, %v, want 0644 with umask 077", info, err)
+	}
+	// A symlink to a file that does not exist writes in place; the new target
+	// still gets the requested mode.
+	link := filepath.Join(t.TempDir(), "link")
+	target := filepath.Join(t.TempDir(), "target")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteFile(link, []byte("new"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(target); err != nil || info.Mode().Perm() != 0o644 {
+		t.Errorf("new target mode = %v, %v, want 0644 with umask 077", info, err)
+	}
 }
