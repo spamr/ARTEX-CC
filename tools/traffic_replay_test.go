@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -152,6 +154,134 @@ func TestTrafficReplayOfUnstoredBody(t *testing.T) {
 	r, err = tool.Run(context.Background(), json.RawMessage(`{"id":"cut","modify_body":"whole"}`))
 	if err != nil || r.IsError || len(*hits) != 1 {
 		t.Errorf("replay with modify_body = %q, %v, target got %q", r.Content, err, *hits)
+	}
+}
+
+// A replay without modify_body sends the body byte for byte as it was recorded,
+// wherever it is kept, or nothing.
+func TestTrafficReplaySendsTheWholeBody(t *testing.T) {
+	var got [][]byte
+	target := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		got = append(got, b)
+	}))
+	defer target.Close()
+	tr := startReplayProxy(t)
+	dir := filepath.Dir(filepath.Dir(tr.CACertPath()))
+	reg := NewRegistry()
+	RegisterTrafficTools(reg, tr, nil, 1, 1, nil)
+	tool, _ := reg.Lookup("traffic_replay")
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := tr.DB().Exec(query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	record := func(name, contentType, body string) string {
+		t.Helper()
+		if err := tr.RecordExternal(traffic.ExternalExchange{Method: "POST", URL: target.URL + "/" + name, RequestHeaders: map[string]string{"host": hostOfURL(t, target.URL), "content-type": contentType}, RequestBody: body}); err != nil {
+			t.Fatal(err)
+		}
+		exec(`UPDATE exchange_bodies SET req_head=replace(req_head,'host: ','Host: ')`)
+		var id string
+		if err := tr.DB().QueryRow(`SELECT id FROM exchanges WHERE url=?`, target.URL+"/"+name).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	legacy := func(name, body string, size int) string {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Join(dir, "h", name), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		raw := "POST /" + name + " HTTP/1.1\nHost: " + hostOfURL(t, target.URL) + "\n\n" + body
+		if err := os.WriteFile(filepath.Join(dir, "h", name, "request.http"), []byte(raw), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		exec(`INSERT INTO exchanges(id,ts,host,method,url,req_len,path) VALUES(?,1,'h','POST',?,?,?)`, name, target.URL+"/"+name, size, "h/"+name)
+		return name
+	}
+	replay := func(name, id, modify, want, refused string) {
+		t.Helper()
+		got = nil
+		in, _ := json.Marshal(map[string]any{"id": id})
+		if modify != "" {
+			in, _ = json.Marshal(map[string]any{"id": id, "modify_body": modify})
+		}
+		r, err := tool.Run(context.Background(), in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if refused != "" {
+			if !r.IsError || !strings.Contains(r.Content, refused) || !strings.Contains(r.Content, "modify_body") || len(got) != 0 {
+				t.Errorf("%s: error %v, %.300q, %d requests sent; want an error with %q and none", name, r.IsError, r.Content, len(got), refused)
+			}
+			return
+		}
+		if r.IsError || len(got) != 1 || string(got[0]) != want {
+			n := -1
+			if len(got) > 0 {
+				n = len(got[0])
+			}
+			t.Errorf("%s: error %v, %.300q, %d requests, the first with %d bytes; want the %d recorded ones", name, r.IsError, r.Content, len(got), n, len(want))
+		}
+	}
+
+	const inline, limit = 256 << 10, 8 << 20
+	text := func(n int) string { return strings.Repeat("é: a\r\n\r\n\n\n", n/10+1)[:n] }
+	marks := "\n…[truncated] @blob sha256:" + strings.Repeat("0", 64) + " (len=300000)\n…[truncated] rest not stored, sha256:" + strings.Repeat("0", 64) + " (len=300000)"
+	for _, c := range []struct{ name, contentType, body string }{
+		{"empty", "text/plain", ""},
+		{"small", "text/plain", "\n\na=1\r\n\r\n"},
+		{"small-with-marks", "text/plain", "abc" + marks},
+		{"inline", "text/plain", text(inline-len(marks)) + marks},
+		{"stored", "text/plain", text(inline + 1)},
+		{"stored-with-marks", "text/plain", text(inline) + marks},
+		{"stored-binary", "application/octet-stream", strings.Repeat("\x00\xff\n\n", 100_000)},
+		{"largest", "text/plain", text(limit)},
+	} {
+		replay(c.name, record(c.name, c.contentType, c.body), "", c.body, "")
+	}
+	replay("too large", record("too-large", "text/plain", text(limit+1)), "", "", "body is 8388609 bytes, over the 8388608-byte limit")
+
+	small := text(300)
+	replay("legacy", legacy("legacy", small, len(small)), "", small, "")
+	replay("legacy, a preview", legacy("legacy-preview", small+marks, 300_000), "", "", "all 300000 bytes")
+	replay("legacy, a preview longer than the body", legacy("legacy-longer", small+marks, 310), "", "", "all 310 bytes")
+	replay("legacy, empty", legacy("legacy-gone", "", 0), "", "", "")
+	if err := os.Remove(filepath.Join(dir, "h", "legacy-gone", "request.http")); err != nil {
+		t.Fatal(err)
+	}
+	replay("legacy, no file", "legacy-gone", "", "", "no such file")
+
+	// As an earlier version left a body that did not fit on the disk.
+	id := record("start-only", "text/plain", text(300_000))
+	exec(`UPDATE exchange_bodies SET req_blob=NULL WHERE id=?`, id)
+	replay("only the start", id, "", "", "all 300000 bytes")
+
+	for i, c := range []struct {
+		name, refused string
+		damage        func(path string) error
+	}{
+		{"file cut short", "all 300001 bytes", func(p string) error { return os.Truncate(p, 1000) }},
+		{"file of zeros", "all 300002 bytes", func(p string) error { return os.WriteFile(p, make([]byte, 300_002), 0o600) }},
+		{"no file", "does not exist", os.Remove},
+	} {
+		id := record(strings.ReplaceAll(c.name, " ", "-"), "text/plain", text(300_001+i))
+		var hash string
+		if err := tr.DB().QueryRow(`SELECT req_blob FROM exchange_bodies WHERE id=?`, id).Scan(&hash); err != nil {
+			t.Fatal(err)
+		}
+		f, _, err := tr.Blob(hash)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = f.Close()
+		if err := c.damage(f.Name()); err != nil {
+			t.Fatal(err)
+		}
+		replay(c.name, id, "", "", c.refused)
+		replay(c.name+", modify_body", id, "mine", "mine", "")
 	}
 }
 

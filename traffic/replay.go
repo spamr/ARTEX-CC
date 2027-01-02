@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"database/sql"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -13,6 +15,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -197,6 +200,48 @@ var ErrReplayTooLarge = errors.New("replay body too large")
 type ReplayHeader struct {
 	Name  string `json:"name"`
 	Value string `json:"value"`
+}
+
+// WholeRequest returns the request of exchange id as Get does, but with all of a
+// body that Get shows only the start of. It fails when the store does not hold
+// the body as it was recorded, and when the body is too large for Replay.
+func (t *Traffic) WholeRequest(id string) (string, error) {
+	var head, blob sql.NullString
+	var body []byte
+	var size int
+	var legacy string
+	err := t.db.QueryRow(`SELECT b.req_head,b.req_body,b.req_blob,e.req_len,e.path
+FROM exchanges e LEFT JOIN exchange_bodies b ON b.id=e.id WHERE e.id=?`, id).Scan(&head, &body, &blob, &size, &legacy)
+	if err != nil {
+		return "", err
+	}
+	if size > maxReplayBody {
+		return "", fmt.Errorf("%w: body is %d bytes, over the %d-byte limit", ErrReplayTooLarge, size, maxReplayBody)
+	}
+	if !head.Valid { // recorded before bodies moved into SQLite
+		raw, err := os.ReadFile(filepath.Join(t.dir, legacy, "request.http"))
+		if err != nil {
+			return "", fmt.Errorf("read the recorded request: %w", err)
+		}
+		start, rest, _ := bytes.Cut(raw, []byte("\n\n"))
+		head.String, body = string(start)+"\n", rest
+	}
+	whole := true
+	if blob.String != "" {
+		f, _, err := t.Blob(blob.String)
+		if err != nil {
+			return "", fmt.Errorf("read the recorded body of %d bytes: %w", size, err)
+		}
+		defer f.Close()
+		if body, err = io.ReadAll(io.LimitReader(f, int64(size))); err != nil {
+			return "", fmt.Errorf("read the recorded body of %d bytes: %w", size, err)
+		}
+		whole = fmt.Sprintf("%x", sha256.Sum256(body)) == blob.String
+	}
+	if !whole || len(body) != size {
+		return "", fmt.Errorf("the traffic store does not hold all %d bytes of the body as they were recorded", size)
+	}
+	return head.String + "\n" + string(body), nil
 }
 
 // ReplayRequest is the edited request to send.
