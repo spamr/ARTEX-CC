@@ -250,7 +250,7 @@ func makeTrafficGet(t *traffic.Traffic) Tool {
 			if rewritten {
 				fmt.Fprintf(&sb, "REWRITTEN by rule ids %v\n\n", ruleIDs)
 			}
-			sb.WriteString(frameTargetData("--- REQUEST ---\n" + req + "\n\n" + respTitle + "\n" + resp))
+			sb.WriteString(FrameTargetData("--- REQUEST ---\n" + req + "\n\n" + respTitle + "\n" + resp))
 			return textResult(sb.String()), nil
 		},
 	}
