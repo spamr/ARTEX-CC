@@ -92,7 +92,7 @@ func makeBindFindingEvidence(es *evidence.Store, store Store, taskID int64) Tool
 				if live == 0 {
 					live = finding.MergedInto
 				}
-				return errResult(fmt.Sprintf("finding %d was merged into finding %d; bind the capture to finding %d, which holds the evidence now", findingID, live, live)), nil
+				return errResult(fmt.Sprintf("finding %d was merged into finding %d; bind the capture to finding %d, which stands for both now", findingID, live, live)), nil
 			}
 			if recorded.FindingID != 0 && recorded.FindingID != findingID {
 				live, err := store.LiveFinding(ctx, taskID, recorded.FindingID)
@@ -139,7 +139,7 @@ func makeBindFindingEvidence(es *evidence.Store, store Store, taskID int64) Tool
 			case errors.As(err, &dismissed):
 				return errResult(fmt.Sprintf("finding %d is dismissed as a false positive, so a capture bound to it would back nothing; bind the capture to the finding that stands", findingID)), nil
 			case errors.As(err, &merged):
-				return errResult(fmt.Sprintf("finding %d was merged into finding %d; bind the capture to finding %d, which holds the evidence now", findingID, merged.MergedInto, merged.MergedInto)), nil
+				return errResult(fmt.Sprintf("finding %d was merged into finding %d; bind the capture to finding %d, which stands for both now", findingID, merged.MergedInto, merged.MergedInto)), nil
 			case err != nil:
 				return errResult("bind_finding_evidence failed: " + err.Error()), nil
 			}

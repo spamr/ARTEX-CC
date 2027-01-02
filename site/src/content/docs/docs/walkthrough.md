@@ -507,7 +507,8 @@ says little about what else a host serves. `record_coverage` refuses
 `discovery_checklist` shows all five checks: a wordlist run of at least 50
 entries (`wordlist`, `entries_tested`), `nested_paths` below the routes found,
 `parameters_tested`, `methods_tested` (the HTTP method matrix) and
-`static_reviewed` (docs and JavaScript read for routes). Until then Claude
+`static_reviewed` (docs and JavaScript read for routes; `traffic_js_endpoints`
+lists those in the scripts recorded from a host). Until then Claude
 records `needs_follow_up`, or `not_applicable` with a reason when the rules of
 engagement do not permit discovery. The checklist is checked, not stored, so
 `no_issue_found` still needs its own `evidence`. ffuf wordlists for these runs

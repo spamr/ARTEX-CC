@@ -906,6 +906,17 @@ func TestPage(t *testing.T) {
 			t.Fatal("wrong sort order")
 		}
 	})
+	t.Run("sort_resp_len", func(t *testing.T) {
+		for _, order := range []string{"asc", "desc"} {
+			rows, _, err := tr.Page(t.Context(), pq(PageQuery{Sort: "resp_len", Order: order}), 0, 10)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(rows) < 2 || (rows[0].RespLen < rows[1].RespLen) != (order == "asc") {
+				t.Errorf("%s: wrong sort order of %d rows", order, len(rows))
+			}
+		}
+	})
 	t.Run("resp_size_min", func(t *testing.T) {
 		rows, _, err := tr.Page(t.Context(), PageQuery{RespMin: 50, RespMax: -1}, 0, 10)
 		if err != nil {

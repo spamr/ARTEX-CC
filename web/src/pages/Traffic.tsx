@@ -62,6 +62,8 @@ function Exchanges(detailHeight: DetailHeight) {
   const [bodySearch, setBodySearch] = useState(false)
   const [respMin, setRespMin] = useState('')
   const [respMax, setRespMax] = useState('')
+  const [since, setSince] = useState('')
+  const [until, setUntil] = useState('')
   const [identity, setIdentity] = useState(searchParams.get('identity') ?? '')
   const [tag, setTag] = useState(searchParams.get('tag') ?? '')
   const [showFilters, setShowFilters] = useState(false)
@@ -72,6 +74,8 @@ function Exchanges(detailHeight: DetailHeight) {
   const debouncedStatus = useDebounced(statusInput)
   const debouncedRespMin = useDebounced(respMin)
   const debouncedRespMax = useDebounced(respMax)
+  const debouncedSince = useDebounced(since)
+  const debouncedUntil = useDebounced(until)
   const debouncedIdentity = useDebounced(identity)
   const statusUnfinished = /^[1-5][\dx]?$/i.test(debouncedStatus.trim())
   const bodyTooShort = bodySearch && debouncedQuery !== '' && [...debouncedQuery.trim()].length < 3
@@ -85,7 +89,7 @@ function Exchanges(detailHeight: DetailHeight) {
 
   useEffect(() => {
     setPage(0)
-  }, [debouncedHost, method, debouncedStatus, debouncedQuery, debouncedRespMin, debouncedRespMax, debouncedIdentity, tag, bodySearch])
+  }, [debouncedHost, method, debouncedStatus, debouncedQuery, debouncedRespMin, debouncedRespMax, debouncedSince, debouncedUntil, debouncedIdentity, tag, bodySearch])
 
   const filters: TrafficFilters = useMemo(
     () => ({
@@ -96,6 +100,8 @@ function Exchanges(detailHeight: DetailHeight) {
       body: bodySearch && !bodyTooShort ? debouncedQuery : '',
       respMin: debouncedRespMin,
       respMax: debouncedRespMax,
+      since: debouncedSince,
+      until: debouncedUntil,
       identity: debouncedIdentity,
       tag,
       sort: sortCol,
@@ -103,7 +109,7 @@ function Exchanges(detailHeight: DetailHeight) {
       page,
       size: PAGE_SIZE,
     }),
-    [debouncedHost, method, debouncedStatus, statusUnfinished, debouncedQuery, bodySearch, bodyTooShort, debouncedRespMin, debouncedRespMax, debouncedIdentity, tag, sortCol, sortOrder, page],
+    [debouncedHost, method, debouncedStatus, statusUnfinished, debouncedQuery, bodySearch, bodyTooShort, debouncedRespMin, debouncedRespMax, debouncedSince, debouncedUntil, debouncedIdentity, tag, sortCol, sortOrder, page],
   )
 
   const { data, error, refetch } = useTraffic(filters)
@@ -143,11 +149,13 @@ function Exchanges(detailHeight: DetailHeight) {
     setBodySearch(false)
     setRespMin('')
     setRespMax('')
+    setSince('')
+    setUntil('')
     setIdentity('')
     setTag('')
   }, [])
 
-  const fieldFilters = [host, method, statusInput, respMin, respMax, identity, tag].filter(Boolean).length
+  const fieldFilters = [host, method, statusInput, respMin, respMax, since, until, identity, tag].filter(Boolean).length
   const hasFilters = fieldFilters > 0 || query !== ''
 
   return (
@@ -262,6 +270,21 @@ function Exchanges(detailHeight: DetailHeight) {
               />
               <span className="text-xs text-muted-foreground max-sm:hidden">bytes</span>
             </div>
+            <div className="flex gap-2 max-sm:col-span-2 max-sm:flex-col">
+              {([['Since', since, setSince, 'at or after'], ['Until', until, setUntil, 'before']] as const).map(([label, value, set, when]) => (
+                <label key={label} className="flex items-center gap-1.5">
+                  <span className="text-xs text-muted-foreground max-sm:w-8">{label}</span>
+                  <Input
+                    title={`Recorded ${when} this time, in your time zone`}
+                    value={value}
+                    onChange={e => set(e.target.value)}
+                    className="invalid:border-destructive sm:w-52"
+                    type="datetime-local"
+                    max="9999-12-31T23:59"
+                  />
+                </label>
+              ))}
+            </div>
           </div>
         </div>
         {statusUnfinished && (
@@ -306,14 +329,14 @@ function Exchanges(detailHeight: DetailHeight) {
           <Table>
             <TableHeader>
               <TableRow>
-                <SortHead label="Time" dir={sortDir('time')} onToggle={() => toggleSort('time')} className="hidden w-20 md:table-cell md:pl-6" />
+                <SortHead label="Time" dir={sortDir('ts')} onToggle={() => toggleSort('ts')} className="hidden w-20 md:table-cell md:pl-6" />
                 <TableHead className="w-16 max-md:pl-3">Method</TableHead>
                 <SortHead label="Status" dir={sortDir('status')} onToggle={() => toggleSort('status')} className="w-18" />
                 <TableHead className="hidden md:table-cell">Host</TableHead>
                 <TableHead className="w-full">URL</TableHead>
                 <TableHead className="hidden lg:table-cell">Type</TableHead>
                 <TableHead className="hidden md:table-cell">Tag</TableHead>
-                <SortHead label="Size" dir={sortDir('size')} onToggle={() => toggleSort('size')} className="hidden w-18 pr-3 text-right sm:table-cell md:pr-6" />
+                <SortHead label="Size" dir={sortDir('resp_len')} onToggle={() => toggleSort('resp_len')} className="hidden w-18 pr-3 text-right sm:table-cell md:pr-6" />
               </TableRow>
             </TableHeader>
             <TableBody>

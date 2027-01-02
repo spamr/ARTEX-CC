@@ -178,7 +178,7 @@ func TestDecodedResponse(t *testing.T) {
 		responseView{status: 200, header: http.Header{"Content-Type": {"text/html"}}, body: []byte(compressedPage)},
 		nil,
 	)
-	rows, _, err := tr.Page(t.Context(), PageQuery{Host: "api.example.com", RespMin: -1, RespMax: -1, Sort: "url"}, 0, 10)
+	rows, _, err := tr.Page(t.Context(), PageQuery{Host: "api.example.com", RespMin: -1, RespMax: -1}, 0, 10)
 	if err != nil || len(rows) != 2 {
 		t.Fatalf("Page: %d rows, err=%v; want 2", len(rows), err)
 	}
