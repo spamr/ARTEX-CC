@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"os"
@@ -15,7 +16,7 @@ import (
 func rekeyTestDB(t *testing.T) *Store {
 	t.Helper()
 	admin := testDB(t)
-	name := fmt.Sprintf("artex_rekey_%d", time.Now().UnixNano())
+	name := "artex_rekey_" + strings.ToLower(rand.Text())
 	s, err := Open(context.Background(), withDatabase(t, os.Getenv("ARTEX_TEST_PG"), name))
 	if err != nil {
 		t.Fatal(err)

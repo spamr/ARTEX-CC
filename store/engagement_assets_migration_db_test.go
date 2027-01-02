@@ -3,6 +3,7 @@ package store
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -16,7 +17,6 @@ import (
 	"sync"
 	"testing"
 	"testing/fstest"
-	"time"
 
 	"github.com/SREsAreHumanToo/ARTEX-CC/tools"
 )
@@ -27,7 +27,8 @@ func databaseAt(t *testing.T, version int) (*Store, string) {
 	t.Helper()
 	ctx := context.Background()
 	admin := testDB(t)
-	name := fmt.Sprintf("artex_at_%d_%d", version, time.Now().UnixNano())
+	// Two parallel tests can read the same time.
+	name := fmt.Sprintf("artex_at_%d_%s", version, strings.ToLower(rand.Text()))
 	if _, err := admin.ExecContext(ctx, `CREATE DATABASE `+name); err != nil {
 		t.Fatal(err)
 	}
