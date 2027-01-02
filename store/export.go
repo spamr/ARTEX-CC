@@ -797,28 +797,9 @@ func (s *Store) ImportEngagementData(ctx context.Context, data *tools.Engagement
 		}
 	}
 
-	assetIDMap := map[int64]int64{}
-	var assetURLs []string
-	for _, a := range data.Assets {
-		oldID := exportMapInt64(a, "id")
-		input := exportMapToAssetInput(a)
-		id, err := s.insertAssetReturningID(tx, taskID, input, true)
-		if err != nil {
-			return 0, 0, fmt.Errorf("import asset (old id %d): %w", oldID, err)
-		}
-		if oldID > 0 {
-			assetIDMap[oldID] = id
-		}
-		if companyID := companyIDMap[exportMapInt64(a, "company_id")]; companyID > 0 {
-			if _, err := tx.ExecContext(ctx,
-				`UPDATE assets SET company_id = $1, company_source = COALESCE(NULLIF($2, ''), 'explicit'), extra = extra - 'unverified_company_id'
-				 WHERE id = $3 AND company_id IS NULL`,
-				companyID, exportMapString(a, "company_source"), id,
-			); err != nil {
-				return 0, 0, fmt.Errorf("import asset company (old id %d): %w", oldID, err)
-			}
-		}
-		assetURLs = append(assetURLs, input.URL)
+	assetIDMap, assetURLs, err := s.importAssets(ctx, tx, taskID, companyIDMap, data.Assets)
+	if err != nil {
+		return 0, 0, err
 	}
 
 	for _, n := range data.Nodes {
