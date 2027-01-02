@@ -145,7 +145,11 @@ type failingBody struct {
 
 func (b failingBody) Read(p []byte) (int, error) {
 	n, err := b.Reader.Read(p)
-	if err != nil && err != io.EOF && b.f.Response.Header.Get("Content-Length") == "" && !errors.As(err, new(http2.StreamError)) && !errors.Is(err, context.Canceled) {
+	if err == nil || err == io.EOF || b.f.Response.Header.Get("Content-Length") != "" || errors.As(err, new(http2.StreamError)) {
+		return n, err
+	}
+	// An HTTP/1 client can still read after it closed its sending side, which cancels the request.
+	if r := b.f.Request.Raw(); r == nil || r.ProtoMajor != 2 || !errors.Is(err, context.Canceled) {
 		cutClient(b.f)
 	}
 	return n, err

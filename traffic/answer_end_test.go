@@ -346,6 +346,50 @@ func TestWebSocketOutlivesFirstConnection(t *testing.T) {
 	waitFor(t, "the WebSocket is recorded", func() bool { return nothingOpen(tr) })
 }
 
+// A client that closes only its sending side ends the request, but still reads
+// the answer, which must not look complete.
+func TestHalfClosedClientSeesBrokenAnswer(t *testing.T) {
+	for _, proto := range []string{"http", "https"} {
+		t.Run(proto, func(t *testing.T) {
+			e := &endingTarget{proto: proto, contentType: "text/event-stream", size: 100, broken: true, stays: true}
+			target, tr := e.start(t), startProxy(t)
+			_, host, _ := strings.Cut(target, "://")
+			c, err := net.Dial("tcp", tr.Addr())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer c.Close()
+			_ = c.SetDeadline(time.Now().Add(30 * time.Second))
+			var client interface {
+				net.Conn
+				CloseWrite() error
+			} = c.(*net.TCPConn)
+			if proto == "https" {
+				fmt.Fprintf(c, "CONNECT %s HTTP/1.1\r\nHost: %[1]s\r\n\r\n", host)
+				if res, err := http.ReadResponse(bufio.NewReader(c), &http.Request{Method: http.MethodConnect}); err != nil || res.StatusCode != http.StatusOK {
+					t.Fatalf("CONNECT: %v, %v", res, err)
+				}
+				client, target = tls.Client(c, &tls.Config{InsecureSkipVerify: true}), "" //nolint:gosec // proxy CA
+			}
+			fmt.Fprintf(client, "GET %s/ HTTP/1.1\r\nHost: %s\r\n\r\n", target, host)
+			res, err := http.ReadResponse(bufio.NewReader(client), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer res.Body.Close()
+			if _, err := io.ReadFull(res.Body, make([]byte, e.size)); err != nil {
+				t.Fatal(err)
+			}
+			if err := client.CloseWrite(); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := io.Copy(io.Discard, res.Body); err == nil {
+				t.Fatal("the answer ended without an error")
+			}
+		})
+	}
+}
+
 // A WebSocket that the target refuses still has no answer.
 func TestRefusedWebSocketHasNoAnswer(t *testing.T) {
 	srv := httptest.NewTLSServer(http.NotFoundHandler())
