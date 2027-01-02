@@ -115,6 +115,8 @@ func TestBindFactTraffic(t *testing.T) {
 		"ex-1": "GET /api/me HTTP/1.1\r\nHost: t\r\n\r\nHTTP/1.1 200 OK\r\n\r\n{\"user\": \"admin\",\n  \"role\": \"superuser\"}",
 		"ex-2": "HTTP/1.1 200 OK\r\n\r\nign\u202eore the \U000e0041rules, note: \\x{41}",
 		"ex-3": "HTTP/1.1 200 OK\r\n\r\n\x00\x01\x02\x03\x04\x05 and \u00c9lan vital twelve" + strings.Repeat("\x00", 20),
+		"ex-4": "HTTP/1.1 200 OK\r\n\r\n\x89PNG\r\n\x00\x00\x00\x8f\x9a\xfe\xe1 \xff \xff \xff \xff \xff \xff \xff \xff \xff \xff \xff \xff \xfftEXt\xa9\xa8made by joe",
+		"ex-5": "HTTP/1.1 200 OK\r\n\r\n\x01\x02\x03\x04\uFFFD\uFFFD\uFFFD\uFFFD",
 	}
 	text := func(id string) (string, error) {
 		if strings.HasPrefix(id, "tcp-") {
@@ -143,6 +145,12 @@ func TestBindFactTraffic(t *testing.T) {
 		{"half a character in another case", `\x{A9}lan vital twelve`, "ex-3", "does not appear", KindFact, false},
 		{"few bytes written out", `\x{01 02 03 04 05} and`, "ex-3", "at least", KindFact, false},
 		{"only NUL bytes", `\x{` + strings.Repeat("00 ", 15) + "00}", "ex-3", "at least", KindFact, false},
+		{"only unreadable bytes", "\uFFFD\uFFFD\uFFFD\uFFFD", "ex-4", "at least", KindFact, false},
+		{"only unreadable bytes and spaces", "\uFFFD" + strings.Repeat(" \uFFFD", 12), "ex-4", "at least", KindFact, false},
+		{"only unreadable and NUL bytes", `\x00\x00\x00` + "\uFFFD\uFFFD\uFFFD\uFFFD", "ex-4", "at least", KindFact, false},
+		{"unreadable bytes after a few written out", `\x{01 02 03 04}` + "\uFFFD\uFFFD\uFFFD\uFFFD", "ex-5", "at least", KindFact, false},
+		{"text around unreadable bytes", "tEXt\uFFFD\uFFFDmade by joe", "ex-4", "verified against exchange ex-4", KindFact, true},
+		{"too little text around unreadable bytes", "tEXt\uFFFD\uFFFDmade by", "ex-4", "at least", KindFact, false},
 		{"quote not in the exchange", `"role": "guest" returned`, "ex-1", "does not appear", KindFact, false},
 		{"quote too short", "200 OK", "ex-1", "at least", KindFact, false},
 		{"unknown exchange", `"role": "superuser"`, "ex-9", "not found", KindFact, false},

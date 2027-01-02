@@ -3533,7 +3533,7 @@
   },
   {
    "name": "bind_fact_traffic",
-   "description": "Verify a fact against captured traffic so it can prove a goal. The server reads the exchange and checks that the fact's evidence line appears in its request or response (case and whitespace ignored; decoded body; at least 12 characters). On a match the fact is marked verified, and a tool_output or target_response fact with no confidence becomes observed; prove_goal accepts a fact only when it is verified this way or with bind_fact_evidence, or when it is operator_input whose summary an operator hint contains. Quote the exchange exactly in record_fact's evidence, then call this with the traffic_search id. A raw TCP stream (tcp- id) cannot verify a fact: run the session with capture_command_output and use bind_fact_evidence, or report a finding and bind the stream to it.",
+   "description": "Verify a fact against captured traffic so it can prove a goal. The server reads the exchange and checks that the fact's evidence line appears in its request or response (case and whitespace ignored; decoded body; at least 12 characters, not counting �). On a match the fact is marked verified, and a tool_output or target_response fact with no confidence becomes observed; prove_goal accepts a fact only when it is verified this way or with bind_fact_evidence, or when it is operator_input whose summary an operator hint contains. Quote the exchange exactly in record_fact's evidence, then call this with the traffic_search id. A raw TCP stream (tcp- id) cannot verify a fact: run the session with capture_command_output and use bind_fact_evidence, or report a finding and bind the stream to it.",
    "read_only": false,
    "category": "traffic",
    "schema": {
