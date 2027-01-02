@@ -66,6 +66,7 @@ func TestServiceProtocols(t *testing.T) {
 		"two protocols":                {[]step{record("tcp", "a"), record("udp", "b"), record("tcp", "c")}, []string{"domain tcp c", "domain udp b"}},
 		"sctp is the third":            {[]step{record("sctp", "a"), record("tcp", "b")}, []string{"domain sctp a", "domain tcp b"}},
 		"case and spaces":              {[]step{record("tcp", "a"), record(" TCP\n", "b"), record("\tUdp ", "c")}, []string{"domain tcp b", "domain udp c"}},
+		"part of a word":               {[]step{imported("notudp", "a"), record("tcp", "b")}, []string{"domain tcp b"}},
 		"known after unknown":          {[]step{record("", "a"), record("udp", "b"), record("tcp", "c")}, []string{"domain udp b", "domain tcp c"}},
 		"unknown joins the oldest":     {[]step{record("udp", "a"), record("tcp", "b"), record("", "c")}, []string{"domain udp c", "domain tcp b"}},
 		"unknown alone":                {[]step{record("", "a"), record("", "b")}, []string{"domain - b"}},
