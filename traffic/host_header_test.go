@@ -419,3 +419,18 @@ func TestReplaySendsTheGivenHost(t *testing.T) {
 		}
 	}
 }
+
+// A name outside ASCII reaches the proxy in the form DNS has, also when the
+// replay sends another Host.
+func TestReplayWithHostEncodesTheName(t *testing.T) {
+	tr, fa := startTaggedProxy(t)
+	tr.SetScope(scopeOf("in-scope.test"))
+	tr.SetEgressPolicy(EgressBlock, nil)
+	res, err := tr.Replay(t.Context(), ReplayRequest{Method: "GET", URL: "http://bücher.test/", Headers: []ReplayHeader{{"Host", "vhost.test"}}})
+	if err != nil || res.Status != http.StatusForbidden {
+		t.Fatalf("status %d, %v; want the egress policy to answer", res.Status, err)
+	}
+	if got := fmt.Sprint(fa.wait(t, audit.EventAlert, 1)[0].Attrs); !strings.Contains(got, "xn--bcher-kva.test") {
+		t.Errorf("proxy was not asked for xn--bcher-kva.test: %s", got)
+	}
+}

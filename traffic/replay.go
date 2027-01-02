@@ -395,7 +395,11 @@ func (t *Traffic) Replay(ctx context.Context, req ReplayRequest) (ReplayResult, 
 		httpReq.Host = host
 		if !strings.EqualFold(host, target.Host) {
 			// net/http otherwise names Host to the proxy as the destination.
-			httpReq.URL.Opaque = "//" + httpReq.URL.Host + cmp.Or(httpReq.URL.EscapedPath(), "/")
+			addr, err := httpguts.PunycodeHostPort(httpReq.URL.Host)
+			if err != nil {
+				return ReplayResult{}, replayInvalid("%v", err)
+			}
+			httpReq.URL.Opaque = "//" + addr + cmp.Or(httpReq.URL.EscapedPath(), "/")
 		}
 	}
 

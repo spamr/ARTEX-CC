@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/SREsAreHumanToo/ARTEX-CC/audit"
@@ -393,8 +394,8 @@ func makeTrafficReplay(t *traffic.Traffic, store Store, taskID int64) Tool {
 			"The overrides are recorded as text the agent wrote, so a target reflecting them cannot verify a fact with bind_fact_evidence.",
 		Schema: obj(map[string]any{
 			"id":             str("exchange id to replay"),
-			"modify_headers": map[string]any{"type": "object", "description": "header overrides: {name: value} to set, {name: \"\"} to remove; names match in any case. Over http a Host is sent as given, to the host of the URL, as for a virtual host; over https one that differs from the URL's host is refused", "additionalProperties": map[string]any{"type": "string"}},
-			"modify_url":     str("override the request URL (optional): an absolute http or https URL in scope. The recorded Host header is replaced by the URL's host unless modify_headers sets one. When the scheme, host or port differs from the recorded one, the recorded Cookie, Authorization and Proxy-Authorization headers are left out unless modify_headers sets them, and dropped_headers in the result names them; the other recorded headers are sent as they are"),
+			"modify_headers": map[string]any{"type": "object", "description": "header overrides: {name: value} to set, {name: \"\"} to remove; names match in any case. Over http a Host is sent as given, to the host of the URL, as for a virtual host, and has to be in scope too; over https one that differs from the URL's host is refused", "additionalProperties": map[string]any{"type": "string"}},
+			"modify_url":     str("override the request URL (optional): an absolute http or https URL in scope. When its scheme, host or port differs from the recorded one, the recorded Host is replaced by the URL's host unless modify_headers sets one. Then, and when modify_headers changes the Host, the recorded Cookie, Authorization and Proxy-Authorization headers are left out unless modify_headers sets them, and dropped_headers in the result names them; the other recorded headers are sent as they are"),
 			"modify_method":  str("override the HTTP method (optional)"),
 			"modify_body":    str("override the request body (optional)"),
 			"apply_rules":    map[string]any{"type": "boolean", "description": "apply capture rewrite rules to the replay (default false)"},
@@ -437,17 +438,38 @@ func makeTrafficReplay(t *traffic.Traffic, store Store, taskID int64) Tool {
 			}
 			method, reqURL, headers, body := parseRawRequest(req, cmp.Or(scheme, "https"), host)
 
-			replayTarget := reqURL
-			if a.ModifyURL != "" {
-				replayTarget = a.ModifyURL
+			// The URL says which server a request goes to, and the Host header
+			// which of its sites: what is in scope and whose session is sent
+			// depend on both.
+			recordedURL, recordedSite := reqURL, siteURL(reqURL, headerValue(headers, "Host"))
+			reqURL = cmp.Or(a.ModifyURL, recordedURL)
+			moved := !sameOrigin(recordedURL, reqURL, scheme == "")
+			sentHost := headerValue(headers, "Host")
+			if a.ModifyURL != "" && (moved || sameOrigin(recordedURL, recordedSite, false)) {
+				sentHost = ""
 			}
-			if store != nil && replayTarget != "" {
-				ok, reason, _, scopeErr := store.IsInScope(ctx, taskID, replayTarget)
-				if scopeErr != nil {
-					return errResult("scope check failed: " + scopeErr.Error()), nil
+			for k, v := range a.ModifyHeaders {
+				if strings.EqualFold(strings.TrimSpace(k), "Host") {
+					sentHost = strings.TrimSpace(v)
 				}
-				if !ok {
-					return errResult(fmt.Sprintf("replay blocked: target is out of scope (%s)", reason)), nil
+			}
+			site := siteURL(reqURL, sentHost)
+			if _, err := url.Parse(site); err != nil && site != reqURL {
+				return errResult(fmt.Sprintf("replay blocked: %q is not a valid Host", sentHost)), nil
+			}
+			moved = moved || !sameOrigin(recordedSite, site, scheme == "")
+			if store != nil && reqURL != "" {
+				for _, target := range slices.Compact([]string{reqURL, site}) {
+					ok, reason, _, scopeErr := store.IsInScope(ctx, taskID, target)
+					if scopeErr != nil {
+						return errResult("scope check failed: " + scopeErr.Error()), nil
+					}
+					if !ok && target != reqURL {
+						return errResult(fmt.Sprintf("replay blocked: Host %q is out of scope (%s)", sentHost, reason)), nil
+					}
+					if !ok {
+						return errResult(fmt.Sprintf("replay blocked: target is out of scope (%s)", reason)), nil
+					}
 				}
 			}
 
@@ -480,23 +502,23 @@ func makeTrafficReplay(t *traffic.Traffic, store Store, taskID int64) Tool {
 				deleteHeader(headers, k)
 			}
 			var dropped []string
-			if a.ModifyURL != "" {
-				deleteHeader(headers, "Host")
+			if moved {
 				// As curl does on a redirect, so that one target's session does
 				// not reach another. A record without a scheme matches either.
-				if !sameOrigin(reqURL, a.ModifyURL, scheme == "") {
-					for _, name := range []string{"Cookie", "Authorization", "Proxy-Authorization"} {
-						if deleteHeader(headers, name) {
-							dropped = append(dropped, name)
-						}
+				for _, name := range []string{"Cookie", "Authorization", "Proxy-Authorization"} {
+					if deleteHeader(headers, name) {
+						dropped = append(dropped, name)
 					}
 				}
-				reqURL = a.ModifyURL
 			}
 			for k, v := range a.ModifyHeaders {
 				if v != "" {
 					headers[k] = v
 				}
+			}
+			deleteHeader(headers, "Host")
+			if sentHost != "" {
+				headers["Host"] = sentHost
 			}
 			if a.ModifyBody != nil {
 				body = []byte(*a.ModifyBody)
@@ -677,6 +699,25 @@ func deleteHeader(headers map[string]string, name string) bool {
 		}
 	}
 	return len(headers) < before
+}
+
+func headerValue(headers map[string]string, name string) string {
+	for k, v := range headers {
+		if strings.EqualFold(k, name) {
+			return v
+		}
+	}
+	return ""
+}
+
+// siteURL returns rawURL with the host its request names in the Host header.
+func siteURL(rawURL, host string) string {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || host == "" || strings.EqualFold(u.Host, host) {
+		return rawURL
+	}
+	u.Host = host
+	return u.String()
 }
 
 // sameOrigin reports whether a and b have the same scheme, unless anyScheme,

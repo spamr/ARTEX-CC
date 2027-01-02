@@ -71,6 +71,7 @@ func TestTrafficReplaySchemeAndHost(t *testing.T) {
 	insert("secure", secure.URL+"/a", secureHost, "Host")
 	insert("lower", plain.URL+"/a", plainHost, "host")
 	insert("vhost", plain.URL+"/a", "admin.test", "Host")
+	insert("vhost-odd", plain.URL+"/a", "admin.test/x", "Host")
 	insert("vhost-outside", plain.URL+"/a", hostOfURL(t, outside.URL), "Host")
 	insert("vhost-login", "http://user:p%40@"+plainHost+"/a", "admin.test", "Host")
 	insert("outside", outside.URL+"/a", plainHost, "Host")
@@ -79,7 +80,7 @@ func TestTrafficReplaySchemeAndHost(t *testing.T) {
 	insertExchange(t, tr, "url-in-query", plain.URL+"/a?next="+outside.URL, "GET /a?next="+outside.URL+" HTTP/1.1\nHost: "+plainHost+"\n")
 
 	reg := NewRegistry()
-	RegisterTrafficTools(reg, tr, &replayScopeStore{inScope: map[string]bool{plainHost: true, secureHost: true, otherHost: true}}, 1, 1, nil)
+	RegisterTrafficTools(reg, tr, &replayScopeStore{inScope: map[string]bool{"admin.test": true, "127.0.0.1": true, "127.0.0.1:443": true, plainHost: true, secureHost: true, otherHost: true}}, 1, 1, nil)
 	tool, _ := reg.Lookup("traffic_replay")
 
 	type m = map[string]any
@@ -105,10 +106,16 @@ func TestTrafficReplaySchemeAndHost(t *testing.T) {
 		{"Host set to another one over https", m{"id": "secure", "modify_headers": m{"Host": otherHost}}, "differs from the URL host", false, nil, ""},
 		{"Host set to another one with modify_url", m{"id": "plain", "modify_url": other.URL + "/b", "modify_headers": m{"host": plainHost}}, "other", true, otherHits, plainHost + "/b"},
 		{"recorded with another Host", m{"id": "vhost"}, "plain", true, plainHits, "admin.test/a"},
-		{"recorded with an out-of-scope host as Host", m{"id": "vhost-outside"}, "plain", true, plainHits, hostOfURL(t, outside.URL) + "/a"},
+		{"recorded with an out-of-scope host as Host", m{"id": "vhost-outside"}, "is out of scope", false, nil, ""},
+		{"Host set out of scope", m{"id": "plain", "modify_headers": m{" host ": hostOfURL(t, outside.URL)}}, "is out of scope", false, nil, ""},
+		{"Host set out of scope with modify_url", m{"id": "plain", "modify_url": other.URL + "/b", "modify_headers": m{"HOST": hostOfURL(t, outside.URL)}}, "is out of scope", false, nil, ""},
+		{"Host set to one in scope with a path", m{"id": "plain", "modify_headers": m{"Host": "admin.test/x"}}, "not a valid Host", false, nil, ""},
+		{"Host set to one in scope with a login", m{"id": "plain", "modify_headers": m{"Host": "x@admin.test"}}, "not a valid Host", false, nil, ""},
+		{"recorded with an odd Host", m{"id": "vhost-odd"}, "not a valid Host", false, nil, ""},
 		{"recorded with another Host, login in the URL", m{"id": "vhost-login"}, "plain", true, plainHits, "admin.test/a"},
 		{"recorded with another Host, Host removed", m{"id": "vhost", "modify_headers": m{"Host": ""}}, "plain", true, plainHits, plainHost + "/a"},
-		{"recorded with another Host, modify_url", m{"id": "vhost", "modify_url": plain.URL + "/b"}, "plain", true, plainHits, plainHost + "/b"},
+		{"recorded with another Host, another path", m{"id": "vhost", "modify_url": plain.URL + "/b"}, "plain", true, plainHits, "admin.test/b"},
+		{"recorded with another Host, another server", m{"id": "vhost", "modify_url": other.URL + "/b"}, "other", true, otherHits, otherHost + "/b"},
 		{"recorded out of scope with an in-scope host as Host", m{"id": "outside"}, "out of scope", false, nil, ""},
 		{"unknown id", m{"id": "nope"}, "not found in captured traffic", false, nil, ""},
 	} {
@@ -134,8 +141,15 @@ func TestTrafficReplaySchemeAndHost(t *testing.T) {
 		}
 	}
 
+	// The default port written out names the same host, which https insists on.
+	insert("default-port", "https://127.0.0.1/a", "127.0.0.1", "Host")
+	r, err := tool.Run(context.Background(), json.RawMessage(`{"id":"default-port","modify_url":"https://127.0.0.1:443/b"}`))
+	if err != nil || strings.Contains(r.Content, "blocked") || strings.Contains(r.Content, "differs") {
+		t.Errorf("default port written out: %q, %v; want the request tried", r.Content, err)
+	}
+
 	_ = tr.Close()
-	r, err := tool.Run(context.Background(), json.RawMessage(`{"id":"plain"}`))
+	r, err = tool.Run(context.Background(), json.RawMessage(`{"id":"plain"}`))
 	if err != nil || !r.IsError || !strings.Contains(r.Content, "closed") || strings.Contains(r.Content, "not found") {
 		t.Errorf("closed index: %q, %v; want the database error", r.Content, err)
 	}
@@ -180,10 +194,11 @@ func TestTrafficReplayCredentialsStayWithTheirOrigin(t *testing.T) {
 	insertExchange(t, tr, "a", target.URL+"/a", "GET /a HTTP/1.1\nHost: "+targetHost+"\n"+creds)
 	insertExchange(t, tr, "no-scheme", nil, "GET /a HTTP/1.1\nHost: "+targetHost+"\n"+creds)
 	insertExchange(t, tr, "plain-to-secure", "http://"+secureHost+"/a", "GET /a HTTP/1.1\nHost: "+secureHost+"\n"+creds)
+	insertExchange(t, tr, "vhost", target.URL+"/a", "GET /a HTTP/1.1\nHost: admin.test\n"+creds)
 	insertExchange(t, tr, "bare", target.URL+"/a", "GET /a HTTP/1.1\nHost: "+targetHost+"\n")
 
 	reg := NewRegistry()
-	RegisterTrafficTools(reg, tr, &replayScopeStore{inScope: map[string]bool{targetHost: true, strings.Replace(targetHost, "127.0.0.1", "localhost", 1): true, otherHost: true, secureHost: true}}, 1, 1, nil)
+	RegisterTrafficTools(reg, tr, &replayScopeStore{inScope: map[string]bool{"admin.test": true, "ADMIN.test:80": true, targetHost: true, strings.Replace(targetHost, "127.0.0.1", "localhost", 1): true, otherHost: true, secureHost: true}}, 1, 1, nil)
 	tool, _ := reg.Lookup("traffic_replay")
 
 	type m = map[string]any
@@ -202,6 +217,12 @@ func TestTrafficReplayCredentialsStayWithTheirOrigin(t *testing.T) {
 		{"another port, cookie set on purpose", m{"id": "a", "modify_url": other.URL + "/b", "modify_headers": m{"cookie": "sid=B"}}, "sid=B", "", "Authorization Proxy-Authorization"},
 		{"another port, nothing recorded", m{"id": "bare", "modify_url": other.URL + "/b"}, "", "", ""},
 		{"set in another case", m{"id": "a", "modify_headers": m{"cookie": "sid=B", "AUTHORIZATION": "Bearer B"}}, "sid=B", "Bearer B", ""},
+		{"virtual host as recorded", m{"id": "vhost"}, "sid=A", "Bearer A", ""},
+		{"virtual host, same origin", m{"id": "vhost", "modify_url": target.URL + "/b"}, "sid=A", "Bearer A", ""},
+		{"virtual host, its own Host again", m{"id": "vhost", "modify_headers": m{"host": "ADMIN.test:80"}}, "sid=A", "Bearer A", ""},
+		{"virtual host, Host removed", m{"id": "vhost", "modify_headers": m{"Host": ""}}, "", "", "Cookie Authorization Proxy-Authorization"},
+		{"another virtual host", m{"id": "a", "modify_headers": m{"Host": "admin.test"}}, "", "", "Cookie Authorization Proxy-Authorization"},
+		{"another virtual host, cookie set on purpose", m{"id": "a", "modify_headers": m{"Host": "admin.test", "Cookie": "sid=B"}}, "sid=B", "", "Authorization Proxy-Authorization"},
 		{"removed in another case", m{"id": "a", "modify_headers": m{"cookie": "", "authorization": ""}}, "", "", ""},
 	} {
 		got = nil
