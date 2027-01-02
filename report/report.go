@@ -16,6 +16,9 @@ type Input struct {
 	Coverage    *CoverageLedger
 	Quality     map[int64]FindingQuality
 
+	// WaivedGoals are the goals the operator took out of the engagement.
+	WaivedGoals []WaivedGoal
+
 	TargetChanges []TargetChange
 	// UnownedThreshold flags changes that went longer than this without a
 	// live owner; zero flags none.
@@ -146,6 +149,10 @@ func Markdown(in Input) string {
 		writeLeads(&b, leads)
 	}
 
+	if len(in.WaivedGoals) > 0 {
+		writeWaivedGoals(&b, in.WaivedGoals)
+	}
+
 	if c := in.Coverage; c != nil {
 		fmt.Fprintf(&b, "## Coverage gaps\n\n")
 		if c.Completeness != nil {
@@ -167,6 +174,19 @@ func Markdown(in Input) string {
 	}
 
 	return b.String()
+}
+
+func writeWaivedGoals(b *strings.Builder, goals []WaivedGoal) {
+	b.WriteString("## Waived goals\n\n")
+	b.WriteString("The operator took these goals out of the engagement. If no other goal names its vulnerability class, leaving that class untested is not a coverage gap.\n\n")
+	for _, g := range goals {
+		fmt.Fprintf(b, "- %s", escapeInline(nz(g.Text, fmt.Sprintf("Goal %d", g.ID))))
+		if g.VulnClass != "" {
+			fmt.Fprintf(b, " (%s)", escapeInline(g.VulnClass))
+		}
+		fmt.Fprintf(b, ": %s\n", escapeInline(nz(g.Reason, "no reason recorded")))
+	}
+	b.WriteString("\n")
 }
 
 func writeLeads(b *strings.Builder, leads []ReportFinding) {

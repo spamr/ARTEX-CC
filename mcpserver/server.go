@@ -430,7 +430,7 @@ graph is your task board. Every piece of state lives there, not in your context.
 
 4. LOOP: After completing work, call graph_overview again. New facts may
    reveal new directions. Create more intents. Continue until all goals are met
-   or all directions are exhausted.
+   or waived, or all directions are exhausted.
 
 ## Parallel execution with subagents
 

@@ -102,7 +102,7 @@ func makeGoalMet(store Store, taskID, explorationID int64) Tool {
 	return Tool{
 		Name:     "goal_met",
 		Category: CategoryEngagement,
-		Description: "Mark the entire engagement as complete. Call this when all goals have been proved and the engagement is finished. " +
+		Description: "Mark the entire engagement as complete. Call this when all goals have been proved or waived and the engagement is finished. " +
 			"Sets the engagement status to achieved, also with goals still open, since stopping early can be intended; the result names them. " +
 			"Provide an optional summary of what was accomplished. " +
 			"Restore every recorded target change first; unrestored changes block sign-off.",
@@ -394,8 +394,8 @@ func makeListCoverageGaps(store Store, taskID, explorationID int64) Tool {
 		Name:     "list_coverage_gaps",
 		Category: CategoryEngagement,
 		Description: "Identify testing gaps in the current engagement: assets never targeted by an intent, " +
-			"intents with no recorded facts, goals not yet proven, and service ports discovered but not enriched.\n" +
-			fmt.Sprintf("Each list holds at most the first %d entries; totals counts all of them. An entry leaves its list once an intent has the asset in its asset_ids, the intent yields a fact or finding or ends, the goal is proven, or a fact has the service in its asset_ids. "+
+			"intents with no recorded facts, goals neither proven nor waived, and service ports discovered but not enriched.\n" +
+			fmt.Sprintf("Each list holds at most the first %d entries; totals counts all of them. An entry leaves its list once an intent has the asset in its asset_ids, the intent yields a fact or finding or ends, the goal is proven or waived, or a fact has the service in its asset_ids. "+
 				"Entries you leave alone stay listed, so do not call this again just to see the rest: list_untested_assets pages through the assets no fact covers, and graph_overview lists every goal and every open or running intent.", CoverageGapLimit),
 		ReadOnly: true,
 		Schema:   obj(map[string]any{}),

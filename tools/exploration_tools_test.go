@@ -736,8 +736,8 @@ func TestSetGoalsAlreadySet(t *testing.T) {
 	if out.Errors["1"] == "" {
 		t.Errorf("expected an error for the empty goal at index 1: %s", r.Content)
 	}
-	if !strings.Contains(out.Note, "append: true") {
-		t.Errorf("note should explain append, got %q", out.Note)
+	if !strings.Contains(out.Note, "append: true") || !strings.Contains(out.Note, "except any in state abandoned") {
+		t.Errorf("note should explain append and waived goals, got %q", out.Note)
 	}
 }
 

@@ -52,6 +52,14 @@ type TargetChange struct {
 	LongestUnowned time.Duration
 }
 
+// WaivedGoal is a goal the operator waived, and why.
+type WaivedGoal struct {
+	ID        int64
+	Text      string
+	VulnClass string
+	Reason    string
+}
+
 // CoverageLedger is aggregated test coverage with identified gaps.
 type CoverageLedger struct {
 	Entries      []CoverageEntry

@@ -591,7 +591,7 @@ func makeSetGoals(store Store, explorationID int64) Tool {
 			"Batch preferred: put multiple goals in the goals array. For a single goal, pass the top-level text.\n" +
 			"vulnclass is optional: the corresponding vulnerability class.\n" +
 			"Goals are set once per engagement. If the engagement already has goals (another agent may have set them), nothing is added and " +
-			"existing_goals lists them: work toward those. Pass append: true only to add goals to an engagement that already has some. " +
+			"existing_goals lists them: work toward those, except any in state abandoned, which the operator waived. Pass append: true only to add goals to an engagement that already has some. " +
 			"A goal whose text matches an existing goal (ignoring case and whitespace) is always skipped. " +
 			"Adding a goal to an engagement goal_met marked achieved sets it back to open.",
 		Schema: obj(map[string]any{
@@ -646,7 +646,7 @@ func makeSetGoals(store Store, explorationID int64) Tool {
 			if len(res.Existing) > 0 {
 				out["existing_goals"] = res.Existing
 				out["note"] = "This engagement already has goals, possibly set by another agent, so none were added. " +
-					"If these duplicate existing_goals, work toward those. If you are adding a genuinely new objective, call set_goals again with append: true."
+					"If these duplicate existing_goals, work toward those, except any in state abandoned: the operator waived them. If you are adding a genuinely new objective, call set_goals again with append: true."
 			} else if len(res.Skipped) > 0 {
 				out["note"] = "Skipped goals match an existing goal (existing_id) ignoring case and whitespace."
 			}

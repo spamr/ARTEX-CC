@@ -16,7 +16,7 @@ func makeGenerateReport(store Store, taskID, explorationID int64) Tool {
 	return Tool{
 		Name:        "generate_report",
 		Category:    CategoryReporting,
-		Description: "Generate a Markdown penetration test report from the current engagement's findings, assets, and coverage. Scanner leads with neither traffic nor captured command output bound as proof or verification are listed in their own section, not counted as confirmed findings. A Target changes section lists every recorded change to a target, whether it was restored to its baseline, and how long it went with no live owner.",
+		Description: "Generate a Markdown penetration test report from the current engagement's findings, assets, and coverage. Scanner leads with neither traffic nor captured command output bound as proof or verification are listed in their own section, not counted as confirmed findings. A Waived goals section lists the goals the operator waived, with the reason. A Target changes section lists every recorded change to a target, whether it was restored to its baseline, and how long it went with no live owner.",
 		ReadOnly:    true,
 		Schema:      obj(map[string]any{}),
 		Run: func(ctx context.Context, _ json.RawMessage) (Result, error) {
@@ -69,6 +69,21 @@ func makeGenerateReport(store Store, taskID, explorationID int64) Tool {
 				}
 			}
 
+			goals, err := store.ListNodes(ctx, explorationID, KindGoal, 0)
+			if err != nil {
+				return errResult(err.Error()), nil
+			}
+			var waived []report.WaivedGoal
+			for _, g := range goals {
+				if g.State == StateGoalWaived {
+					w := report.WaivedGoal{ID: g.ID}
+					w.Text, _ = g.Payload["text"].(string)
+					w.VulnClass, _ = g.Payload["vulnclass"].(string)
+					w.Reason, _ = g.Payload["waive_reason"].(string)
+					waived = append(waived, w)
+				}
+			}
+
 			changes, err := store.ListTargetChanges(ctx, explorationID, false)
 			if err != nil {
 				return errResult(err.Error()), nil
@@ -103,6 +118,7 @@ func makeGenerateReport(store Store, taskID, explorationID int64) Tool {
 				AssetCounts:      assetCounts,
 				Findings:         reportFindings,
 				Coverage:         coverage,
+				WaivedGoals:      waived,
 				TargetChanges:    reportChanges,
 				UnownedThreshold: UnownedChangeThreshold,
 				EndTime:          EndTime,

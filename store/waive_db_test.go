@@ -258,3 +258,80 @@ func TestWaiveRaces(t *testing.T) {
 	}
 	t.Log(wins)
 }
+
+func TestGenerateReportListsWaivedGoals(t *testing.T) {
+	t.Parallel()
+	s := testDB(t)
+	ctx := t.Context()
+	taskID, expID := testEngagement(t, s, "waive-report")
+	res, err := s.AddGoals(ctx, expID, []tools.GoalInput{{Text: "dump the db", VulnClass: "sqli"}, {Text: "run [code](http://evil.example)\n# x", VulnClass: "rce"}, {Text: "typo"}}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := tools.NewRegistry()
+	tools.RegisterReportTools(reg, s, taskID, expID)
+	tool, _ := reg.Lookup("generate_report")
+	report := func() string {
+		t.Helper()
+		r, err := tool.Run(ctx, json.RawMessage(`{}`))
+		if err != nil || r.IsError {
+			t.Fatalf("generate_report: %v %s", err, r.Content)
+		}
+		return r.Content
+	}
+	if r := report(); strings.Contains(r, "aived") || !strings.Contains(r, "- unrecorded_risk_class rce\n") {
+		t.Errorf("report before the waiver:\n%s", r)
+	}
+	for i, why := range []string{1: "client <b>withdrew</b> it\n- see mail", 2: "mistyped"} {
+		if why != "" {
+			if err := s.WaiveGoal(ctx, expID, res.Created[i].ID, "web-ui", why); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	r := report()
+	_, section, _ := strings.Cut(r, "## Waived goals\n")
+	section, gaps, _ := strings.Cut(section, "## Coverage gaps\n")
+	if want := "\n\n- run `[code](http://evil.example`) \\# x (rce): client &lt;b>withdrew&lt;/b> it - see mail\n- typo: mistyped\n\n"; !strings.HasSuffix(section, want) {
+		t.Errorf("waived goals = %q, want them to end with %q", section, want)
+	}
+	if !strings.Contains(gaps, "- unrecorded_risk_class sqli\n") || strings.Contains(gaps, "rce") || strings.Contains(section, "dump the db") {
+		t.Errorf("report after the waiver:\n%s", r)
+	}
+}
+
+func TestMigrationReopensImportedAbandonedGoals(t *testing.T) {
+	s, migrate := migrationDB(t)
+	ctx := context.Background()
+	migrate("0026")
+	_, expID := testEngagement(t, s, "abandoned-goals")
+	stored := func(kind, state, payload string) int64 {
+		t.Helper()
+		var id int64
+		if err := s.QueryRowContext(ctx, `INSERT INTO exploration_nodes (exploration_id, kind, payload, state) VALUES ($1, $2, $3, $4) RETURNING id`,
+			expID, kind, payload, state).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	const waived = `{"text": "g", "waived_by": "web-ui", "waived_at": "2026-12-31T00:00:00Z", "waive_reason": "r"}`
+	plain, marked := stored(KindGoal, "abandoned", `{"text": "g", "vulnclass": "rce"}`), stored(KindGoal, "abandoned", waived)
+	text, list, met := stored(KindGoal, "abandoned", `"g"`), stored(KindGoal, "abandoned", `["waived_by"]`), stored(KindGoal, "met", `{"text": "m"}`)
+	migrate("9999")
+	for id, want := range map[int64]string{
+		plain: `open {"text": "g", "vulnclass": "rce"}`, marked: `open {"text": "g"}`, text: `open "g"`, list: `open ["waived_by"]`, met: `met {"text": "m"}`,
+	} {
+		var got string
+		if err := s.QueryRowContext(ctx, `SELECT state || ' ' || payload::text FROM exploration_nodes WHERE id = $1`, id).Scan(&got); err != nil || got != want {
+			t.Errorf("goal = %s, %v, want %s", got, err, want)
+		}
+	}
+	// A waiver the operator gives afterwards survives the next start.
+	if err := s.WaiveGoal(ctx, expID, plain, "web-ui", "withdrawn"); err != nil {
+		t.Fatal(err)
+	}
+	migrate("9999")
+	if got := goalState(t, s, plain); got != tools.StateGoalWaived {
+		t.Errorf("state after another start = %q", got)
+	}
+}
