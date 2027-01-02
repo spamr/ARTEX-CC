@@ -242,7 +242,7 @@ func makeGetEvidence(es *evidence.Store) Tool {
 				return errResult("read evidence: " + err.Error()), nil
 			}
 
-			return jsonResult(map[string]any{
+			return notedResult("content_base64", map[string]any{
 				"id":             ev.ID,
 				"filename":       ev.Filename,
 				"kind":           ev.Kind,

@@ -139,7 +139,7 @@ https://app.example.com/ [200] [5120] [Sign in] [nginx/1.25.3]
 [[END_TARGET_DATA nonce=6173d441aab91b06]]
 ```
 
-The nonce is new for every call, so text from a target cannot end the block. This also applies to a plugin that prints JSON, so an MCP client that parses a plugin's result has to take the text between the markers. A plugin needs no change.
+The nonce is new for every call, so text from a target cannot end the block. This also applies to a plugin that prints JSON, so an MCP client that parses a plugin's result has to take the text between the markers. A plugin needs no change, but advice it prints for Claude, such as which tool to call next, is marked as data too, so Claude may not follow it.
 
 ### How structured items are persisted
 

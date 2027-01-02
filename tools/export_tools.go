@@ -54,7 +54,7 @@ func makeExportEngagement(store Store, defaultTaskID int64) Tool {
 
 			switch format {
 			case "json":
-				return jsonResult(export)
+				return notedResult("this export", export)
 			case "csv":
 				return exportCSV(export)
 			default:
@@ -156,7 +156,7 @@ func exportCSV(export *EngagementExport) (Result, error) {
 		"findings_csv": findingsCSV,
 		"nodes_csv":    nodesCSV,
 	}
-	return jsonResult(out)
+	return notedResult("this export", out)
 }
 
 func exportAssetsCSV(assets []map[string]any) (string, error) {

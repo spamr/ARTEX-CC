@@ -108,7 +108,7 @@ func makeGenerateReport(store Store, taskID, explorationID int64) Tool {
 				EndTime:          EndTime,
 			}
 
-			return textResult(report.Markdown(in)), nil
+			return Result{Content: report.Markdown(in), Note: BlockDataNote}, nil
 		},
 	}
 }

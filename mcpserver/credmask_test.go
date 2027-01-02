@@ -156,6 +156,25 @@ func TestToolResultsMaskStoredPasswords(t *testing.T) {
 	}
 }
 
+func TestResultNoteIsABlockOfItsOwn(t *testing.T) {
+	t.Parallel()
+	reg := tools.NewRegistry()
+	reg.Register(tools.Tool{Name: "list", Run: func(context.Context, json.RawMessage) (tools.Result, error) {
+		return tools.Result{Content: `[{"summary":"pw=Tr0ub4dor&3"}]`, Note: tools.BlockDataNote}, nil
+	}})
+	srv := New(reg, WithEngagement(&credStore{creds: testCreds}, 1, 1), WithMaskCredentials(true))
+	resp, _ := json.Marshal(srv.MCPServer().HandleMessage(t.Context(), json.RawMessage(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list"}}`)))
+	var out struct {
+		Result struct{ Content []struct{ Text string } }
+	}
+	if err := json.Unmarshal(resp, &out); err != nil {
+		t.Fatal(err)
+	}
+	if c := out.Result.Content; len(c) != 2 || c[0].Text != `[{"summary":"pw=[REDACTED:credential]"}]` || c[1].Text != tools.BlockDataNote {
+		t.Errorf("result = %s", resp)
+	}
+}
+
 func TestTCPStreamsMaskStoredPasswords(t *testing.T) {
 	t.Parallel()
 	tr, err := traffic.Open(t.TempDir(), "127.0.0.1:0")

@@ -10,6 +10,8 @@ import (
 type Result struct {
 	Content string
 	IsError bool
+	// Note is sent after Content as a text block of its own.
+	Note string
 }
 
 // Tool categories, in the order the tool catalog presents them.

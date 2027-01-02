@@ -20,6 +20,7 @@ import (
 	"github.com/SREsAreHumanToo/ARTEX-CC/config"
 	"github.com/SREsAreHumanToo/ARTEX-CC/identity"
 	"github.com/SREsAreHumanToo/ARTEX-CC/mcpserver"
+	"github.com/SREsAreHumanToo/ARTEX-CC/tools"
 )
 
 func newTestChatStore(t *testing.T) *ChatStore {
@@ -1019,6 +1020,11 @@ func TestFlattenContent_Array(t *testing.T) {
 	got := flattenContent(raw)
 	if got != "hello world" {
 		t.Fatalf("want 'hello world', got %q", got)
+	}
+	// Without its note, the chat shows the result of list_findings as JSON.
+	raw, _ = json.Marshal([]map[string]string{{"text": `[{"id":1}]`}, {"text": tools.BlockDataNote}})
+	if got := flattenContent(raw); got != `[{"id":1}]` {
+		t.Errorf("list with its note = %q", got)
 	}
 }
 

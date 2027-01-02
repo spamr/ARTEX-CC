@@ -81,7 +81,7 @@ Intents that were already running before claims were introduced have no lease, s
 
 A loop that runs into a usage limit stops mid-step: claims stay held until their lease lapses, target changes may stay unrestored, and the next session starts without a note. Wrap-up asks every agent on the engagement to finish cleanly instead, before the limit hits or whenever you want the run to end.
 
-Wrap-up state is kept in PostgreSQL, so every `serve` process on the database sees it (stdio runs one per session). Each engagement has one row per window: `five_hour` and `seven_day` for usage-limit windows, `spend` and `budget` for spend figures, and `manual` for requests. Each row has a level, `none`, `soft` or `hard`, and the engagement's effective level is the highest among its active rows, so a healthy weekly window can never lower a critical five-hour one. While it is `soft` or `hard`, every ARTEX tool result ends with a second text block, a short notice that names the level and the checklist, and for a usage limit which one and when it resets:
+Wrap-up state is kept in PostgreSQL, so every `serve` process on the database sees it (stdio runs one per session). Each engagement has one row per window: `five_hour` and `seven_day` for usage-limit windows, `spend` and `budget` for spend figures, and `manual` for requests. Each row has a level, `none`, `soft` or `hard`, and the engagement's effective level is the highest among its active rows, so a healthy weekly window can never lower a critical five-hour one. While it is `soft` or `hard`, every ARTEX tool result ends with one more text block, a short notice that names the level and the checklist, and for a usage limit which one and when it resets:
 
 1. Stop starting work.
 2. Persist facts, findings and coverage.

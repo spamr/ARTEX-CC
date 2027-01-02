@@ -204,7 +204,7 @@ func makeListAssets(store Store, taskID int64) Tool {
 			if err != nil {
 				return errResult("query error: " + err.Error()), nil
 			}
-			return jsonResult(map[string]any{
+			return notedResult("assets", map[string]any{
 				"count":  total,
 				"assets": assets,
 			})
@@ -439,7 +439,7 @@ func makeListUntestedAssets(store Store, taskID int64) Tool {
 			if err != nil {
 				return errResult(err.Error()), nil
 			}
-			return jsonResult(map[string]any{
+			return notedResult("assets", map[string]any{
 				"assets": assets, "total": total, "page": a.Page, "page_size": a.PageSize,
 			})
 		},

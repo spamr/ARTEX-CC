@@ -321,7 +321,7 @@ func makeEngagementActivity(store Store, explorationID int64) Tool {
 			for _, e := range entries {
 				lines = append(lines, fmt.Sprintf("%s - %s: %s", e.Timestamp, e.Kind, e.Summary))
 			}
-			return textResult(strings.Join(lines, "\n")), nil
+			return Result{Content: strings.Join(lines, "\n"), Note: BlockDataNote}, nil
 		},
 	}
 }
@@ -407,7 +407,7 @@ func makeListCoverageGaps(store Store, taskID, explorationID int64) Tool {
 			if err != nil {
 				return errResult(err.Error()), nil
 			}
-			return jsonResult(gaps)
+			return notedResult("untargeted_assets and unenriched_services", gaps)
 		},
 	}
 }

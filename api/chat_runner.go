@@ -1653,7 +1653,11 @@ func flattenContent(raw json.RawMessage) string {
 	}
 	var b bytes.Buffer
 	for _, p := range parts {
-		b.WriteString(p.Text)
+		// A note for the model, which would keep the page from showing the
+		// result before it as JSON.
+		if p.Text != tools.BlockDataNote {
+			b.WriteString(p.Text)
+		}
 	}
 	return b.String()
 }

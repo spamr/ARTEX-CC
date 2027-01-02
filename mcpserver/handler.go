@@ -37,7 +37,7 @@ func callerSessionID(ctx context.Context) string {
 }
 
 // makeHandlerWithNotifier runs t and, while the engagement is wrapping up,
-// appends the wrap-up notice to every result, errors included, as a second
+// appends the wrap-up notice to every result, errors included, as a last
 // text block. It repeats on every call because subagents share the session.
 func makeHandlerWithNotifier(t tools.Tool, notifier ToolNotifier, wrapup *wrapupCache, calls *toolCallAudit) server.ToolHandlerFunc {
 	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -74,5 +74,9 @@ func runTool(ctx context.Context, t tools.Tool, notifier ToolNotifier, req mcp.C
 	if notifier != nil && !t.ReadOnly {
 		notifier(t.Name, raw)
 	}
-	return mcp.NewToolResultText(result.Content), raw, ""
+	res := mcp.NewToolResultText(result.Content)
+	if result.Note != "" {
+		res.Content = append(res.Content, mcp.NewTextContent(result.Note))
+	}
+	return res, raw, ""
 }

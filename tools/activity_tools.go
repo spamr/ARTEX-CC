@@ -59,10 +59,10 @@ func makeListActivity(store Store, explorationID int64) Tool {
 			}
 
 			if strings.EqualFold(strings.TrimSpace(a.Format), "csv") {
-				return textResult(activityToCSV(entries)), nil
+				return Result{Content: activityToCSV(entries), Note: BlockDataNote}, nil
 			}
 
-			return jsonResult(map[string]any{
+			return notedResult("activity", map[string]any{
 				"count":    len(entries),
 				"activity": entries,
 			})

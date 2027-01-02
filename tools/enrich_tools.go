@@ -23,10 +23,7 @@ func RegisterEnrichTools(reg *Registry, store Store, taskID int64) {
 }
 
 func enrichResult(r *enrich.Result) (Result, error) {
-	return jsonResult(struct {
-		*enrich.Result
-		DataNote string `json:"data_note"`
-	}{r, targetDataNote})
+	return notedResult("facts and assets", r)
 }
 
 func makeEnrichDomain(store Store, taskID int64) Tool {

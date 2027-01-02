@@ -131,7 +131,7 @@ func makeReportFinding(store Store, taskID, explorationID int64) Tool {
 			if errors.As(err, &dup) {
 				renewHeldIntents(ctx, store, explorationID, a.Owner, []int64{input.IntentID})
 				assets := slices.Compact(slices.Sorted(slices.Values(input.AssetIDs)))
-				return jsonResult(map[string]any{
+				return notedResult("existing", map[string]any{
 					"duplicate_of": dup.Existing.ID,
 					"node_id":      dup.Existing.NodeID,
 					"matched_on": map[string]any{
@@ -166,6 +166,7 @@ func makeReportFinding(store Store, taskID, explorationID int64) Tool {
 						break
 					}
 				}
+				return notedResult("possible_duplicates", resp)
 			}
 			return jsonResult(resp)
 		},
@@ -223,7 +224,9 @@ func makeListFindings(store Store, explorationID int64) Tool {
 				}
 				out = append(out, m)
 			}
-			return jsonResult(out)
+			r, err := jsonResult(out)
+			r.Note = BlockDataNote
+			return r, err
 		},
 	}
 }
@@ -364,7 +367,7 @@ func makeMergeFindings(store Store, taskID int64) Tool {
 			if err != nil {
 				return errResult(err.Error()), nil
 			}
-			return jsonResult(merged)
+			return notedResult("name, summary and evidence", merged)
 		},
 	}
 }

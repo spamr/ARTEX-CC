@@ -156,6 +156,9 @@ func makeIngestScannerOutput(store Store, taskID, explorationID int64) Tool {
 				out["inconclusive_hosts"] = inconclusive
 				out["facts_created"] = factsCreated
 			}
+			if len(errors) > 0 {
+				return notedResult("errors", out)
+			}
 			return jsonResult(out)
 		},
 	}

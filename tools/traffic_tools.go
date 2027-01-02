@@ -181,7 +181,7 @@ func makeTrafficSearch(t *traffic.Traffic) Tool {
 			if streams > 0 {
 				res["tcp_streams"] = streams
 			}
-			return jsonResult(res)
+			return notedResult("results", res)
 		},
 	}
 }
@@ -690,7 +690,7 @@ func makeTrafficHARExport(t *traffic.Traffic) Tool {
 			if err != nil {
 				return errResult("marshal HAR: " + err.Error()), nil
 			}
-			return jsonResult(map[string]any{
+			return notedResult("har", map[string]any{
 				"har":          json.RawMessage(raw),
 				"exported":     meta.Exported,
 				"totalMatched": meta.TotalMatched,

@@ -383,7 +383,7 @@ func makeListFacts(store Store, explorationID int64) Tool {
 				}
 				out = append(out, m)
 			}
-			return jsonResult(map[string]any{"facts": out, "total": total})
+			return notedResult("facts", map[string]any{"facts": out, "total": total})
 		},
 	}
 }
@@ -413,6 +413,10 @@ func makeNodeDetail(store Store, explorationID int64) Tool {
 			}
 			if n == nil {
 				return errResult(fmt.Sprintf("exploration node %d not found", id)), nil
+			}
+			// The payload of a goal or hint can be the operator's own direction.
+			if n.Kind == KindFact || n.Kind == KindFinding {
+				return notedResult("payload", n)
 			}
 			return jsonResult(n)
 		},

@@ -69,7 +69,7 @@ func makeListTaskCredentials(store Store, taskID int64) Tool {
 			if err != nil {
 				return errResult(err.Error()), nil
 			}
-			return jsonResult(map[string]any{"credentials": list})
+			return notedResult("credentials", map[string]any{"credentials": list})
 		},
 	}
 }
