@@ -60,8 +60,8 @@ func TestMergeLeavesSupersededGoalProofBehind(t *testing.T) {
 	merge(t, s, taskID, primary, old, live)
 	wantGoal(t, s, shared, "met")
 	wantGoal(t, s, moved, "met")
-	if got := findingBindings(t, s, primary); !slices.Contains(got, boundTraffic{snapshot: "ex-old", role: "proof"}) {
-		t.Errorf("bindings = %+v, want the old traffic kept for the report", got)
+	if got := findingBindings(t, s, primary); !slices.Contains(got, boundTraffic{snapshot: "ex-old", role: "supporting"}) {
+		t.Errorf("bindings = %+v, want the old traffic kept for the report, not as proof", got)
 	}
 	if err := s.DismissFinding(t.Context(), taskID, other, "false positive"); err != nil {
 		t.Fatal(err)
@@ -110,4 +110,59 @@ func TestMergeSupersededIntoLeadDoesNotBackIt(t *testing.T) {
 	bindAll(t, s, taskID, lead, boundTraffic{snapshot: "ex-new", role: "proof"})
 	merge(t, s, taskID, lead, live)
 	wantGoal(t, s, goal, "met")
+}
+
+// Old proof does not back a scanner lead through an ordinary finding either,
+// while what that finding shows itself still does.
+func TestMergeSupersededThroughFindingDoesNotBackLead(t *testing.T) {
+	t.Parallel()
+	s := testDB(t)
+	ctx := t.Context()
+	taskID, expID := testEngagement(t, s, "merge-superseded-two-steps")
+	first, second := supersededFinding(t, s, taskID, expID), supersededFinding(t, s, taskID, expID)
+	bindAll(t, s, taskID, first,
+		boundTraffic{snapshot: "ex-shared", role: "verification", position: 1},
+		boundTraffic{snapshot: "ex-again", role: "verification", position: 2},
+		boundTraffic{snapshot: "ex-base", role: "baseline", note: "logged out", position: 3})
+	lead, leadNode := addTestLead(t, s, taskID, expID)
+	goal := openGoal(t, s, expID, "own the box")
+	mid, midNode := addTestFinding(t, s, taskID, expID)
+	bindAll(t, s, taskID, mid, boundTraffic{snapshot: "ex-shared", role: "supporting", note: "mine"})
+	proveGoal(t, s, expID, goal, midNode)
+
+	merge(t, s, taskID, mid, first, second)
+	want := []boundTraffic{
+		{snapshot: "ex-shared", role: "supporting", note: "mine"},
+		{snapshot: "ex-old", role: "supporting", position: 1},
+		{snapshot: "ex-again", role: "supporting", position: 2},
+		{snapshot: "ex-base", role: "baseline", note: "logged out", position: 3},
+	}
+	if got := findingBindings(t, s, mid); !slices.Equal(got, want) {
+		t.Errorf("bindings of the finding in between = %+v, want %+v", got, want)
+	}
+	for id, n := range map[int64]int{first: 1, second: 1, mid: 0} {
+		if got, err := s.FindingEvidenceCount(ctx, id); err != nil || got != n {
+			t.Errorf("captures of finding %d = %d, %v, want %d", id, got, err, n)
+		}
+	}
+
+	if _, err := s.MergeFindings(ctx, taskID, lead, []int64{mid}); err == nil {
+		t.Error("merge taken, want it refused: the goal would rest on an unbacked lead")
+	}
+	wantGoal(t, s, goal, "met")
+	if _, err := s.ReopenNode(ctx, expID, goal, "web-ui", "wrong box"); err != nil {
+		t.Fatal(err)
+	}
+	merge(t, s, taskID, lead, mid)
+	if err := s.ProveGoal(ctx, expID, goal, leadNode); err == nil {
+		t.Error("the lead proved a goal, want it refused as unbacked")
+	}
+
+	own, _ := addTestFinding(t, s, taskID, expID)
+	bindAll(t, s, taskID, own, boundTraffic{snapshot: "ex-old", role: "proof"})
+	merge(t, s, taskID, own, supersededFinding(t, s, taskID, expID))
+	merge(t, s, taskID, lead, own)
+	if err := s.ProveGoal(ctx, expID, goal, leadNode); err != nil {
+		t.Errorf("the lead has proof of its own now: %v", err)
+	}
 }
