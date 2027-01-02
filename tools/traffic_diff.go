@@ -14,7 +14,7 @@ import (
 const (
 	trafficDiffNote = "A comparison, not a verdict. Equal bodies can be a public page, an error or a login page, also with status 200, " +
 		"and different credentials can belong to the same account or be a tracking cookie: check that credentials_differ names the login. " +
-		"A login in the body, in the path or in a header or query parameter with an unusual name is not recognized, so make sure that both requests do not share one. Read both with traffic_get, and know whose data it is and who may see it, before you report a finding."
+		"A login in the body, in the path or in a header, query parameter or cookie with an unusual name is not recognized, so make sure that both requests do not share one. Read both with traffic_get, and know whose data it is and who may see it, before you report a finding."
 	maxDiffURL   = 2048 // characters shown of an address
 	maxDiffNames = 30   // header, cookie and parameter names shown of each kind
 	maxDiffName  = 256  // characters shown of one, or of a field's path
@@ -25,7 +25,7 @@ func makeTrafficDiff(t *traffic.Traffic) Tool {
 		Name:     "traffic_diff",
 		Category: CategoryTraffic,
 		Description: "Compare two recorded HTTP exchanges, for access control tests: the same request sent as the account that owns the data (baseline) and as another account or without a login (comparison). Sends nothing. " +
-			"requests says whether the two differ only in credentials (same_except_credentials), credentials which cookies, login headers and login parameters differ and which are the same in both, and bodies whether the responses are identical, the same JSON in another order or spacing (same_json), or different, then with the JSON fields that differ. " +
+			"requests says whether the two differ only in credentials (same_except_credentials), credentials which cookies, login headers and login parameters differ, which are the same in both and where else both have the same login value, and bodies whether the responses are identical, the same JSON in another order or spacing (same_json), or different, then with the JSON fields that differ. " +
 			"It shows names, not values: no cookie, header or body apart from Content-Type and Location, and addresses with their path but without their query values. Record both requests first, for example with traffic_replay and modify_headers, and read warnings, which name what can mislead. " +
 			"It is a comparison, not a verdict: the same answer for two accounts is a flaw only when the data is not meant for both.",
 		ReadOnly: true,
@@ -112,6 +112,7 @@ func diffResult(d *traffic.Diff, mask pageMask) map[string]any {
 	names(out, "request_differences", d.RequestDiffers)
 	names(out, "credentials_differ", d.CredentialsDiffer)
 	names(out, "credentials_same", d.CredentialsSame)
+	names(out, "credentials_shared", d.CredentialsShared)
 	if d.ValuesDiffer > 0 {
 		type field struct {
 			Path   string `json:"path"`
@@ -143,13 +144,16 @@ func diffWarnings(d *traffic.Diff) []string {
 	case traffic.CredentialsSame:
 		w = append(w, "Every login that was recognized is the same in both requests. Unless request_differences names the login, both came from the same account and this says nothing about access control between accounts.")
 	case traffic.CredentialsNone:
-		w = append(w, "Neither recorded request has a cookie, login header or login parameter. Unless the login is somewhere else, this says nothing about access control between accounts.")
+		w = append(w, "Neither recorded request has a cookie, header or parameter that was recognized as a login. Unless the login is somewhere else, this says nothing about access control between accounts.")
 	case traffic.CredentialsOnlyCompared:
 		w = append(w, "Only in the comparison was a login recognized. The baseline should be the request of the account that may see the data.")
 	case traffic.CredentialsDifferent:
 		if len(d.CredentialsSame) > 0 {
 			w = append(w, "Both requests share what credentials_same lists. If that is the login, both came from the same account.")
 		}
+	}
+	if len(d.CredentialsShared) > 0 {
+		w = append(w, "Both requests have the same login value where credentials_shared says, so they may come from the same account.")
 	}
 	if d.Requests == traffic.RequestsDifferent {
 		w = append(w, "The requests differ in more than credentials, see request_differences, so the responses may be about different things.")
