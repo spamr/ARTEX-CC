@@ -1200,7 +1200,7 @@ done
 	}
 }
 
-// checkChatHistory checks that the history ends with texts, and that what a
+// checkChatHistory checks that the history holds texts, and that what a
 // client gets after an event is what follows it.
 func checkChatHistory(t *testing.T, s *ChatStore, id string, texts ...string) {
 	t.Helper()
@@ -1208,10 +1208,10 @@ func checkChatHistory(t *testing.T, s *ChatStore, id string, texts ...string) {
 	if err != nil {
 		t.Fatalf("Events: %v", err)
 	}
-	if len(events) < len(texts) {
-		t.Fatalf("%d events, want at least %d: %+v", len(events), len(texts), events)
+	if len(events) != len(texts) {
+		t.Fatalf("%d events, want %d: %+v", len(events), len(texts), events)
 	}
-	for i, ev := range events[len(events)-len(texts):] {
+	for i, ev := range events {
 		if ev.Text != texts[i] {
 			t.Errorf("event %d = %q, want %q", i, ev.Text, texts[i])
 		}
@@ -1230,6 +1230,7 @@ func checkChatHistory(t *testing.T, s *ChatStore, id string, texts ...string) {
 // One damaged line, from a crash or an older version on a full disk, does not
 // hide the rest of a conversation.
 func TestChatHistoryWithDamagedLine(t *testing.T) {
+	kept := map[string][]string{"cut, restarted, then joined": {"a", "b"}}
 	for name, damage := range map[string]string{
 		"cut":              `{"seq":2,"type":"user","te`,
 		"cut, then joined": `{"seq":2,"te{"seq":2,"type":"user","text":"lost"}` + "\n",
@@ -1260,12 +1261,11 @@ func TestChatHistoryWithDamagedLine(t *testing.T) {
 			}
 			f.Close()
 			s = NewChatStore(s.files) // as after a restart
-			if name != "cut, restarted, then joined" {
-				checkChatHistory(t, s, conv.ID, "one")
-			}
+			want := append([]string{"one"}, kept[name]...)
+			checkChatHistory(t, s, conv.ID, want...)
 			add(s, "two")
 			add(s, "three")
-			checkChatHistory(t, s, conv.ID, "one", "two", "three")
+			checkChatHistory(t, s, conv.ID, append(want, "two", "three")...)
 		})
 	}
 }
