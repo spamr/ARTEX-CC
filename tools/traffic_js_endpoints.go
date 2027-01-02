@@ -111,7 +111,7 @@ func jsEndpointWarnings(rep *traffic.JSReport) []string {
 	case len(rep.Endpoints) == 0:
 		w = append(w, "The scripts were read, but no string in them was recognized as a URL or path. They may still build URLs in a way that is not shown.")
 	}
-	add(rep.ScriptsLeft, "%d older responses with scripts were not read, because one call reads a limited number and size.")
+	add(rep.ScriptsLeft, "%d older responses with scripts were not read: one call reads a limited number and size of scripts, for at most 10 seconds.")
 	if rep.EndpointsCut {
 		w = append(w, fmt.Sprintf("The scripts hold more endpoints than the %d listed.", len(rep.Endpoints)))
 	}

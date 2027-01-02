@@ -8,8 +8,10 @@ import (
 	"time"
 )
 
+func neverStop() bool { return false }
+
 func scanned(src string) (out []string, left jsLeftOut) {
-	left = scanJS([]byte(src), func(u jsURL) {
+	_, left = scanJS([]byte(src), neverStop, func(u jsURL) {
 		s := strings.TrimSpace(u.method + " " + u.value)
 		if u.login {
 			s += " (login)"
@@ -158,8 +160,9 @@ func TestScanJSHostileInputIsFast(t *testing.T) {
 	for _, unit := range []string{"`${", "`${`}", "\"${", "\"${}", "`/${'\"", "`/${``}", "`/a${`", "`/a${``}${", "`/a${{{", "\"/%2F%2F:", "\"//a:b@", "\"/?//a%3A//", "${`a`/1}", "`/${`a`/1}", "\"/a\"+", "'\\", "(\"/", "get(\"a/b\",", "open(\"get\",\"/a", "\"/a@\",", "\"{a}/b\"", "\"/\\u002f", "{", "\"/a b", "\"/a b'", "`/a|${", "\"/?a=//b:c", "\"/a%2F%2F%40\"", ".concat(\"/a\",", "\"" + strings.Repeat(" ", 200), "url:`{", "${href=\\\"{}.concat(return/}", ".concat(//", ".concat(/*", ".concat(,/[", "].concat(", ".concat([({", ".concat(a`${", "href=\"${", "'/a\"", "\"/" + strings.Repeat("a", 3000)} {
 		src := []byte(strings.Repeat(unit, size/len(unit)))
 		start := time.Now()
-		scanJS(src, func(jsURL) {})
-		if d := time.Since(start); d > 3*time.Second {
+		scanJS(src, neverStop, func(jsURL) {})
+		// Less than 4 s with the race detector on a busy machine.
+		if d := time.Since(start); d > 30*time.Second {
 			t.Errorf("%.20q repeated took %v", unit, d)
 		} else {
 			t.Logf("%.20q: %v", unit, d)
@@ -167,10 +170,25 @@ func TestScanJSHostileInputIsFast(t *testing.T) {
 	}
 }
 
+func TestScanJSStops(t *testing.T) {
+	t.Parallel()
+	for _, unit := range []string{`"/a";`, "x"} { // many strings and none
+		src := []byte(strings.Repeat(unit, 1<<20/len(unit)))
+		asked, found := 0, 0
+		read, _ := scanJS(src, func() bool { asked++; return asked == 3 }, func(jsURL) { found++ })
+		if asked != 3 || read <= 0 || read >= len(src) || found != strings.Count(string(src[:read+1]), `"/a"`) {
+			t.Errorf("%q: asked %d times, read %d of %d, found %d", unit, asked, read, len(src), found)
+		}
+		if read, _ = scanJS(src, neverStop, func(jsURL) {}); read != len(src) {
+			t.Errorf("%q: read %d of %d", unit, read, len(src))
+		}
+	}
+}
+
 func FuzzScanJS(f *testing.F) {
 	f.Add("a=`/u/${t?\"x\":{a:'b'}.a}/z`+\"\\/x\\u002f\"")
 	f.Fuzz(func(t *testing.T, src string) {
-		scanJS([]byte(src), func(u jsURL) {
+		scanJS([]byte(src), neverStop, func(u jsURL) {
 			if u.value == "" || len(u.value) > maxJSURL || strings.ContainsAny(u.value, " \t\r\n\"'`<>\\") {
 				t.Errorf("%q gave %q", src, u.value)
 			}
@@ -186,6 +204,6 @@ func BenchmarkScanJS(b *testing.B) {
 	src := []byte(sb.String())
 	b.SetBytes(int64(len(src)))
 	for b.Loop() {
-		scanJS(src, func(jsURL) {})
+		scanJS(src, neverStop, func(jsURL) {})
 	}
 }

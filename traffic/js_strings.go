@@ -77,19 +77,27 @@ type jsLeftOut struct {
 	odd    int // paths with a character that no URL has
 }
 
-// scanJS calls emit with each URL and path in the string literals of src. It
-// does not parse the script: a quote is taken for the start of a string, which a
-// regular expression or comment before it cannot upset. A scan of a literal passes
-// at most maxJSNested quotes of its kind before its end, so the time is linear in
-// len(src).
-func scanJS(src []byte, emit func(jsURL)) (left jsLeftOut) {
+// scanJS calls emit with each URL and path in the string literals of src, and
+// returns how much of src it read: all, unless stop, which it asks now and then,
+// returns true. It does not parse the script: a quote is taken for the start of a
+// string, which a regular expression or comment before it cannot upset. A scan of a
+// literal passes at most maxJSNested quotes of its kind before its end, so the time
+// is linear in len(src).
+func scanJS(src []byte, stop func() bool, emit func(jsURL)) (read int, left jsLeftOut) {
 	calls := newJSConcat(src)
+	literals := 0
 	for i, c := range src {
+		if i%(256<<10) == 0 && stop() {
+			return i, left
+		}
 		if c == '(' || len(calls.open) > 0 {
 			calls.step(src, i)
 		}
 		if c != '"' && c != '\'' && c != '`' {
 			continue
+		}
+		if literals++; literals%1024 == 0 && stop() {
+			return i, left
 		}
 		argument := calls.argument()
 		// The backslash is that of a quote inside another string.
@@ -143,7 +151,7 @@ func scanJS(src []byte, emit func(jsURL)) (left jsLeftOut) {
 		u.value, u.login = removeJSLogin(value, state != jsWhole)
 		emit(u)
 	}
-	return left
+	return len(src), left
 }
 
 // removeJSLogin removes the logins from a URL and from those in its query, which
@@ -152,8 +160,8 @@ func scanJS(src []byte, emit func(jsURL)) (left jsLeftOut) {
 // it is not shown. The end of the login cannot be told then, so the URL is cut
 // before it.
 func removeJSLogin(value string, cut bool) (stripped string, found bool) {
-	if !strings.ContainsAny(value, ":@%") {
-		return value, false
+	if !strings.ContainsAny(value, "@%") && !cut && !strings.HasSuffix(value, jsPart) {
+		return value, false // the rest is slow for a script of many URLs
 	}
 	if bare := jsBareLoginRe.FindString(value); bare != "" && !strings.HasPrefix(bare, "mailto:") {
 		stripped, _ = removeJSLogin(value[len(bare):], cut)

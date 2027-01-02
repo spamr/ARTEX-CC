@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/andybalholm/brotli"
 	"github.com/klauspost/compress/zstd"
@@ -54,7 +55,8 @@ func recordJS(t *testing.T, tr *Traffic, r jsResponse) string {
 
 func jsReport(t *testing.T, tr *Traffic, host string) *JSReport {
 	t.Helper()
-	rep, err := tr.JSEndpoints(t.Context(), host)
+	// The time does not pass, so a slow machine reads as much as another.
+	rep, err := tr.jsEndpoints(t.Context(), host, func() time.Time { return time.Time{} })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -312,5 +314,61 @@ func TestJSEndpointsEndsWithItsContext(t *testing.T) {
 	cancel()
 	if _, err := tr.JSEndpoints(ctx, "app.example.com"); !errors.Is(err, context.Canceled) {
 		t.Errorf("err = %v", err)
+	}
+}
+
+func TestJSEndpointsTimeLimit(t *testing.T) {
+	tr := openTestTraffic(t)
+	slow := strings.Repeat(`"/a";`, 200000)
+	record := func(host, name, body string) string {
+		return recordJS(t, tr, jsResponse{url: "https://" + host + "/" + name + ".js", ctype: jsType, body: []byte(body)})
+	}
+	record("one.example.com", "old", `f("/api/old")`)
+	record("one.example.com", "same", slow)
+	slowID := record("one.example.com", "slow", slow)
+	for i := range 9 {
+		record("all.example.com", fmt.Sprint(i), fmt.Sprintf(`f("/api/%d");`, i)+slow)
+	}
+	var clock time.Time
+	tick := func() time.Time { clock = clock.Add(maxJSTime / 50); return clock }
+
+	// One slow script does not take the time of the others.
+	rep, err := tr.jsEndpoints(t.Context(), "one.example.com", tick)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := endpointNames(rep); !slices.Equal(got, []string{"/a", "/api/old"}) || rep.ScriptsRead != 2 || rep.ScriptsLeft != 0 {
+		t.Errorf("got %q, read %d, left %d", got, rep.ScriptsRead, rep.ScriptsLeft)
+	}
+	// The same script again was not read to its end either.
+	if rep.IncompleteTotal != 2 || rep.Incomplete[0].ExchangeID != slowID || !strings.Contains(rep.Incomplete[0].Reason, "took too long") || rep.Incomplete[1].Reason != rep.Incomplete[0].Reason {
+		t.Errorf("incomplete: %+v", rep.Incomplete)
+	}
+
+	start := clock
+	if rep, err = tr.jsEndpoints(t.Context(), "all.example.com", tick); err != nil {
+		t.Fatal(err)
+	}
+	if rep.ScriptsLeft == 0 || rep.ScriptsRead+rep.ScriptsLeft != 9 || rep.IncompleteTotal != rep.ScriptsRead {
+		t.Errorf("read %d, left %d, incomplete %d", rep.ScriptsRead, rep.ScriptsLeft, rep.IncompleteTotal)
+	}
+	if d := clock.Sub(start); d > maxJSTime+maxJSTime/10 {
+		t.Errorf("it read for %v", d)
+	}
+}
+
+func TestJSEndpointsStopsWithTheRequest(t *testing.T) {
+	tr := openTestTraffic(t)
+	recordJS(t, tr, jsResponse{url: "https://app.example.com/a.js", ctype: jsType, body: []byte(strings.Repeat(`"/a";`, 200000))})
+	ctx, cancel := context.WithCancel(t.Context())
+	asked := 0
+	_, err := tr.jsEndpoints(ctx, "app.example.com", func() time.Time {
+		if asked++; asked == 5 {
+			cancel()
+		}
+		return time.Time{}
+	})
+	if !errors.Is(err, context.Canceled) || asked != 5 {
+		t.Errorf("error %v after %d looks at the clock", err, asked)
 	}
 }

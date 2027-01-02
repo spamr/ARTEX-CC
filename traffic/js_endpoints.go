@@ -13,18 +13,20 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"time"
 )
 
 // Limits of one JSEndpoints call.
 const (
-	maxJSScripts   = 500       // scripts read
-	maxJSBody      = 16 << 20  // of one script, decoded
-	maxJSTotal     = 64 << 20  // after which no other script is read, decoded
-	maxJSRows      = 2000      // recorded responses looked at
-	maxJSEndpoints = 5000      // different endpoints kept
-	maxJSGaps      = 20        // entries of Incomplete
-	maxJSHosts     = 10        // entries of OtherHosts
-	jsNoBody       = "no body" // reason prefix, dropped when the script was read elsewhere
+	maxJSScripts   = 500              // scripts read
+	maxJSBody      = 16 << 20         // of one script, decoded
+	maxJSTotal     = 64 << 20         // after which no other script is read, decoded
+	maxJSRows      = 2000             // recorded responses looked at
+	maxJSEndpoints = 5000             // different endpoints kept
+	maxJSGaps      = 20               // entries of Incomplete
+	maxJSHosts     = 10               // entries of OtherHosts
+	maxJSTime      = 10 * time.Second // for reading the scripts
+	jsNoBody       = "no body"        // reason prefix, dropped when the script was read elsewhere
 )
 
 // JSEndpoint is a URL or path in a string of a recorded script.
@@ -77,6 +79,10 @@ const (
 // JSEndpoints reads the JavaScript recorded from host, newest first, and lists
 // the URLs and paths in its strings: those on host first. It sends nothing.
 func (t *Traffic) JSEndpoints(ctx context.Context, host string) (*JSReport, error) {
+	return t.jsEndpoints(ctx, host, time.Now)
+}
+
+func (t *Traffic) jsEndpoints(ctx context.Context, host string, now func() time.Time) (*JSReport, error) {
 	name, port, err := normalizeSearchHost(host)
 	if err != nil {
 		return nil, err
@@ -108,27 +114,32 @@ func (t *Traffic) JSEndpoints(ctx context.Context, host string) (*JSReport, erro
 		found  = map[string]*JSEndpoint{}
 		gaps   []JSGap
 		left   = maxJSTotal
+		end    = now().Add(maxJSTime)
 	)
 	for i, r := range rows {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if rep.ScriptsRead >= maxJSScripts || left <= 0 {
+		rest := end.Sub(now())
+		if rep.ScriptsRead >= maxJSScripts || left <= 0 || rest <= 0 {
 			rep.ScriptsLeft += len(rows) - i
 			break
 		}
-		src, size, gap := t.jsSource(r, bodies)
+		// Half of what is left, so that one slow script does not hide the others.
+		scriptEnd := end.Add(-rest / 2)
+		src, hash, size, gap := t.jsSource(r, bodies)
 		left -= size
-		if gap != "" {
-			gaps = append(gaps, JSGap{ExchangeID: r.id, URL: r.url, Reason: gap})
-		} else {
-			read[r.url] = true
-		}
 		if src == nil {
+			if gap != "" {
+				gaps = append(gaps, JSGap{ExchangeID: r.id, URL: r.url, Reason: gap})
+			} else {
+				read[r.url] = true
+			}
 			continue
 		}
 		rep.ScriptsRead++
-		out := scanJS(src, func(u jsURL) {
+		stop := func() bool { return ctx.Err() != nil || now().After(scriptEnd) }
+		n, out := scanJS(src, stop, func(u jsURL) {
 			e := found[u.value]
 			if e == nil {
 				if len(found) >= maxJSEndpoints {
@@ -145,6 +156,18 @@ func (t *Traffic) JSEndpoints(ctx context.Context, host string) (*JSReport, erro
 				e.Methods = append(e.Methods, u.method)
 			}
 		})
+		if n < len(src) {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			gap = fmt.Sprintf("reading it took too long: only its first %d of %d bytes were read", n, len(src))
+			bodies[hash] = gap
+		}
+		if gap != "" {
+			gaps = append(gaps, JSGap{ExchangeID: r.id, URL: r.url, Reason: gap})
+		} else {
+			read[r.url] = true
+		}
 		rep.StaticFiles += out.static
 		rep.LongURLs += out.long
 		rep.OddURLs += out.odd
@@ -251,34 +274,35 @@ WHERE (`+jsTypeSQL+` OR `+jsPathSQL+`) AND (status BETWEEN 200 AND 299 OR status
 	return hosts, rs.Err()
 }
 
-// jsSource returns the decoded script of an exchange, how much was decoded, and
-// what is missing of it. src is nil when nothing could be read, or when the same
-// body is in seen, where jsSource notes each body it looks at.
-func (t *Traffic) jsSource(r jsRow, seen map[string]string) (src []byte, size int, gap string) {
-	var head, hash string
+// jsSource returns the decoded script of an exchange, the hash of its body as
+// recorded, how much was decoded, and what is missing of it. src is nil when
+// nothing could be read, or when the same body is in seen, where jsSource notes
+// each body it looks at.
+func (t *Traffic) jsSource(r jsRow, seen map[string]string) (src []byte, hash string, size int, gap string) {
+	var head string
 	var stored []byte
 	var blob sql.NullString
 	err := t.db.QueryRow(`SELECT resp_head,resp_body,resp_blob FROM exchange_bodies WHERE id=?`, r.id).Scan(&head, &stored, &blob)
 	if err == nil && blob.String != "" {
 		hash = blob.String
 		if gap, ok := seen[hash]; ok {
-			return nil, 0, gap
+			return nil, hash, 0, gap
 		}
 		stored, _, err = t.BlobRange(hash, 0, maxJSBody+1)
 	} else if errors.Is(err, sql.ErrNoRows) && r.legacy != "" {
 		_, _, head, stored, err = t.loadFullExchange(r.id, r.legacy)
 	}
 	if err != nil {
-		return nil, 0, "its body could not be read from the traffic store"
+		return nil, hash, 0, "its body could not be read from the traffic store"
 	}
 	if len(stored) == 0 {
-		return nil, 0, fmt.Sprintf(jsNoBody+" was sent (method %s, status %d); request it again without cache headers", r.method, r.status)
+		return nil, hash, 0, fmt.Sprintf(jsNoBody+" was sent (method %s, status %d); request it again without cache headers", r.method, r.status)
 	}
 	if hash == "" {
 		sum := sha256.Sum256(stored)
 		hash = hex.EncodeToString(sum[:])
 		if gap, ok := seen[hash]; ok {
-			return nil, 0, gap
+			return nil, hash, 0, gap
 		}
 	}
 	src, size, gap = decodeJS(head, stored, r.respLen)
@@ -286,7 +310,7 @@ func (t *Traffic) jsSource(r jsRow, seen map[string]string) (src []byte, size in
 		gap = "only the part that a range request asked for is recorded (status 206)"
 	}
 	seen[hash] = gap
-	return src, size, gap
+	return src, hash, size, gap
 }
 
 func decodeJS(head string, stored []byte, respLen int) (src []byte, size int, gap string) {
