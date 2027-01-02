@@ -517,26 +517,35 @@ func makeCaptureCommandOutput(es *evidence.Store, store Store, taskID int64, ec 
 				preview = []byte(redact.SkippedMarker)
 			}
 
-			res := map[string]any{
-				"evidence_id":    ev.ID,
-				"exit_code":      exitCode,
-				"output_preview": string(preview),
+			// data_note comes last, since the web UI's Commands page shows only
+			// the start of a result.
+			res := struct {
+				EvidenceID string         `json:"evidence_id"`
+				ExitCode   int            `json:"exit_code"`
+				Next       string         `json:"next,omitempty"`
+				Note       string         `json:"note,omitempty"`
+				Preview    string         `json:"output_preview"`
+				Risk       map[string]any `json:"risk,omitempty"`
+				TimedOut   bool           `json:"timed_out,omitempty"`
+				Truncated  bool           `json:"truncated,omitempty"`
+				DataNote   string         `json:"data_note"`
+			}{
+				EvidenceID: ev.ID,
+				ExitCode:   exitCode,
+				Preview:    string(preview),
+				TimedOut:   timedOut,
+				Truncated:  out.truncated,
+				DataNote:   commandDataNote,
 			}
 			if findingID > 0 {
-				res["next"] = fmt.Sprintf("bind this output to finding %d with bind_finding_evidence, role proof or verification, so the capture backs it", findingID)
-			}
-			if timedOut {
-				res["timed_out"] = true
-			}
-			if out.truncated {
-				res["truncated"] = true
+				res.Next = fmt.Sprintf("bind this output to finding %d with bind_finding_evidence, role proof or verification, so the capture backs it", findingID)
 			}
 			if captureErr != nil {
-				res["note"] = "the capture could not be recorded, so bind_fact_evidence cannot verify a fact against it: " + captureErr.Error()
+				res.Note = "the capture could not be recorded, so bind_fact_evidence cannot verify a fact against it: " + captureErr.Error()
 			}
 			if risk != nil {
 				score, level, reasons := risk(a.Command)
-				res["risk"] = map[string]any{
+				res.Risk = map[string]any{
 					"score":   score,
 					"level":   level,
 					"reasons": reasons,

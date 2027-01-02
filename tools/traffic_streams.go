@@ -94,7 +94,7 @@ func readTCPStream(ctx context.Context, t *traffic.Traffic, s *traffic.RawTCPStr
 		return errResult(fmt.Sprintf("direction %q is not valid (use c2s or s2c)", direction)), nil
 	}
 	head.WriteString(attributionLine(s.Attribution))
-	return textResult(head.String() + frameTargetData(content.String())), nil
+	return textResult(head.String() + FrameTargetData(content.String())), nil
 }
 
 // printableBytes renders raw bytes as text. Readable text, spaces and line ends
