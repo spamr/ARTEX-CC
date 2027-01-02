@@ -3,16 +3,19 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
 func TestLoadEngagementInvalidJSON(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	os.WriteFile(filepath.Join(dir, engagementFile), []byte("{bad json"), 0644)
-	_, err := LoadEngagement(dir)
-	if err == nil {
-		t.Error("expected error for invalid JSON")
+	path := filepath.Join(dir, engagementFile)
+	for _, data := range []string{"", "{bad json", `{"task_id": 1,`} {
+		os.WriteFile(path, []byte(data), 0644)
+		if _, err := LoadEngagement(dir); err == nil || !strings.Contains(err.Error(), path) {
+			t.Errorf("%q: error %v, want one that names %s", data, err, path)
+		}
 	}
 }
 

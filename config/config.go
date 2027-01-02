@@ -3,6 +3,7 @@ package config
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -54,7 +55,7 @@ func LoadEngagement(dataDir string) (EngagementConfig, error) {
 	}
 	var cfg EngagementConfig
 	if err := json.Unmarshal(data, &cfg); err != nil {
-		return EngagementConfig{}, err
+		return EngagementConfig{}, fmt.Errorf("parse %s: %w", path, err)
 	}
 	return cfg, nil
 }

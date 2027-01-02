@@ -15,7 +15,7 @@ When the address does not answer at all, as behind a firewall, `serve` and `init
 
 ## `failed to load engagement config`
 
-`.artex.json` in the data directory exists but could not be read or parsed. It is written owner-only (0600), so the usual cause is running `serve` as a different user than `init`; otherwise check that the file is valid JSON. See [Data directory](/docs/configuration/#data-directory).
+`.artex.json` in the data directory exists but could not be read or parsed. It is written owner-only (0600), so the usual cause is running `serve` as a different user than `init`; otherwise check that the file, which the message names, is valid JSON. If it is empty or cut off, as a full disk could leave it in earlier versions, run `artex-cc init` with the same `--data` for a new engagement. Earlier ones stay in the database. The Docker container does so by itself when the file is empty. See [Data directory](/docs/configuration/#data-directory).
 
 ## Tools report `requires a task context`, or the board is empty
 

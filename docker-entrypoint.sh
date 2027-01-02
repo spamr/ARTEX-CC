@@ -25,9 +25,14 @@ fi
 # First-run initialization: create an engagement if none exists. Its output
 # describes a host stdio setup; the banner serve prints covers Docker.
 # Retries handle the case where PG is still starting (standalone docker run
-# without compose healthchecks).
-if [ ! -f /app/data/.artex.json ]; then
-    echo "[artex] first run, initializing engagement..."
+# without compose healthchecks). A full disk could leave the file empty in
+# earlier versions. One with content that serve cannot read stops the start.
+if [ ! -s /app/data/.artex.json ]; then
+    if [ -f /app/data/.artex.json ]; then
+        echo "[artex] .artex.json is empty, creating a new engagement. Earlier ones, if any, are still in the database."
+    else
+        echo "[artex] first run, initializing engagement..."
+    fi
     i=0
     while [ "$i" -lt 30 ]; do
         if /app/artex-cc init \
@@ -38,7 +43,7 @@ if [ ! -f /app/data/.artex.json ]; then
         sleep 1
         i=$((i + 1))
     done
-    if [ ! -f /app/data/.artex.json ]; then
+    if [ ! -s /app/data/.artex.json ]; then
         echo "[artex] failed to initialize after 30s" >&2
         exit 1
     fi
