@@ -461,8 +461,8 @@ func webMCPHandler(srv *mcpserver.Server, token string, signer *identity.Signer)
 	return bearerAuth(token, srv.IdentityMiddleware(signer)(srv.ReleaseOnSessionEnd(srv.StreamableHTTP())))
 }
 
-// listenMiddleware is the ServeHTTP middleware for plain --listen. ServeHTTP
-// wraps in order, so bearer auth, appended last, runs first.
+// listenMiddleware builds the middleware for plain --listen. Serve wraps
+// handlers in order, so bearer auth runs before the identity check.
 func listenMiddleware(srv *mcpserver.Server, signer *identity.Signer, token string) []func(http.Handler) http.Handler {
 	middleware := []func(http.Handler) http.Handler{srv.IdentityMiddleware(signer)}
 	if token != "" {
@@ -615,6 +615,16 @@ func cmdServe(args []string) {
 		os.Exit(1)
 	}
 	initServeLogging(os.Stderr, format, *debug)
+
+	// A start that cannot listen must not change anything, so open the port
+	// before the database.
+	var ln net.Listener
+	if !*stdio {
+		if ln, err = net.Listen("tcp", *listen); err != nil {
+			slog.Error("http server failed", "err", err)
+			os.Exit(1)
+		}
+	}
 
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
@@ -1189,12 +1199,8 @@ func cmdServe(args []string) {
 			Egress:       egress,
 		})
 		errCh := make(chan error, 1)
-		if ln, err := net.Listen("tcp", *listen); err != nil {
-			errCh <- err
-		} else {
-			runner.SettleInterrupted()
-			go func() { errCh <- httpServer.Serve(ln) }()
-		}
+		runner.SettleInterrupted()
+		go func() { errCh <- httpServer.Serve(ln) }()
 
 		slog.Info("serving", "addr", *listen, "web", true, "allowed_hosts", hosts)
 		select {
@@ -1215,7 +1221,7 @@ func cmdServe(args []string) {
 		middleware := listenMiddleware(srv, loadIdentitySigner(*dataDir), listenToken)
 		middleware = append(middleware, loopbackHostOnly(hosts), api.SecurityHeaders)
 		slog.Info("serving", "addr", *listen, "mcp_auth", listenToken != "", "allowed_hosts", hosts)
-		if err := srv.ServeHTTP(ctx, *listen, middleware...); err != nil && ctx.Err() == nil {
+		if err := srv.Serve(ctx, ln, middleware...); err != nil && ctx.Err() == nil {
 			slog.Error("http server failed", "err", err)
 			failed = true
 		}

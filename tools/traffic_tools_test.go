@@ -459,8 +459,8 @@ func TestParseRawRequest(t *testing.T) {
 				t.Errorf("url = %q, want %q", reqURL, tt.wantURL)
 			}
 			if tt.wantHost != "" {
-				if headers["Host"] != tt.wantHost {
-					t.Errorf("host = %q, want %q", headers["Host"], tt.wantHost)
+				if got := headerValue(headers, "Host"); got != tt.wantHost {
+					t.Errorf("host = %q, want %q", got, tt.wantHost)
 				}
 			}
 			if tt.wantBody != "" {

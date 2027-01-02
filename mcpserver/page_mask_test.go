@@ -1,11 +1,14 @@
 package mcpserver
 
 import (
+	"bytes"
+	"compress/gzip"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/SREsAreHumanToo/ARTEX-CC/tools"
 	"github.com/SREsAreHumanToo/ARTEX-CC/traffic"
@@ -38,6 +41,18 @@ func TestPagesMaskPasswordsAtTheirEdges(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := tr.RecordExternal(traffic.ExternalExchange{Method: "GET", URL: "http://b.test/", ResponseBody: text}); err != nil {
+		t.Fatal(err)
+	}
+	var exchange string
+	if err := tr.DB().QueryRow(`SELECT id FROM exchanges WHERE host='b.test'`).Scan(&exchange); err != nil {
+		t.Fatal(err)
+	}
+	_, resp, err := tr.Get(exchange)
+	if err != nil || !strings.HasSuffix(resp, "\n"+text) {
+		t.Fatalf("Get(%s) = %q, %v", exchange, resp, err)
+	}
+	headChars := utf8.RuneCountInString(strings.TrimSuffix(resp, text))
 	st := &credStore{creds: []tools.Credential{{Password: password}, {Password: other}}}
 	reg := tools.NewRegistry()
 	tools.RegisterTrafficTools(reg, tr, st, 1, 1, nil)
@@ -69,7 +84,19 @@ func TestPagesMaskPasswordsAtTheirEdges(t *testing.T) {
 		}
 		return got
 	}
-	for name, read := range map[string]func(offset, limit int) string{"traffic_blob": blob, "traffic_get": tcp} {
+	// traffic_get counts an exchange's response in characters, from its head.
+	exch := func(offset, limit int) string {
+		offset = headChars + utf8.RuneCountInString(text[:offset])
+		got, isErr := callTextArgs(t, srv, "traffic_get", fmt.Sprintf(`{"id":%q,"offset":%d,"limit":%d}`, exchange, offset, limit))
+		_, got, _ = strings.Cut(got, " ---\n")
+		got, _, ok := strings.Cut(got, "\n[[END_TARGET_DATA")
+		got, _, _ = strings.Cut(got, "\n... [truncated at character")
+		if isErr || !ok {
+			t.Fatalf("traffic_get: %s", got)
+		}
+		return got
+	}
+	for name, read := range map[string]func(offset, limit int) string{"traffic_blob": blob, "traffic_get": tcp, "traffic_get of an exchange": exch} {
 		edges := 0
 		for offset := len(pad); offset < len(text)-len(pad); offset++ {
 			for _, limit := range []int{1, 3, 20, 200} {
@@ -93,6 +120,33 @@ func TestPagesMaskPasswordsAtTheirEdges(t *testing.T) {
 		if edges < 100 {
 			t.Errorf("%s: only %d pages with a password at an edge", name, edges)
 		}
+	}
+
+	// A password across the point where a compressed body stops being decoded
+	// is masked on the last page, as the note there marks the cut.
+	var gz bytes.Buffer
+	w := gzip.NewWriter(&gz)
+	w.Write([]byte(strings.Repeat(" ", traffic.MaxDecodedBody-5) + password + " ;"))
+	w.Close()
+	if err := tr.RecordExternal(traffic.ExternalExchange{
+		Method: "GET", URL: "http://c.test/",
+		ResponseHeaders: map[string]string{"content-type": "text/plain", "content-encoding": "gzip"},
+		ResponseBody:    gz.String(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var cutID string
+	if err := tr.DB().QueryRow(`SELECT id FROM exchanges WHERE host='c.test'`).Scan(&cutID); err != nil {
+		t.Fatal(err)
+	}
+	first, _ := callTextArgs(t, srv, "traffic_get", fmt.Sprintf(`{"id":%q}`, cutID))
+	var total int
+	if _, err := fmt.Sscanf(first[strings.Index(first, "[truncated at character "):], "[truncated at character 32768 of %d;", &total); err != nil {
+		t.Fatalf("first page: %v, %q", err, first[max(0, len(first)-200):])
+	}
+	last, isErr := callTextArgs(t, srv, "traffic_get", fmt.Sprintf(`{"id":%q,"offset":%d}`, cutID, total-200))
+	if isErr || strings.Contains(last, "Tr0ub") || !strings.Contains(last, marker+"\n…[truncated] the body is decoded only up to its first 4 MiB") {
+		t.Errorf("last page of the cut body = %q", last)
 	}
 
 	st.err = errors.New("db down")

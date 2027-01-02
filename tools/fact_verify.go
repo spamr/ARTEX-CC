@@ -198,7 +198,7 @@ func makeBindFactTraffic(store Store, explorationID int64, exchangeText func(id 
 				found = strings.Contains(whole, exact) || strings.Contains(whole, strings.ReplaceAll(exact, visibleNUL, "\x00"))
 			}
 			if !found {
-				return errResult(fmt.Sprintf("fact %d not verified: its evidence does not appear in exchange %s (bodies stored as blobs are not searched)", factID, trafficID)), nil
+				return errResult(fmt.Sprintf("fact %d not verified: its evidence does not appear in exchange %s (each body is searched up to its first 4 MiB)", factID, trafficID)), nil
 			}
 			if byNUL && len(withoutNUL(evidence)) < minEvidenceQuote {
 				return errResult(tooShort), nil

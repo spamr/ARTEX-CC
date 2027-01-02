@@ -10,7 +10,7 @@ import (
 )
 
 const jsEndpointsNote = "Leads, not findings: an endpoint here is a string in a script, which may be unused, or answer nothing. " +
-	"{} stands for a part that the script fills in, … for an end that is not shown, and a path may continue a base URL that is not shown. " +
+	"{} stands for a part that the script fills in, … for an end that is not shown, and a path may continue a base URL that is not shown, or text that code in brackets joins it to. " +
 	"An endpoint that is missing here can still exist. Only string literals are read, so a URL put together from variables does not show, " +
 	"and a relative path such as api/users is missing unless the code right before it, such as get( or url:, marks it as a URL. " +
 	"In HTML that a script builds, an address without quotes, as in href=/x, does not show. " +
@@ -111,7 +111,7 @@ func jsEndpointWarnings(rep *traffic.JSReport) []string {
 	case len(rep.Endpoints) == 0:
 		w = append(w, "The scripts were read, but no string in them was recognized as a URL or path. They may still build URLs in a way that is not shown.")
 	}
-	add(rep.ScriptsLeft, "%d older responses with scripts were not read: one call reads a limited number and size of scripts, for at most 10 seconds.")
+	add(rep.ScriptsLeft, "%d older responses with scripts were not read: one call reads a limited number and size of scripts, for at most 10 seconds. If the time ran out, another page may read more or fewer, so entries can be missing between two pages.")
 	if rep.EndpointsCut {
 		w = append(w, fmt.Sprintf("The scripts hold more endpoints than the %d listed.", len(rep.Endpoints)))
 	}

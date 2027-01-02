@@ -17,14 +17,6 @@ func (s *Server) StreamableHTTP(opts ...server.StreamableHTTPOption) *server.Str
 	return server.NewStreamableHTTPServer(s.mcp, append(opts, server.WithStreamableHTTPLogger(newSessionRedactingLogger()))...)
 }
 
-func (s *Server) ServeHTTP(ctx context.Context, addr string, middleware ...func(http.Handler) http.Handler) error {
-	ln, err := net.Listen("tcp", addr)
-	if err != nil {
-		return fmt.Errorf("http server: %w", err)
-	}
-	return s.Serve(ctx, ln, middleware...)
-}
-
 // Serve runs the HTTP transport on ln until ctx is canceled. It takes
 // ownership of ln and closes it on return.
 func (s *Server) Serve(ctx context.Context, ln net.Listener, middleware ...func(http.Handler) http.Handler) error {

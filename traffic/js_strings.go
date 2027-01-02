@@ -62,6 +62,9 @@ var (
 	jsRouteRe = regexp.MustCompile(`[-/._]\[{1,2}(?:\.\.\.)?\w+(?:-\w{2,})*\]{1,2}`)
 	// jsGroupRe matches a group at the start of one: /(auth), /(..).
 	jsGroupRe = regexp.MustCompile(`^/\([\w.-]+\)`)
+	// jsAfterRegexpRe matches the end of a regular expression with what shows that
+	// it is none of a path.
+	jsAfterRegexpRe = regexp.MustCompile(`^/(?:[dgimsuvy]+[),;:\]}|&\s]|[dgimsuvy]*\.(?:exec|test|source)\b)`)
 )
 
 // jsStaticExts are the files an application loads that hold no code.
@@ -98,6 +101,9 @@ func scanJS(src []byte, stop func() bool, emit func(jsURL)) (read int, left jsLe
 		}
 		if literals++; literals%1024 == 0 && stop() {
 			return i, left
+		}
+		if jsEndsRegexp(src, i) {
+			continue
 		}
 		argument := calls.argument()
 		// The backslash is that of a quote inside another string.
