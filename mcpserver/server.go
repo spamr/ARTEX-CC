@@ -621,6 +621,9 @@ Run ffuf with -of json and pass the output to ingest_scanner_output.
 Sweep virtual hosts over http:// where the target serves it. Over https://
 through the recording proxy a name missing from DNS gets a 502 and never
 reaches the target, so connect directly there, without the proxy variables.
+With the recording proxy, load the application's pages and scripts through it
+and call traffic_js_endpoints first: it lists the URLs and paths written in the
+recorded JavaScript, as leads to request, not as findings.
 record_coverage records a discovery risk area such as content_discovery as
 no_issue_found or ruled_out only with a complete discovery_checklist (see its
 description); until then record needs_follow_up, or not_applicable with a

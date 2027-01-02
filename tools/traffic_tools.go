@@ -36,6 +36,7 @@ func RegisterTrafficTools(reg *Registry, t *traffic.Traffic, store Store, taskID
 	reg.Register(makeTrafficStats(t))
 	reg.Register(makeTrafficTimeline(t))
 	reg.Register(makeTrafficPatterns(t))
+	reg.Register(makeTrafficJSEndpoints(t))
 	reg.Register(makeTrafficClear(t, store, explorationID, auditor))
 	reg.Register(makeBindFindingTraffic(store, taskID, t.Cite, t.GetRawTCPStream))
 	reg.Register(makeBindFactTraffic(store, explorationID, func(id string) (string, error) { return exchangeText(t, id) }, t.Cite))
