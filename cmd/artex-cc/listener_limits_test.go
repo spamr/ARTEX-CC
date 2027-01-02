@@ -128,19 +128,20 @@ func listenerCommand(env []string, args string) *exec.Cmd {
 }
 
 // syncBuffer lets the test read the child's stderr while it is still writing.
+// The buffer is not embedded: os/exec would use its ReadFrom, past the lock.
 type syncBuffer struct {
-	mu sync.Mutex
-	bytes.Buffer
+	mu  sync.Mutex
+	buf bytes.Buffer
 }
 
 func (b *syncBuffer) Write(p []byte) (int, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.Buffer.Write(p)
+	return b.buf.Write(p)
 }
 
 func (b *syncBuffer) String() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.Buffer.String()
+	return b.buf.String()
 }
