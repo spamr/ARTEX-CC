@@ -63,11 +63,7 @@ func (t *Traffic) RecordExternal(e ExternalExchange) error {
 	reqB := t.spill([]byte(e.RequestBody), e.RequestHeaders["content-type"])
 	respB := t.spill([]byte(e.ResponseBody), respCT)
 
-	n := t.seq.Add(1)
-	now := time.Now()
-	id := fmt.Sprintf("%d-%04d", now.Unix(), n%10000)
-
-	if err := t.insertExchange(id, now.Unix(), host, method, TemplatePath(u.EscapedPath()), u.String(), status, respCT, len(e.RequestBody), len(e.ResponseBody), reqHead, reqB, respHead, respB); err != nil {
+	if err := t.insertExchange(time.Now(), host, method, TemplatePath(u.EscapedPath()), u.String(), status, respCT, len(e.RequestBody), len(e.ResponseBody), reqHead, reqB, respHead, respB); err != nil {
 		var re *recordError
 		errors.As(err, &re)
 		slog.Error("failed to ingest external exchange", "host", host, "url", redactedURL(u), "step", re.step, "err", re.err)
@@ -79,30 +75,21 @@ func (t *Traffic) RecordExternal(e ExternalExchange) error {
 // insertExchange writes the index row, the body row, blob references and the
 // FTS entry inside one transaction. record() and RecordExternal share it so
 // both capture paths stay byte-identical in storage layout.
-func (t *Traffic) insertExchange(id string, ts int64, host, method, urlTemplate, rawURL string, status int, contentType string, reqLen, respLen int, reqHead string, reqB storedBody, respHead string, respB storedBody) error {
+func (t *Traffic) insertExchange(now time.Time, host, method, urlTemplate, rawURL string, status int, contentType string, reqLen, respLen int, reqHead string, reqB storedBody, respHead string, respB storedBody) error {
 	tx, err := t.db.Begin()
 	if err != nil {
 		return &recordError{"beginning transaction", err}
 	}
 	defer tx.Rollback() //nolint:errcheck // no-op once committed
 
-	// An id can repeat (seconds plus a rolling counter); the trace of the
-	// exchange it replaces must not stay attached to this one.
-	if _, err := tx.Exec(`DELETE FROM exchange_rewrites WHERE exchange_id=?`, id); err != nil {
-		return &recordError{"clearing rewrite trace", err}
-	}
-	res, err := tx.Exec(`INSERT OR REPLACE INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path)
+	id, rowid, err := insertNew(tx, t.newExchangeID, now, `INSERT INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path)
 VALUES(?,?,?,?,?,?,?,?,?,?,'')`,
-		id, ts, host, method, urlTemplate, rawURL, status, storedField(contentType), reqLen, respLen)
+		now.Unix(), host, method, urlTemplate, rawURL, status, storedField(contentType), reqLen, respLen)
 	if err != nil {
 		return &recordError{"writing index", err}
 	}
-	rowid, err := res.LastInsertId()
-	if err != nil {
-		return &recordError{"fetching rowid", err}
-	}
 
-	if _, err := tx.Exec(`INSERT OR REPLACE INTO exchange_bodies(id,req_head,req_body,req_blob,resp_head,resp_body,resp_blob)
+	if _, err := tx.Exec(`INSERT INTO exchange_bodies(id,req_head,req_body,req_blob,resp_head,resp_body,resp_blob)
 VALUES(?,?,?,?,?,?,?)`,
 		id, reqHead, reqB.inline, nullIfEmpty(reqB.hash), respHead, respB.inline, nullIfEmpty(respB.hash)); err != nil {
 		return &recordError{"writing body", err}

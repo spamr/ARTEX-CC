@@ -140,9 +140,12 @@ func activityToCSV(entries []Activity) string {
 	return b.String()
 }
 
+// csvQuote returns s as one CSV cell: report.CSVCell first, then double
+// quotes when it holds a comma, semicolon, tab, quote, line break or leading
+// space.
 func csvQuote(s string) string {
 	s = report.CSVCell(s)
-	if strings.ContainsAny(s, ",\"\n\r") {
+	if strings.ContainsAny(s, ",\"\n\r;\t") || strings.HasPrefix(s, " ") {
 		return `"` + strings.ReplaceAll(s, `"`, `""`) + `"`
 	}
 	return s

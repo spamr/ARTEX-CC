@@ -652,6 +652,37 @@ func TestRunnerWrapUpDecisionSendsTheChecklistOnce(t *testing.T) {
 	}
 }
 
+func TestRunnerWrapUpDecisionReachesAConversationBeingHeld(t *testing.T) {
+	h := newWrapupHarness(t)
+	reached, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	h.r.wrapup.afterHeld = func(string) {
+		once.Do(func() {
+			close(reached)
+			<-release
+		})
+	}
+	id := h.startBusy(t)
+	h.r.wrapupRateLimit(id, weekly(0.95, h.clock.Now().Add(72*time.Hour)))
+	<-reached
+
+	// The status is held but the pause notice is not written yet.
+	decided := make(chan error, 1)
+	go func() {
+		_, err := h.r.DecideWrapup(context.Background(), WrapupDecisionWrapup, "")
+		decided <- err
+	}()
+	time.Sleep(100 * time.Millisecond)
+	close(release)
+	if err := <-decided; err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool { return h.linesContaining("wrapping up") == 1 })
+	if s := h.status(t, id); s == ChatStatusHeld {
+		t.Error("the conversation stayed held after the decision")
+	}
+}
+
 func TestRunnerDoesNotHoldMidSessionOrForAManualWrapup(t *testing.T) {
 	h := newWrapupHarness(t)
 	id := h.startBusy(t)

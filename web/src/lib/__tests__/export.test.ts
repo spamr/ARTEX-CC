@@ -140,13 +140,57 @@ describe('csvCell', () => {
     expect(csvCell(42)).toBe('42')
     expect(csvCell(undefined)).toBe('')
     for (const p of ['=', '+', '-', '@']) expect(csvCell(`${p}x`)).toBe(`'${p}x`)
-    expect(csvCell('\tx')).toBe("'\tx")
+    expect(csvCell('\tx')).toBe('"\'\tx"')
     expect(csvCell('\rx')).toBe(`"'\rx"`)
     expect(csvCell('\nx')).toBe(`"'\nx"`)
     for (const p of ['＝', '＋', '－', '＠']) expect(csvCell(`${p}x`)).toBe(`'${p}x`)
     expect(csvCell('x=1')).toBe('x=1')
     expect(csvCell('a,b')).toBe('"a,b"')
     expect(csvCell('say "hi"')).toBe('"say ""hi"""')
+  })
+})
+
+
+// Same input and expected cell table as csvCellCases in
+// tools/csv_export_safety_test.go, so the web and Go encoders stay equal.
+const csvCellCases: [string, string][] = [
+  ['plain text', 'plain text'],
+  ['a,b', '"a,b"'],
+  ['say "hi"', '"say ""hi"""'],
+  ['line1\nline2', '"line1\nline2"'],
+  [' lead', '" lead"'],
+  ['trail ', 'trail '],
+  ['a;b', '"a;b"'],
+  ['a\tb', '"a\tb"'],
+  ['semi; "quoted"', '"semi; ""quoted"""'],
+  ['x; y', '"x; y"'],
+  ['é=1', 'é=1'],
+  ['x=1', 'x=1'],
+  ['full＝width', 'full＝width'],
+  ['para one\n\npara two', '"para one\n\npara two"'],
+  ['line one\r\nline two', '"line one\r\nline two"'],
+  ['cc, @joe', '"cc, @joe"'],
+  ['a, -5 and b', '"a, -5 and b"'],
+  ['Steps:\n- open', "\"Steps:\n'- open\""],
+  ['x,=1+1', '"x,=1+1"'],
+  ['x\r=1+1', '"x\r\'=1+1"'],
+  ['x; "=1+1"', '"x;\' ""=1+1"""'],
+  ['\ufefflead', '\ufefflead'],
+  ['\u0085lead', '\u0085lead'],
+  ['x;=1+1', '"x;\'=1+1"'],
+  ['x; =1+1', '"x;\' =1+1"'],
+  ['x;"=1+1"', '"x;\'""=1+1"""'],
+  ['x\t=1+1', '"x\t\'=1+1"'],
+  ['x\n=1+1', '"x\n\'=1+1"'],
+  ['=1+1', '\'=1+1'],
+  [' =1+1', '\' =1+1'],
+  ['"=1+1"', '"\'""=1+1"""'],
+  ['', ''],
+]
+
+describe('csvCell cells', () => {
+  it('encodes each cell as the Go csvQuote table expects', () => {
+    for (const [input, want] of csvCellCases) expect(csvCell(input)).toBe(want)
   })
 })
 
@@ -275,7 +319,120 @@ describe('page CSV exports', () => {
   it('neutralizes formula cells in the credentials and coverage exports', () => {
     exportCredentialsCSV([{ id: 1, domain: 'a.test', username: '=cmd', source: '+s', note: '\tn' }])
     exportCoverageCSV([{ surface: '@s', risk_area: 'idor', outcome: '-o', evidence: '=e', reason: '', updated_at: '2026-01-01' }])
-    expect(written[0].split('\n')[1]).toBe(`a.test,'=cmd,'+s,'\tn`)
+    expect(written[0].split('\n')[1]).toBe(`a.test,'=cmd,'+s,"'\tn"`)
     expect(written[1].split('\n')[1]).toBe(`'@s,idor,'-o,'=e,,,2026-01-01`)
+  })
+})
+
+const csvFormula = '=+-@\t\r\n＝＋－＠'
+
+function parseCSVWith(text: string, sep: string): string[][] {
+  const rows: string[][] = []
+  let row: string[] = []
+  let cell = ''
+  let inQuotes = false
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]
+    if (inQuotes) {
+      if (c === '"') {
+        if (text[i + 1] === '"') { cell += '"'; i++ } else { inQuotes = false }
+      } else {
+        cell += c
+      }
+    } else if (c === '"' && cell === '') {
+      inQuotes = true
+    } else if (c === sep) {
+      row.push(cell); cell = ''
+    } else if (c === '\n' || c === '\r') {
+      if (c === '\r' && text[i + 1] === '\n') i++
+      row.push(cell); rows.push(row); row = []; cell = ''
+    } else {
+      cell += c
+    }
+  }
+  if (cell !== '' || row.length > 0) { row.push(cell); rows.push(row) }
+  return rows
+}
+
+function expectSafeCSV(label: string, csv: string) {
+  for (const sep of [',', ';', '\t']) {
+    for (const row of parseCSVWith(csv, sep)) {
+      for (const cell of row) {
+        const t = cell.replace(/^\s+/, '')
+        if (t && csvFormula.includes(t[0])) {
+          throw new Error(`${label}: cell ${JSON.stringify(cell)} read with ${JSON.stringify(sep)} starts a formula`)
+        }
+      }
+    }
+    if (sep === ',') continue
+    for (const line of csv.split(/\r\n|\r|\n/)) {
+      for (const piece of line.split(sep)) {
+        const p = piece.replace(/^[\s"]+/, '')
+        if (p && csvFormula.includes(p[0])) {
+          throw new Error(`${label}: splitting on ${JSON.stringify(sep)} leaves ${JSON.stringify(piece)} starting a formula`)
+        }
+      }
+    }
+  }
+}
+
+describe('CSV exports under comma, semicolon and tab', () => {
+  let written: string[]
+  beforeEach(() => {
+    written = []
+    vi.stubGlobal('URL', {
+      createObjectURL: vi.fn().mockReturnValue('blob:test'),
+      revokeObjectURL: vi.fn(),
+    })
+    vi.spyOn(document, 'createElement').mockReturnValue({
+      href: '', download: '', click: vi.fn(),
+    } as unknown as HTMLAnchorElement)
+    vi.stubGlobal('Blob', class {
+      constructor(parts: string[]) { written.push(parts[0]) }
+    })
+  })
+
+  const messy = ['x;=1+1', 'x,=1+1', 'x\t=1+1', 'x; =1+1', 'x;"=1+1"', 'x; "=1+1"', 'x\n=1+1', 'x\r=1+1', 'x\r\n=1+1', 'x;\t=1+1', 'x;\n=1+1', ' =1+1', '"=1+1"', 'x;＝1+1', 'x;;=1+1', 'x;+1', 'Steps:\n- open', 'Steps:\n -1 done']
+
+  it('keeps a formula out of every cell in every export', () => {
+    exportCSV(messy.map((m, i) => makeFinding({
+      id: i + 1, vulnclass: m, status: m, summary: m,
+      location: { method: m, path: m, parameter: m, operation: m },
+    })), 'findings.csv')
+    exportTrafficCSV(messy.map((m, i) => ({
+      id: String(i), ts: 1700000000, host: m, method: m, url_template: m, url: m,
+      status: 200, content_type: m, resp_len: 1, rewritten: false,
+    })), 'traffic.csv')
+    exportAssetCSV(messy.map((m, i) => ({ id: i, type: m, label: m, data: {} })), 'assets.csv')
+    exportActivityCSV(messy.map((m, i) => ({
+      id: i, exploration_id: 1, kind: m, tool: m, summary: m, detail: m, worker: m,
+      is_error: false, created_at: '2026-01-01T00:00:00Z',
+    })))
+    exportCredentialsCSV(messy.map((m, i) => ({ id: i, domain: m, username: m, source: m, note: m })))
+    exportCoverageCSV(messy.map(m => ({
+      surface: m, risk_area: m, outcome: m, evidence: m, reason: m, worker: m, updated_at: '2026-01-01',
+    })))
+
+    expect(written).toHaveLength(6)
+    written.forEach((csv, i) => expectSafeCSV(`export ${i}`, csv))
+  })
+
+  it('reads ordinary text back unchanged with the comma', () => {
+    const ordinary = ['plain text', 'a,b', 'say "hi"', 'line1\nline2', ' lead', 'trail ', 'a;b', 'a\tb', 'semi; "quoted"', 'x; y', 'é=1', 'x=1', 'full＝width', 'para one\n\npara two', 'line one\r\nline two', 'cc, @joe', 'a, -5 and b']
+    exportCSV(ordinary.map((o, i) => makeFinding({ id: i + 1, summary: o })), 'findings.csv')
+    exportCredentialsCSV(ordinary.map((o, i) => ({ id: i, domain: o, username: o, source: '', note: '' })))
+    exportCoverageCSV(ordinary.map(o => ({ surface: o, risk_area: 'r', outcome: 'o', evidence: '', reason: '', updated_at: '2026-01-01' })))
+
+    const findings = parseCSVWith(written[0], ',')
+    const creds = parseCSVWith(written[1], ',')
+    const coverage = parseCSVWith(written[2], ',')
+    ordinary.forEach((o, i) => {
+      expect(findings[i + 1][4]).toBe(o)
+      expect(creds[i + 1][1]).toBe(o)
+      expect(coverage[i + 1][0]).toBe(o)
+    })
+    // a cell holding a semicolon or tab is quoted
+    expect(written[1]).toContain('"a;b"')
+    expect(written[1]).toContain('"a\tb"')
   })
 })

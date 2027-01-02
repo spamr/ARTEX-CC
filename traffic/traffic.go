@@ -1093,7 +1093,6 @@ func (t *Traffic) writeViews(rq requestView, rs responseView, lines []rewrite.Tr
 	}
 	method := rq.method
 	now := time.Now()
-	id := t.newExchangeID(now)
 
 	ct := rs.header.Get("Content-Type")
 	reqHead := requestHead(rq, uri)
@@ -1128,30 +1127,19 @@ func (t *Traffic) writeViews(rq requestView, rs responseView, lines []rewrite.Tr
 	}
 	defer tx.Rollback() //nolint:errcheck // no-op once committed
 
-	// An id can repeat (seconds plus a rolling counter); the trace of the
-	// exchange it replaces must not stay attached to this one.
-	if _, err := tx.Exec(`DELETE FROM exchange_rewrites WHERE exchange_id=?`, id); err != nil {
-		fail("clearing rewrite trace", err)
-		return "", nil
-	}
 	// path stays empty for db-resident exchanges; a non-empty path marks a legacy
 	// row whose bodies still live in the old on-disk tree (see Get).
 	who, tagValid, client := attributionArgs(rq.attr)
-	res, err := tx.Exec(`INSERT OR REPLACE INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path,identity,tag_valid,client_addr)
+	id, rowid, err := insertNew(tx, t.newExchangeID, now, `INSERT INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path,identity,tag_valid,client_addr)
 VALUES(?,?,?,?,?,?,?,?,?,?,'',?,?,?)`,
-		id, now.Unix(), host, method, tmpl, url, rs.status, storedField(ct),
+		now.Unix(), host, method, tmpl, url, rs.status, storedField(ct),
 		len(rq.body), len(rs.body), who, tagValid, client)
 	if err != nil {
 		fail("writing index", err)
 		return "", nil
 	}
-	rowid, err := res.LastInsertId()
-	if err != nil {
-		fail("fetching rowid", err)
-		return "", nil
-	}
 
-	if _, err := tx.Exec(`INSERT OR REPLACE INTO exchange_bodies(id,req_head,req_body,req_blob,resp_head,resp_body,resp_blob)
+	if _, err := tx.Exec(`INSERT INTO exchange_bodies(id,req_head,req_body,req_blob,resp_head,resp_body,resp_blob)
 VALUES(?,?,?,?,?,?,?)`,
 		id, reqHead, reqB.inline, nullIfEmpty(reqB.hash), respHead, respB.inline, nullIfEmpty(respB.hash)); err != nil {
 		fail("writing body", err)
@@ -1243,9 +1231,44 @@ func appliedRules(lines []rewrite.TraceLine) (bool, []int64) {
 }
 
 // newExchangeID names a recorded exchange: unix seconds plus a rolling sequence.
+// Another process on the same directory, or the one before a quick restart, may
+// have given out the same id, so use it through insertNew.
 func (t *Traffic) newExchangeID(now time.Time) string {
 	n := t.seq.Add(1)
-	return fmt.Sprintf("%d-%04d", now.Unix(), n%10000)
+	return fmt.Sprintf("%d-%04d", now.Unix(), n%rollingIDs)
+}
+
+// rollingIDs is how many ids newExchangeID has for one second, and
+// newRawTCPStreamID for one millisecond.
+const rollingIDs = 10000
+
+var errNoFreeID = errors.New("every id for this moment is taken")
+
+// insertNew runs insert, whose first value is the id, with the first id from
+// newID that no row has, and returns that id and the rowid. It never replaces a
+// row. The caller holds wmu, so that newID does not skip any id, and makes it the
+// first statement of tx: a write takes SQLite's write lock before it looks for
+// the id, and keeps it even when it inserts nothing, so no other process can
+// take an id in between.
+func insertNew(tx *sql.Tx, newID func(time.Time) string, at time.Time, insert string, args ...any) (id string, rowid int64, err error) {
+	args = append([]any{nil}, args...)
+	for range rollingIDs {
+		id = newID(at)
+		args[0] = id
+		res, err := tx.Exec(insert+` ON CONFLICT(id) DO NOTHING`, args...)
+		if err != nil {
+			return "", 0, err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return "", 0, err
+		}
+		if n > 0 {
+			rowid, err = res.LastInsertId()
+			return id, rowid, err
+		}
+	}
+	return "", 0, errNoFreeID
 }
 
 // storedBody is one body after the inline/spill decision: inline is what goes in
@@ -1255,7 +1278,14 @@ type storedBody struct {
 	inline []byte
 	hash   string
 	index  string
+	// cut marks a body that could not be written to the store, of which only
+	// inline is left.
+	cut bool
 }
+
+// unstoredMark ends the preview of an exchange's body that could not be
+// written to the store.
+const unstoredMark = "\n…[truncated] rest not stored, sha256:"
 
 // permsMarker, under _index, records that the one-time tightening of what
 // earlier versions wrote (0755 directories, 0644 files, including legacy host
@@ -1269,7 +1299,15 @@ const permsMarker = "perms-tightened"
 // are handed to the full-text index in full (up to maxIndexBody) — indexing is
 // independent of where the bytes end up.
 func (t *Traffic) spill(body []byte, contentType string) storedBody {
-	return t.spillAt(body, contentType, maxInlineBody)
+	sb := t.spillAt(body, contentType, maxInlineBody)
+	if sb.cut {
+		preview := inlinePreview(body, contentType)
+		if !isBinaryBody(contentType, nil) && isBinaryBody(contentType, body) {
+			preview = bytes.Clone(sb.inline) // compressed text, whose start DecodedResponse can still read
+		}
+		sb.inline = fmt.Appendf(preview, "%s%x (len=%d)", unstoredMark, sha256.Sum256(body), len(body))
+	}
+	return sb
 }
 
 // spillAt is spill with the inline threshold as a parameter: bodies up to
@@ -1291,27 +1329,56 @@ func (t *Traffic) spillAt(body []byte, contentType string, maxInline int) stored
 
 	sum := sha256.Sum256(body)
 	h := hex.EncodeToString(sum[:])
+	if err := t.storeBlob(h, body); err != nil {
+		slog.Error("failed to write blob", "hash", h, "err", err)
+		return storedBody{inline: clipBytes(body, blobPreview), index: indexText(), cut: true}
+	}
+	return storedBody{inline: inlinePreview(body, contentType), hash: h, index: indexText()}
+}
+
+// inlinePreview is what stands inline for a body too large for it.
+func inlinePreview(body []byte, contentType string) []byte {
+	if isBinaryBody(contentType, body) {
+		return []byte(binaryTag(contentType, body))
+	}
+	return []byte(truncateUTF8(body, blobPreview))
+}
+
+// UnstoredBodies reports whether the request or response body of an exchange
+// is a preview with unstoredMark. A body a target sent cannot pass for one:
+// longer than maxInlineBody, it is either in the store or a preview.
+func (t *Traffic) UnstoredBodies(id string) (req, resp bool, err error) {
+	// CASE, because even reading resp_blob makes SQLite walk the body before it.
+	err = t.db.QueryRow(`SELECT CASE WHEN e.req_len>?1 THEN COALESCE(b.req_blob IS NULL AND instr(b.req_body,?2)>0,0) ELSE 0 END,
+CASE WHEN e.resp_len>?1 THEN COALESCE(b.resp_blob IS NULL AND instr(b.resp_body,?2)>0,0) ELSE 0 END
+FROM exchange_bodies b JOIN exchanges e ON e.id=b.id WHERE b.id=?3`, maxInlineBody, []byte(unstoredMark), id).Scan(&req, &resp)
+	if errors.Is(err, sql.ErrNoRows) { // recorded before bodies moved into SQLite
+		err = nil
+	}
+	return req, resp, err
+}
+
+// storeBlob writes body to the content-addressed store under its hash, unless
+// it is there already. A file of another size is what a full disk or a crash
+// left of it, and is replaced. Callers hold wmu, which keeps blob collection
+// away from the temporary file.
+func (t *Traffic) storeBlob(hash string, body []byte) error {
 	// One bucket level (256 buckets) is enough to keep any single directory small;
-	// the store only ever holds bodies above maxInlineBody, deduplicated by hash.
-	blobDir := filepath.Join(t.dir, "_blobs", "sha256", h[:2])
-	if err := os.MkdirAll(blobDir, 0o700); err != nil {
-		slog.Error("failed to create blob directory", "err", err)
-		return storedBody{inline: clipBytes(body, blobPreview), index: indexText()}
+	// the store only ever holds bodies too large to stay inline, deduplicated by hash.
+	dir := filepath.Join(t.dir, "_blobs", "sha256", hash[:2])
+	path := filepath.Join(dir, hash+".bin")
+	if blobComplete(path, body) {
+		return nil
 	}
-	blobPath := filepath.Join(blobDir, h+".bin")
-	if _, err := os.Stat(blobPath); os.IsNotExist(err) {
-		if err := os.WriteFile(blobPath, body, 0o600); err != nil {
-			slog.Error("failed to write blob", "hash", h, "err", err)
-			return storedBody{inline: clipBytes(body, blobPreview), index: indexText()}
-		}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
 	}
-	sb := storedBody{hash: h, index: indexText()}
-	if text {
-		sb.inline = []byte(truncateUTF8(body, blobPreview))
-	} else {
-		sb.inline = []byte(binaryTag(contentType, body))
-	}
-	return sb
+	return writeBlobAtomic(dir, path, hash, body)
+}
+
+func blobComplete(path string, body []byte) bool {
+	st, err := os.Stat(path)
+	return err == nil && st.Size() == int64(len(body))
 }
 
 // binaryTypes are content-type prefixes whose bodies are never worth indexing or
@@ -2079,7 +2146,8 @@ func (t *Traffic) DeleteAll() (deleted int64, reclaimed int64, err error) {
 	if _, err := deleteRawTCPWhere(tx, `1=1`); err != nil {
 		return 0, 0, err
 	}
-	// deleteWhere misses pending text whose exchange was replaced under a reused id.
+	// deleteWhere misses pending text without an exchange, which versions that
+	// replaced an exchange with a later one of the same id left behind.
 	if t.fts {
 		if _, err := tx.Exec(`DELETE FROM ex_fts_pending`); err != nil {
 			return 0, 0, fmt.Errorf("delete pending full-text entries: %w", err)
