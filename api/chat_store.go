@@ -3,7 +3,7 @@ package api
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
+	"log/slog"
 	"os"
 	"sort"
 	"sync"
@@ -151,6 +151,7 @@ func (s *ChatStore) AppendEvent(id string, ev ChatEvent) (ChatEvent, error) {
 		ev.Time = time.Now().UTC().Format(time.RFC3339Nano)
 	}
 	if err := s.files.AppendJSONL(dir+"/events.jsonl", ev); err != nil {
+		delete(s.seqs, id) // part of a line can be left, so count the lines again
 		return ev, err
 	}
 	s.seqs[id] = seq
@@ -170,7 +171,9 @@ func (s *ChatStore) Events(id string, afterSeq int64) ([]ChatEvent, error) {
 	for _, l := range lines {
 		var ev ChatEvent
 		if err := json.Unmarshal(l, &ev); err != nil {
-			return nil, fmt.Errorf("decode event: %w", err)
+			// A full disk or a crash can cut a line. The other events are intact.
+			slog.Warn("skipped a damaged line in a chat history", "conversation", id, "err", err)
+			continue
 		}
 		out = append(out, ev)
 	}

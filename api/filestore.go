@@ -147,6 +147,8 @@ func (fs *FileStore) Lock(path string) (unlock func(), err error) {
 	return func() { f.Close() }, nil
 }
 
+// AppendJSONL appends v as one line. A failed call leaves the file as it was,
+// as far as the disk allows.
 func (fs *FileStore) AppendJSONL(path string, v any) error {
 	p, err := fs.resolve(path)
 	if err != nil {
@@ -166,15 +168,42 @@ func (fs *FileStore) AppendJSONL(path string, v any) error {
 	if err := root.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 		return err
 	}
-	f, err := root.OpenFile(p, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	f, err := root.OpenFile(p, os.O_APPEND|os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return err
 	}
-	if _, err := f.Write(append(data, '\n')); err != nil {
+	if _, err := appendLines(f, append(data, '\n'), func() error { return nil }); err != nil {
 		f.Close()
 		return err
 	}
 	return f.Close()
+}
+
+// appendLines writes whole lines at the end of f, then runs flush, and returns
+// the size f had before. When either fails it cuts f back to that size.
+func appendLines(f *os.File, lines []byte, flush func() error) (size int64, err error) {
+	fi, err := f.Stat()
+	if err != nil {
+		return 0, err
+	}
+	size = fi.Size()
+	if size > 0 {
+		// A crash can leave the start of a line at the end.
+		last := make([]byte, 1)
+		if _, err := f.ReadAt(last, size-1); err != nil {
+			return 0, err
+		}
+		if last[0] != '\n' {
+			lines = append([]byte{'\n'}, lines...)
+		}
+	}
+	if _, err = f.Write(lines); err == nil {
+		err = flush()
+	}
+	if err != nil {
+		return 0, errors.Join(err, f.Truncate(size))
+	}
+	return size, nil
 }
 
 // AppendSynced appends whole lines to path and returns once they are on
@@ -198,26 +227,9 @@ func (fs *FileStore) AppendSynced(path string, lines []byte) (undo func(), err e
 		return nil, err
 	}
 	defer f.Close()
-	fi, err := f.Stat()
+	size, err := appendLines(f, lines, f.Sync)
 	if err != nil {
 		return nil, err
-	}
-	size := fi.Size()
-	if size > 0 {
-		// A crash can leave the start of a line at the end.
-		last := make([]byte, 1)
-		if _, err := f.ReadAt(last, size-1); err != nil {
-			return nil, err
-		}
-		if last[0] != '\n' {
-			lines = append([]byte{'\n'}, lines...)
-		}
-	}
-	if _, err = f.Write(lines); err == nil {
-		err = f.Sync()
-	}
-	if err != nil {
-		return nil, errors.Join(err, f.Truncate(size))
 	}
 	return func() {
 		fs.synced.Lock()
