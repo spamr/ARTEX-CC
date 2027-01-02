@@ -192,10 +192,12 @@ func TestHandleTraffic_FilterThatCannotBeApplied(t *testing.T) {
 		"/api/traffic?tag=claimed":      "tag",
 		"/api/traffic?resp_min=1k":      "resp_min",
 		"/api/traffic?resp_max=-5":      "resp_max",
+		"/api/traffic?since=14:05":      "since must be an RFC 3339 time",
 		"/api/traffic/streams?tag=x":    "tag",
 		"/api/traffic/streams?port=ssh": "port",
 		"/api/traffic/streams?port=0":   "port",
 		"/api/traffic?body=密码箱&status=4XX&tag=Valid&resp_min=0&resp_max=10": "",
+		"/api/traffic?until=2026-01-01T12:00:00+02:00":                      "until must be an RFC 3339 time", // the plus sign is not escaped
 		"/api/traffic?q=id":            "",
 		"/api/traffic/streams?port=22": "",
 	} {
@@ -207,6 +209,44 @@ func TestHandleTraffic_FilterThatCannotBeApplied(t *testing.T) {
 		}
 		if rec.Code != code || !strings.Contains(rec.Body.String(), want) {
 			t.Errorf("%s = %d %s, want %d naming %q", query, rec.Code, rec.Body, code, want)
+		}
+	}
+}
+
+func TestHandleTraffic_Time(t *testing.T) {
+	tr, err := traffic.Open(t.TempDir(), "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { tr.Close() })
+	noon := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC).Unix()
+	for i := range 3 {
+		if _, err := tr.DB().Exec(`INSERT INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path) VALUES(?,?,'a.test','GET','/','http://a.test/',200,'',0,0,'')`, string(rune('a'+i)), noon+int64(i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h := New(&mockStore{}, tr, 1, 10).Handler()
+	for query, want := range map[string]string{
+		"since=2026-01-01T12:00:01Z":                                   "cb",
+		"until=2026-01-01T12:00:01.000Z":                               "a",
+		"since=2026-01-01T14:00:01%2B02:00&until=2026-01-01T12:00:02Z": "b",
+		"since=&until=": "cba",
+	} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/traffic?"+query, nil))
+		var page struct {
+			Rows  []struct{ ID string }
+			Total int
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &page); err != nil {
+			t.Fatal(err)
+		}
+		var got string
+		for _, r := range page.Rows {
+			got += r.ID
+		}
+		if got != want || page.Total != len(want) {
+			t.Errorf("%s = %q of %d, want %q", query, got, page.Total, want)
 		}
 	}
 }

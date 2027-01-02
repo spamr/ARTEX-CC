@@ -46,6 +46,11 @@ func newReplayTarget(t *testing.T) *replayTarget {
 		case "/many-events":
 			w.Header().Set("Content-Type", "text/event-stream")
 			_, _ = io.WriteString(w, strings.Repeat("data: x\n\n", 300))
+		case "/long-events":
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = io.WriteString(w, strings.Repeat("data: "+strings.Repeat("x", 1000)+"\n\n", maxReplayResponse/1000))
+			w.(http.Flusher).Flush()
+			<-r.Context().Done()
 		case "/idle-events":
 			w.Header().Set("Content-Type", "text/event-stream")
 			w.(http.Flusher).Flush()
@@ -173,6 +178,19 @@ func TestReplayedStreamIsWhole(t *testing.T) {
 		if n, _, err := tr.StreamInfo(res.ExchangeID); err != nil || n != 300 {
 			t.Errorf("replay %d: exchange %q has %d events, %v; want 300", i, res.ExchangeID, n, err)
 		}
+		if res.RecordPending {
+			t.Errorf("replay %d: events pending, want the end of the recording seen", i)
+		}
+	}
+}
+
+// An event stream cut at the reply limit goes on being recorded.
+func TestReplayedStreamIsCut(t *testing.T) {
+	rt := newReplayTarget(t)
+	tr := startProxy(t)
+	res, err := tr.Replay(context.Background(), ReplayRequest{Method: "GET", URL: rt.plain.URL + "/long-events"})
+	if err != nil || !res.Truncated || res.ExchangeID == "" || !res.RecordPending {
+		t.Errorf("truncated %v, exchange %q, pending %v, %v; want all three", res.Truncated, res.ExchangeID, res.RecordPending, err)
 	}
 }
 
@@ -186,6 +204,10 @@ func TestReplayFlightWaits(t *testing.T) {
 	late.stream.Store(true)
 	if id, pending := late.exchange(ctx, true); id != "" || !pending {
 		t.Errorf("not recorded yet: %q, pending %v", id, pending)
+	}
+	late.recorded("7")
+	if id, pending := late.exchange(ctx, false); id != "7" || !pending {
+		t.Errorf("part of a stream that goes on: %q, pending %v; want 7, pending", id, pending)
 	}
 	late.recorded("7")
 	if id, pending := late.exchange(ctx, true); id != "7" || !pending {
