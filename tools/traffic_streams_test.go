@@ -62,12 +62,14 @@ func TestTrafficSearchTCP(t *testing.T) {
 		t.Errorf("window = %s\nwant %s", r.Content, want)
 	}
 	for in, want := range map[string][]string{
-		`{"host":"app.example.com:6379","kind":"tcp"}`:                       {ids[4], ids[3], ids[2]},
-		`{"host":"app.example.com:6379","kind":"tcp","page":1}`:              {ids[1], ids[0]},
-		`{"host":"app.example.com","kind":"tcp","identity":"chat/3"}`:        {ids[3]},
-		`{"host":"other.test","kind":"tcp"}`:                                 nil,
-		`{"host":"app.example.com:6379","kind":"tcp","limit":1,"page":2}`:    {ids[2]},
-		`{"host":"app.example.com","kind":"tcp","limit":100,"identity":"-"}`: nil,
+		`{"host":"app.example.com:6379","kind":"tcp"}`:                                           {ids[4], ids[3], ids[2]},
+		`{"host":"app.example.com:6379","kind":"tcp","page":1}`:                                  {ids[1], ids[0]},
+		`{"host":"app.example.com","kind":"tcp","identity":"chat/3"}`:                            {ids[3]},
+		`{"host":"other.test","kind":"tcp"}`:                                                     nil,
+		`{"host":"app.example.com:6379","kind":"tcp","limit":1,"page":2}`:                        {ids[2]},
+		`{"host":"app.example.com","kind":"tcp","limit":100,"identity":"-"}`:                     nil,
+		`{"host":"app.example.com:6379","kind":"tcp","since":"2026-01-01T13:00:00Z","limit":10}`: {ids[4], ids[3], ids[2], ids[1]},
+		`{"host":"app.example.com:6379","kind":"tcp","since":"1970-01-01T00:00:00Z","limit":10}`: {ids[4], ids[3], ids[2], ids[1], ids[0]},
 	} {
 		r := run("traffic_search", in)
 		var res struct {
@@ -85,11 +87,15 @@ func TestTrafficSearchTCP(t *testing.T) {
 		}
 	}
 	for in, want := range map[string]string{
-		`{"host":"h","kind":"udp"}`:                         "not valid (use http or tcp)",
-		`{"host":"h","kind":"tcp","body_contains":"admin"}`: "query and body_contains search exchanges",
-		`{"host":"h","kind":"tcp","query":"admin"}`:         "query and body_contains search exchanges",
-		`{"host":"h","kind":"tcp","since":"yesterday"}`:     "since must be an RFC 3339 time",
-		`{"host":"h","until":"yesterday"}`:                  "until must be an RFC 3339 time",
+		`{"host":"h","kind":"udp"}`:                                     "not valid (use http or tcp)",
+		`{"host":"h","kind":"tcp","body_contains":"admin"}`:             "query and body_contains search exchanges",
+		`{"host":"h","kind":"tcp","query":"admin"}`:                     "query and body_contains search exchanges",
+		`{"host":"h","kind":"tcp","since":"yesterday"}`:                 "since must be an RFC 3339 time",
+		`{"host":"h","until":"yesterday"}`:                              "until must be an RFC 3339 time",
+		`{"host":"h","kind":"tcp","since":"0001-01-01T00:00:00Z"}`:      "since is the zero time",
+		`{"host":"h","kind":"tcp","until":"0001-01-01T05:00:00+05:00"}`: "until is the zero time",
+		`{"host":"h","until":"0001-01-01T00:00:00.000Z"}`:               "leaving it out means no limit",
+		`{"host":"h","since":"0000-12-31T19:00:00-05:00"}`:              "since is the zero time",
 	} {
 		if r := run("traffic_search", in); !r.IsError || !strings.Contains(r.Content, want) {
 			t.Errorf("%s = %v %s; want error %q", in, r.IsError, r.Content, want)
