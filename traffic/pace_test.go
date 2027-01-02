@@ -65,6 +65,24 @@ func sendThroughProxy(t *testing.T, client *http.Client, target string, n int) t
 	return time.Since(start)
 }
 
+// checkPaced sends 4 requests at 10/s and checks that they were spread out and
+// counted. The counters start again once a minute, which can fall into one run
+// but not into two in a row, so a wrong count is tried a second time.
+func checkPaced(t *testing.T, client *http.Client, target, host string) {
+	t.Helper()
+	var snap []egress.HostNoise
+	for range 2 {
+		g := egress.SetProfile(egress.Profile{Name: "test", RPS: 10, Burst: 1, MaxPerHost: 1, MaxGlobal: 4})
+		if took := sendThroughProxy(t, client, target, 4); took < 250*time.Millisecond {
+			t.Errorf("4 requests at 10/s with a burst of 1 took %v, want about 300ms", took)
+		}
+		if snap = g.Snapshot(); len(snap) == 1 && snap[0].Host == host && snap[0].RPM == 4 {
+			return
+		}
+	}
+	t.Errorf("noise counters = %+v, want 4 requests to %s", snap, host)
+}
+
 // Requests through the proxy are paced per host by the noise profile, and off
 // leaves them alone. Not parallel: the profile is process-wide.
 func TestProxyPacesRequestsPerHost(t *testing.T) {
@@ -72,14 +90,7 @@ func TestProxyPacesRequestsPerHost(t *testing.T) {
 	client, target := startPacedProxy(t)
 	u, _ := url.Parse(target)
 
-	g := egress.SetProfile(egress.Profile{Name: "test", RPS: 10, Burst: 1, MaxPerHost: 1, MaxGlobal: 4})
-	if took := sendThroughProxy(t, client, target, 4); took < 250*time.Millisecond {
-		t.Errorf("4 requests at 10/s with a burst of 1 took %v, want about 300ms", took)
-	}
-	snap := g.Snapshot()
-	if len(snap) != 1 || snap[0].Host != egress.HostKey(u) || snap[0].RPM != 4 {
-		t.Errorf("noise counters = %+v, want 4 requests to %s", snap, egress.HostKey(u))
-	}
+	checkPaced(t, client, target, egress.HostKey(u))
 
 	off := egress.SetProfile(egress.Profile{Name: "off"})
 	sendThroughProxy(t, client, target, 4)
@@ -101,14 +112,7 @@ func TestProxyPacesTunnels(t *testing.T) {
 	client.Transport.(*http.Transport).DisableKeepAlives = false
 	t.Cleanup(client.CloseIdleConnections)
 
-	g := egress.SetProfile(egress.Profile{Name: "test", RPS: 10, Burst: 1, MaxPerHost: 1, MaxGlobal: 4})
-	if took := sendThroughProxy(t, client, target.URL, 4); took < 250*time.Millisecond {
-		t.Errorf("4 requests at 10/s with a burst of 1 took %v, want about 300ms", took)
-	}
-	snap := g.Snapshot()
-	if len(snap) != 1 || snap[0].Host != egress.HostKey(u) || snap[0].RPM != 4 {
-		t.Errorf("noise counters = %+v, want 4 requests to %s", snap, egress.HostKey(u))
-	}
+	checkPaced(t, client, target.URL, egress.HostKey(u))
 }
 
 // A SOCKS5 CONNECT to host:443 shares the bucket of https://host.

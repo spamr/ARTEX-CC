@@ -566,11 +566,25 @@ func testCiteRacesPrune(t *testing.T, table, insert string) {
 		defer mu.Unlock()
 		return slices.Clone(bindings), nil
 	}
+	// Bind one row before the prunes start, so at least one citation exists
+	// whichever goroutine the scheduler runs first.
+	prime := ids[n-1]
+	if err := tr.Cite(prime, func() error {
+		mu.Lock()
+		defer mu.Unlock()
+		bindings = append(bindings, prime)
+		return nil
+	}); err != nil {
+		t.Fatalf("first bind: %v", err)
+	}
 	refused := 0
 	var wg sync.WaitGroup
 	for w := range 4 {
 		wg.Go(func() {
 			for i := w; i < n; i += 97 {
+				if i == 0 {
+					continue
+				}
 				err := tr.Cite(ids[n-1-i], func() error {
 					time.Sleep(time.Millisecond)
 					mu.Lock()
