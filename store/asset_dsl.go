@@ -158,6 +158,7 @@ var fieldToColumn = map[string]string{
 	"page_title":   pageTitleExpr,
 	"service_name": "service_name",
 	"port":         "port",
+	"proto":        serviceProto("extra"),
 	"status_code":  statusCodeExpr,
 	"technology":   "technology",
 	"software":     softwareExpr,
@@ -301,6 +302,9 @@ func (p *dslParser) parseComparison(field, op string) (string, error) {
 	}
 	if (fieldLower == "method" || fieldLower == "record_type") && (op == "==" || op == "!=") {
 		value = strings.ToUpper(value) // compared in upper case
+	}
+	if fieldLower == "proto" {
+		value = strings.ToLower(value) // and this one in lower case
 	}
 
 	if fieldLower == "technology" {

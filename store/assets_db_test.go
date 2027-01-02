@@ -224,6 +224,9 @@ func TestInsertAsset_OtherServiceNoURL(t *testing.T) {
 	mock.ExpectBegin()
 	mock.ExpectQuery("SELECT id FROM tasks .+ FOR KEY SHARE").WithArgs(int64(1)).
 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(1)))
+	mock.ExpectExec("pg_advisory_xact_lock").WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectQuery("FROM assets WHERE type=.service.").
+		WillReturnRows(sqlmock.NewRows([]string{"proto", "untyped"}).AddRow("", 0))
 	mock.ExpectQuery("INSERT INTO assets.*type.*service").
 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(101)))
 	mock.ExpectCommit()
@@ -355,6 +358,9 @@ func TestInsertAsset_OtherService(t *testing.T) {
 	mock.ExpectBegin()
 	mock.ExpectQuery("SELECT id FROM tasks .+ FOR KEY SHARE").WithArgs(int64(1)).
 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(1)))
+	mock.ExpectExec("pg_advisory_xact_lock").WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectQuery("FROM assets WHERE type=.service.").
+		WillReturnRows(sqlmock.NewRows([]string{"proto", "untyped"}).AddRow("", 0))
 	mock.ExpectQuery("INSERT INTO assets").
 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(106)))
 	mock.ExpectCommit()

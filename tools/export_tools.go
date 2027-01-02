@@ -161,8 +161,9 @@ func exportCSV(export *EngagementExport) (Result, error) {
 
 func exportAssetsCSV(assets []map[string]any) (string, error) {
 	var buf strings.Builder
-	writeCSVRow(&buf, []string{"id", "type", "domain", "ip", "url", "service_name", "port", "status_code", "page_title"})
+	writeCSVRow(&buf, []string{"id", "type", "domain", "ip", "url", "service_name", "port", "status_code", "page_title", "proto"})
 	for _, a := range assets {
+		extra, _ := a["extra"].(map[string]any)
 		row := []string{
 			csvMapStr(a, "id"),
 			csvMapStr(a, "type"),
@@ -173,6 +174,7 @@ func exportAssetsCSV(assets []map[string]any) (string, error) {
 			csvMapStr(a, "port"),
 			csvMapStr(a, "status_code"),
 			csvMapStr(a, "page_title"),
+			csvMapStr(extra, "proto"),
 		}
 		writeCSVRow(&buf, row)
 	}

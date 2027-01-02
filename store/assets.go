@@ -13,6 +13,7 @@ import (
 
 	"github.com/SREsAreHumanToo/ARTEX-CC/internal/hostname"
 	"github.com/SREsAreHumanToo/ARTEX-CC/tools"
+	"github.com/jackc/pgx/v5"
 	"golang.org/x/net/publicsuffix"
 )
 
@@ -316,6 +317,24 @@ func lockSubdomain(tx *sql.Tx, taskID int64, domain string) error {
 	return err
 }
 
+// lockService does the same for a service, whose row depends on the protocols
+// its port already has.
+func lockService(tx *sql.Tx, taskID int64, item AssetInput) error {
+	if item.Port == nil {
+		return nil
+	}
+	_, err := tx.Exec(`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`,
+		fmt.Sprintf("service %d %q %q %d", taskID, DomainKey(item.Domain), strings.TrimSpace(item.IP), *item.Port))
+	return err
+}
+
+// serviceProto is an SQL expression for the protocol stored in extra: tcp, udp
+// or sctp, or empty for anything else. uq_av2_service_other has the same one.
+func serviceProto(extra string) string {
+	p := `lower(btrim(` + extra + `->>'proto', E' \t\n\r'))`
+	return `CASE WHEN ` + p + ` IN ('tcp','udp','sctp') THEN ` + p + ` ELSE '' END`
+}
+
 // insertAssetReturningID adds item, or updates the asset already stored for it:
 // values in item replace the stored ones, or with fillMissing are only added
 // where none is stored. Technologies, auth and params are merged either way.
@@ -449,13 +468,41 @@ func upsertAsset(tx *sql.Tx, taskID int64, item AssetInput, fillMissing bool) (i
 		if item.ServiceName == "" {
 			return 0, fmt.Errorf("other service requires service_name")
 		}
+		if !fillMissing {
+			if err := lockService(tx, taskID, item); err != nil {
+				return 0, err
+			}
+		}
+		domain, ip := DomainKey(item.Domain), strings.TrimSpace(item.IP)
+		stored, given := serviceProto("extra"), serviceProto("$6::jsonb")
+		// The protocol to store, that of the oldest service here when none is
+		// given, and the service without one that takes it. Planned on each call:
+		// a plan kept from when the table was small reads all of it.
+		var proto string
+		var untyped int64
 		err := tx.QueryRow(`
+			SELECT COALESCE(NULLIF(`+given+`, ''), (array_agg(`+stored+` ORDER BY id))[1], ''),
+			       CASE WHEN `+given+` = '' OR bool_or(`+stored+` = `+given+`) THEN 0
+			       ELSE COALESCE(min(id) FILTER (WHERE `+stored+` = '' AND jsonb_typeof(extra) = 'object'), 0) END
+			FROM assets WHERE type='service' AND service_type='other' AND task_id = $1 AND service_name = $2
+			  AND COALESCE(domain,'') = $3 AND COALESCE(ip,'') = $4 AND port = $5`,
+			pgx.QueryExecModeCacheDescribe, taskID, item.ServiceName, domain, ip, item.Port, extra).Scan(&proto, &untyped)
+		if err != nil {
+			return 0, err
+		}
+		if untyped != 0 {
+			if _, err := tx.Exec(`UPDATE assets SET extra = extra || jsonb_build_object('proto', $2::text) WHERE id = $1`, untyped, proto); err != nil {
+				return 0, err
+			}
+		}
+		err = tx.QueryRow(`
 			INSERT INTO assets (type, service_type, service_name, domain, ip, port, task_id, extra)
-			VALUES ('service', 'other', $2, NULLIF($3,''), NULLIF($4,''), $5, $1, $6)
-			ON CONFLICT (task_id, COALESCE(domain,''), COALESCE(ip,''), port, service_name) WHERE type='service' AND service_type='other' DO UPDATE
+			VALUES ('service', 'other', $2, NULLIF($3,''), NULLIF($4,''), $5, $1,
+			       $6::jsonb || CASE WHEN $7::text <> '' THEN jsonb_build_object('proto', $7::text) ELSE '{}' END)
+			ON CONFLICT (task_id, COALESCE(domain,''), COALESCE(ip,''), port, service_name, (`+stored+`)) WHERE type='service' AND service_type='other' DO UPDATE
 			SET `+update()+`
 			RETURNING id`,
-			taskID, item.ServiceName, DomainKey(item.Domain), strings.TrimSpace(item.IP), item.Port, extra).Scan(&id)
+			taskID, item.ServiceName, domain, ip, item.Port, extra, proto).Scan(&id)
 		return id, err
 
 	case AssetEndpoint:
@@ -679,6 +726,12 @@ func (s *Store) assetToTools(a Asset) tools.Asset {
 		data["company_id"] = *a.CompanyID
 	}
 	label := assetLabel(a)
+	if p, _ := data["proto"].(string); a.Type == AssetService && a.URL == "" {
+		// TCP is the usual one, and the same name can be on both.
+		if p = strings.ToLower(strings.TrimSpace(p)); p == "udp" || p == "sctp" {
+			label += "/" + p
+		}
+	}
 	return tools.Asset{ID: a.ID, Type: a.Type, Label: label, Data: data}
 }
 

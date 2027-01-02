@@ -215,6 +215,11 @@ func (s *Store) AssignSetAside(ctx context.Context, id, taskID int64, dryRun boo
 			return e, err
 		}
 	}
+	if e.input.Type == AssetService {
+		if err := lockService(tx, taskID, e.input); err != nil {
+			return e, err
+		}
+	}
 	assetID, err := fillAsset(tx, taskID, e.input)
 	if err != nil {
 		return e, err

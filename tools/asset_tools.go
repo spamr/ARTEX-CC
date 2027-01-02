@@ -72,6 +72,7 @@ func makeInsertAssets(store Store, taskID int64) Tool {
 					"service_name": str("service name, e.g. ssh/mysql/redis (required for non-HTTP service)"),
 					"service_ip":   str("optional enrichment IP"),
 					"port":         intp("port number (required for non-HTTP service)"),
+					"proto":        enm([]string{"tcp", "udp", "sctp"}, "transport protocol of a non-HTTP service (optional); TCP and UDP on one port are two services. Without it, or with any other value, the oldest service of that name on the port is updated"),
 					"method":       str("HTTP method (required for endpoint)"),
 					"params":       map[string]any{"type": "array", "description": "request parameters (optional)", "items": map[string]any{"type": "object"}},
 				}, "type"),
@@ -157,7 +158,7 @@ func makeListAssets(store Store, taskID int64) Tool {
 			"For text fields != compares the whole value: url!=admin still returns https://a.example/admin. technology!=nginx is the opposite of technology=nginx and also leaves out nginx/1.18.0.\n" +
 			"A filter may have at most 200 terms (comparisons and bare words) and 8192 bytes; split a longer list over several calls.\n" +
 			"When neither id nor ids is passed, dsl must be non-empty.\n" +
-			"Available fields: domain, root_domain, ip, url, page_title, icp, service_name, app_name, method, service_type, record_type, technology, software (product, version and extra info), port, status_code, company_id.\n" +
+			"Available fields: domain, root_domain, ip, url, page_title, icp, service_name, app_name, method, service_type, record_type, technology, software (product, version and extra info), port, proto (tcp, udp or sctp), status_code, company_id.\n" +
 			"Match the parts of software separately, as in software=Apache AND software=2.4.49: nmap calls that product \"Apache httpd\", so software=\"Apache 2.4.49\" finds nothing. " +
 			"Only services whose software was recorded can match, so no match does not mean that a product is absent.",
 		ReadOnly: true,

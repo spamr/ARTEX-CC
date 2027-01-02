@@ -375,8 +375,8 @@ func TestRecordingAssetAgain(t *testing.T) {
 		},
 		"other service": {
 			first:    tools.AssetInput{Type: AssetService, ServiceName: "ssh", Domain: host, Port: 22, Proto: "tcp"},
-			second:   tools.AssetInput{Type: AssetService, ServiceName: "ssh", Domain: host, Port: 22, Proto: "udp", Description: "sftp only"},
-			live:     map[string]any{"proto": "udp", "description": "sftp only"},
+			second:   tools.AssetInput{Type: AssetService, ServiceName: "ssh", Domain: host, Port: 22, Description: "sftp only"},
+			live:     map[string]any{"proto": "tcp", "description": "sftp only"},
 			imported: map[string]any{"proto": "tcp", "description": "sftp only"},
 		},
 		// A new product must not keep the old one's version, extra info or CPE.

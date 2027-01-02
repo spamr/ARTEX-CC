@@ -430,8 +430,15 @@ func TestExportCSVNeutralizesFormulas(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(assets, ",'=cmd|' /C calc'!A0\n") {
+	if !strings.Contains(assets, ",'=cmd|' /C calc'!A0,") {
 		t.Errorf("asset page title not neutralized:\n%s", assets)
+	}
+	assets, err = exportAssetsCSV([]map[string]any{{"id": float64(1), "type": "service", "port": float64(53), "extra": map[string]any{"proto": "udp"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "id,type,domain,ip,url,service_name,port,status_code,page_title,proto\n1,service,,,,,53,,,udp\n"; assets != want {
+		t.Errorf("assets csv = %q, want %q", assets, want)
 	}
 	nodes, err := exportNodesCSV([]map[string]any{{"id": float64(1), "kind": "fact", "payload": map[string]any{"text": "+1"}}})
 	if err != nil {
