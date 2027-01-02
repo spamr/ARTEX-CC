@@ -163,7 +163,7 @@ Plugins that wrap long scans should cap their own work (for example with a scann
 
 ## Example: an HTTP probe
 
-The repository ships a reference plugin at `examples/plugins/httpprobe.py`: a single Python 3 file with no dependencies that does a small subset of what `httpx` does. It takes a list of URLs, requests each one once without following redirects, and reports the status code, body size, page title and `Server` header. A Go test runs it through discovery and persistence on every CI run, so it always matches the contract described here.
+The repository ships a reference plugin at `examples/plugins/httpprobe.py`: a single Python 3 file with no dependencies that does a small subset of what `httpx` does. It takes a list of URLs, requests each one once without following redirects, and reports the status code, body size, page title and `Server` header. It reads up to 1 MiB of each response for the size and looks for the page title only in the first 64 KiB, with plain byte searches. A Go test runs it through discovery and persistence on every CI run, so it always matches the contract described here.
 
 Install it by copying it into the plugin directory:
 

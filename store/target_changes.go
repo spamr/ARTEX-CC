@@ -33,7 +33,8 @@ const unownedSince = `CASE
 		WHEN tc.restored_at IS NOT NULL THEN NULL
 		WHEN n.id IS NULL THEN tc.created_at
 		WHEN n.state = 'open' THEN GREATEST(tc.created_at, n.created_at,
-			try_timestamptz(n.payload->>'closed_at'), try_timestamptz(n.payload->>'released_at'))
+			NULLIF(try_timestamptz(n.payload->>'closed_at'), 'infinity'),
+			NULLIF(try_timestamptz(n.payload->>'released_at'), 'infinity'))
 		WHEN n.state = 'running' AND n.claim_expires_at > now() THEN NULL
 		WHEN n.state = 'running' THEN GREATEST(tc.created_at, COALESCE(n.claim_expires_at, n.updated_at))
 		ELSE GREATEST(tc.created_at, n.updated_at)
@@ -45,12 +46,18 @@ const targetChangeCols = `tc.id, tc.target, tc.resource, tc.kind, COALESCE(tc.in
 
 const sameResource = `lower(btrim(target)) = lower(btrim($2)) AND target_change_resource_key(resource) = target_change_resource_key($3)`
 
+// unownedSeconds is the time since w.since in whole seconds, none for a time
+// after now, and kept inside the int range of max_unowned_seconds: a change
+// dated far from the database clock would otherwise fail the whole claim or
+// restore.
+const unownedSeconds = `CEIL(LEAST(GREATEST(EXTRACT(EPOCH FROM now()) - EXTRACT(EPOCH FROM w.since), 0), 2147483647))::int`
+
 // closeUnownedWindows records, on the unrestored changes matching filter
 // (over tc and n as in targetChangeFrom), how long they have been unowned.
 // Run it just before giving them an owner or restoring them.
 func closeUnownedWindows(filter string) string {
 	return `UPDATE target_changes t
-		SET max_unowned_seconds = GREATEST(t.max_unowned_seconds, CEIL(EXTRACT(EPOCH FROM now() - w.since))::int)
+		SET max_unowned_seconds = GREATEST(t.max_unowned_seconds, ` + unownedSeconds + `)
 		FROM (SELECT tc.id, ` + unownedSince + ` AS since FROM ` + targetChangeFrom + `
 		      WHERE tc.restored_at IS NULL AND ` + filter + `) w
 		WHERE t.id = w.id AND w.since IS NOT NULL`
