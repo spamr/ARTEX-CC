@@ -77,7 +77,7 @@ func TestListenersLimitClients(t *testing.T) {
 				}
 			})
 			// Wait for the line each listener writes after net.Listen, not for
-			// anything that answers on the port, which can be a stray self-connect.
+			// anything that answers on the port, which can be a listener of another test.
 			ready := "msg=serving addr=" + addr
 			if args == "claude-login-server" {
 				ready = "claude-login serving socket=" + addr
