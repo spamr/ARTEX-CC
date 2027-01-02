@@ -13,7 +13,6 @@ import (
 
 	"github.com/SREsAreHumanToo/ARTEX-CC/internal/hostname"
 	"github.com/SREsAreHumanToo/ARTEX-CC/tools"
-	"github.com/jackc/pgx/v5"
 	"golang.org/x/net/publicsuffix"
 )
 
@@ -317,24 +316,12 @@ func lockSubdomain(tx *sql.Tx, taskID int64, domain string) error {
 	return err
 }
 
-// lockService does the same for a service, whose row depends on the protocols
-// its port already has.
-func lockService(tx *sql.Tx, taskID int64, item AssetInput) error {
-	if item.Port == nil {
-		return nil
-	}
-	_, err := tx.Exec(`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`,
-		fmt.Sprintf("service %d %q %q %d", taskID, DomainKey(item.Domain), strings.TrimSpace(item.IP), *item.Port))
-	return err
-}
-
-// serviceProto is an SQL expression for the protocol stored in extra: tcp, udp
-// or sctp, or empty for anything else. uq_av2_service_other has the same one.
+// serviceProto is the SQL expression of uq_av2_service_other for the protocol of
+// a service: tcp, udp or sctp. Anything else in extra counts as tcp, or it would
+// hide a UDP port nobody has looked at.
 // The escapes stay in the pattern: real line breaks in the index would change
 // with the line ends of a dump, and ON CONFLICT would not find it after a restore.
-func serviceProto(extra string) string {
-	return `COALESCE(substring(lower(` + extra + `->>'proto') FROM '^[ \t\n\r]*(tcp|udp|sctp)[ \t\n\r]*$'), '')`
-}
+const serviceProto = `COALESCE(substring(lower(extra->>'proto') FROM '^[ \t\n\r]*(tcp|udp|sctp)[ \t\n\r]*$'), 'tcp')`
 
 // insertAssetReturningID adds item, or updates the asset already stored for it:
 // values in item replace the stored ones, or with fillMissing are only added
@@ -469,42 +456,13 @@ func upsertAsset(tx *sql.Tx, taskID int64, item AssetInput, fillMissing bool) (i
 		if item.ServiceName == "" {
 			return 0, fmt.Errorf("other service requires service_name")
 		}
-		if !fillMissing {
-			if err := lockService(tx, taskID, item); err != nil {
-				return 0, err
-			}
-		}
-		domain, ip := DomainKey(item.Domain), strings.TrimSpace(item.IP)
-		stored, given := serviceProto("extra"), serviceProto("$6::jsonb")
-		// The protocol to store, and the service without one that takes it. A
-		// missing protocol counts as TCP, or it would hide a UDP port nobody has
-		// looked at. Planned on each call: a plan kept from when the table was
-		// small reads all of it.
-		var proto string
-		var untyped int64
 		err := tx.QueryRow(`
-			SELECT CASE WHEN `+given+` = '' AND bool_or(`+stored+` = 'tcp') THEN 'tcp' ELSE `+given+` END,
-			       CASE WHEN `+given+` <> 'tcp' OR bool_or(`+stored+` = 'tcp') THEN 0
-			       ELSE COALESCE(min(id) FILTER (WHERE `+stored+` = '' AND jsonb_typeof(extra) = 'object'), 0) END
-			FROM assets WHERE type='service' AND service_type='other' AND task_id = $1 AND service_name = $2
-			  AND COALESCE(domain,'') = $3 AND COALESCE(ip,'') = $4 AND port = $5`,
-			pgx.QueryExecModeCacheDescribe, taskID, item.ServiceName, domain, ip, item.Port, extra).Scan(&proto, &untyped)
-		if err != nil {
-			return 0, err
-		}
-		if untyped != 0 {
-			if _, err := tx.Exec(`UPDATE assets SET extra = extra || jsonb_build_object('proto', $2::text) WHERE id = $1`, untyped, proto); err != nil {
-				return 0, err
-			}
-		}
-		err = tx.QueryRow(`
 			INSERT INTO assets (type, service_type, service_name, domain, ip, port, task_id, extra)
-			VALUES ('service', 'other', $2, NULLIF($3,''), NULLIF($4,''), $5, $1,
-			       $6::jsonb || CASE WHEN $7::text <> '' THEN jsonb_build_object('proto', $7::text) ELSE '{}' END)
-			ON CONFLICT (task_id, COALESCE(domain,''), COALESCE(ip,''), port, service_name, (`+stored+`)) WHERE type='service' AND service_type='other' DO UPDATE
+			VALUES ('service', 'other', $2, NULLIF($3,''), NULLIF($4,''), $5, $1, $6)
+			ON CONFLICT (task_id, COALESCE(domain,''), COALESCE(ip,''), port, service_name, (`+serviceProto+`)) WHERE type='service' AND service_type='other' DO UPDATE
 			SET `+update()+`
 			RETURNING id`,
-			taskID, item.ServiceName, domain, ip, item.Port, extra, proto).Scan(&id)
+			taskID, item.ServiceName, DomainKey(item.Domain), strings.TrimSpace(item.IP), item.Port, extra).Scan(&id)
 		return id, err
 
 	case AssetEndpoint:

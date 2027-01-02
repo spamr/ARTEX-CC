@@ -158,7 +158,7 @@ var fieldToColumn = map[string]string{
 	"page_title":   pageTitleExpr,
 	"service_name": "service_name",
 	"port":         "port",
-	"proto":        serviceProto("extra"),
+	"proto":        `CASE WHEN type = 'service' THEN ` + serviceProto + ` ELSE '' END`,
 	"status_code":  statusCodeExpr,
 	"technology":   "technology",
 	"software":     softwareExpr,

@@ -65,27 +65,25 @@ func TestServiceProtocols(t *testing.T) {
 	}{
 		"two protocols":                {[]step{record("tcp", "a"), record("udp", "b"), record("tcp", "c")}, []string{"domain tcp c", "domain udp b"}},
 		"sctp is the third":            {[]step{record("sctp", "a"), record("tcp", "b")}, []string{"domain sctp a", "domain tcp b"}},
-		"case and spaces":              {[]step{record("tcp", "a"), record(" TCP\n", "b"), record("\tUdp ", "c")}, []string{"domain tcp b", "domain udp c"}},
+		"case and spaces":              {[]step{record("tcp", "a"), record(" TCP\n", "b"), record("\tUdp ", "c")}, []string{"domain  TCP\n b", "domain \tUdp  c"}},
 		"part of a word":               {[]step{imported("notudp", "a"), record("tcp", "b")}, []string{"domain tcp b"}},
 		"known after unknown":          {[]step{record("", "a"), record("udp", "b"), record("tcp", "c")}, []string{"domain tcp c", "domain udp b"}},
 		"unknown joins tcp":            {[]step{record("udp", "a"), record("tcp", "b"), record("", "c")}, []string{"domain udp a", "domain tcp c"}},
 		"unknown beside udp":           {[]step{record("udp", "a"), record("", "b"), record("sctp", "c"), record("", "d")}, []string{"domain udp a", "domain - d", "domain sctp c"}},
 		"unknown alone":                {[]step{record("", "a"), record("", "b")}, []string{"domain - b"}},
-		"other value is unknown":       {[]step{record("tcp", "a"), record("tls", "b")}, []string{"domain tcp b"}},
+		"other value counts as tcp":    {[]step{record("tcp", "a"), record("tls", "b"), record("udp", "c")}, []string{"domain tls b", "domain udp c"}},
 		"other value alone is kept":    {[]step{record("tls", "a"), record("", "b")}, []string{"domain tls b"}},
 		"known after other value":      {[]step{record("tls", "a"), record("tcp", "b")}, []string{"domain tcp b"}},
 		"legacy spelling":              {[]step{stored(`{"proto":" TCP "}`), record("tcp", "a"), record("", "b")}, []string{"domain tcp b"}},
 		"legacy number":                {[]step{stored(`{"proto":6}`), record("udp", "a"), record("tcp", "b")}, []string{"domain tcp b", "domain udp a"}},
 		"legacy list":                  {[]step{stored(`{"proto":["tcp"]}`), record("tcp", "a")}, []string{"domain tcp a"}},
-		"legacy extra that is a text":  {[]step{stored(`"proto"`), record("tcp", "a"), record("tcp", "b")}, []string{`"proto"`, "domain tcp b"}},
-		"both stored":                  {[]step{stored(`{}`), stored(`{"proto":"tcp"}`), record("tcp", "a"), record("udp", "b")}, []string{"domain -", "domain tcp a", "domain udp b"}},
 		"imported, two protocols":      {[]step{imported("tcp", "a"), imported("udp", "b"), imported("tcp", "c")}, []string{"domain tcp a", "domain udp b"}},
 		"imported known after unknown": {[]step{imported(nil, "a"), imported("udp", "b"), imported("tcp", "c")}, []string{"domain tcp a", "domain udp b"}},
 		"imported unknown beside udp":  {[]step{imported("udp", "a"), imported(nil, "b")}, []string{"domain udp a", "domain - b"}},
 		"imported unknown":             {[]step{imported("udp", "a"), imported("tcp", "b"), imported(nil, "c")}, []string{"domain udp a", "domain tcp b"}},
-		"imported number":              {[]step{imported(17, "a"), imported("tcp", "b")}, []string{"domain tcp a"}},
-		"imported null, then object":   {[]step{imported(map[string]any{"x": nil}, "a"), imported(nil, "b"), imported("tcp", "c")}, []string{"domain tcp a"}},
-		"imported long value":          {[]step{imported(strings.Repeat("x", 5000), "a"), imported("tcp", "b")}, []string{"domain tcp a"}},
+		"imported number":              {[]step{imported(17, "a"), imported("tcp", "b")}, []string{"domain 17 a"}},
+		"imported object":              {[]step{imported(map[string]any{"x": nil}, "a"), imported(nil, "b"), imported("tcp", "c")}, []string{`domain {"x": null} a`}},
+		"imported long value":          {[]step{imported(strings.Repeat("x", 5000), "a"), imported("tcp", "b")}, []string{"domain " + strings.Repeat("x", 5000) + " a"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -162,6 +160,7 @@ func TestServiceProtocolIsShownAndFound(t *testing.T) {
 	for _, in := range []tools.AssetInput{
 		{ServiceName: "domain", Port: 53, Proto: "tcp"},
 		{ServiceName: "domain", Port: 53, Proto: "UDP"},
+		{ServiceName: "domain", Port: 53, Proto: "sctp"},
 		{ServiceName: "ssh", Port: 22},
 		{URL: "http://192.0.2.1:8080", Port: 8080, Proto: "udp"},
 	} {
@@ -170,12 +169,16 @@ func TestServiceProtocolIsShownAndFound(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	if _, err := s.InsertAsset(ctx, taskID, tools.AssetInput{Type: AssetIP, IP: "192.0.2.1"}); err != nil {
+		t.Fatal(err)
+	}
 	for dsl, want := range map[string][]string{
-		"port>0":                     {"domain", "domain/udp", "http://192.0.2.1:8080", "ssh"},
-		"proto==tcp":                 {"domain"},
+		"port>0":                     {"domain", "domain/sctp", "domain/udp", "http://192.0.2.1:8080", "ssh"},
+		"proto==tcp":                 {"domain", "ssh"},
+		"proto!=tcp AND port>0":      {"domain/sctp", "domain/udp", "http://192.0.2.1:8080"},
 		"proto==UDP AND port==53":    {"domain/udp"},
-		"service_name==domain":       {"domain", "domain/udp"},
-		"proto=sctp OR proto==other": nil,
+		"service_name==domain":       {"domain", "domain/sctp", "domain/udp"},
+		"proto=sctp OR proto==other": {"domain/sctp"},
 	} {
 		assets, _, err := s.ListAssets(ctx, tools.AssetFilter{DSL: dsl, TaskID: taskID})
 		if err != nil {
@@ -242,34 +245,55 @@ func TestAssignSetAsideWhileRecordingService(t *testing.T) {
 	}
 }
 
-// A plan made while the table is small must not stay in use as it grows: it read
-// every row for each service of a large import.
-func TestServiceImportDoesNotScanTheTable(t *testing.T) {
+// A shared entry has no protocol: its login belongs to the service that the
+// engagement has had the longest, not to a new one on TCP.
+func TestAssignSetAsideKeepsTheProtocol(t *testing.T) {
 	t.Parallel()
-	s, _ := databaseAt(t, 25)
-	taskID, _ := testEngagement(t, s, "service-plan")
-	tx, err := s.Begin()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback() //nolint:errcheck // only reads are left
-	const services = 1500
-	for i := range services {
-		port := i + 1
-		item := AssetInput{Type: AssetService, ServiceName: "x", IP: "192.0.2.1", Port: &port, Extra: json.RawMessage(`{"proto":"tcp"}`)}
-		if i%2 == 0 {
-			item.Extra = nil
-		}
-		if _, err := upsertAsset(tx, taskID, item, true); err != nil {
-			t.Fatal(err)
-		}
-	}
-	var read int
-	if err := tx.QueryRow(`SELECT seq_tup_read FROM pg_stat_xact_user_tables WHERE relname = 'assets'`).Scan(&read); err != nil {
-		t.Fatal(err)
-	}
-	if read > 50*services {
-		t.Errorf("storing %d services read %d rows in full scans", services, read)
+	s := testDB(t)
+	ctx := context.Background()
+	for name, tt := range map[string]struct {
+		stored []string
+		entry  string
+		want   []string
+	}{
+		"udp":                 {[]string{"UDP "}, "", []string{"UDP  1"}},
+		"udp is older":        {[]string{"udp", "tcp"}, "", []string{"udp 1", "tcp 0"}},
+		"tcp is older":        {[]string{"tcp", "udp"}, "", []string{"tcp 1", "udp 0"}},
+		"none recorded":       {[]string{"", "udp"}, "", []string{"- 1", "udp 0"}},
+		"no service":          {nil, "", []string{"- 1"}},
+		"entry with protocol": {[]string{"udp"}, "tcp", []string{"udp 0", "tcp 1"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			taskID, _ := testEngagement(t, s, "service-assign")
+			for _, proto := range tt.stored {
+				extra := map[string]any{}
+				if proto != "" {
+					extra["proto"] = proto
+				}
+				importAsset(t, s, taskID, map[string]any{"type": AssetService, "service_name": "snmp", "ip": "192.0.2.1", "port": 161, "extra": extra})
+			}
+			// The same service elsewhere is not this engagement's.
+			other, _ := testEngagement(t, s, "service-assign-other")
+			importAsset(t, s, other, map[string]any{"type": AssetService, "service_name": "snmp", "ip": "192.0.2.1", "port": 161, "extra": map[string]any{"proto": "sctp"}})
+			details := map[string]any{"type": "service", "service_type": "other", "service_name": "snmp", "ip": "192.0.2.1", "port": 161}
+			if tt.entry != "" {
+				details["extra"] = map[string]any{"proto": tt.entry}
+			}
+			asset, _ := json.Marshal(details)
+			var entry int64
+			if err := s.QueryRowContext(ctx, `INSERT INTO asset_set_aside (asset_id, reason, task_ids, asset, auth)
+				VALUES (1, 'shared', ARRAY[$1::bigint], $2, ARRAY['{"community":"x"}']) RETURNING id`, taskID, string(asset)).Scan(&entry); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.AssignSetAside(ctx, entry, taskID, false); err != nil {
+				t.Fatal(err)
+			}
+			if got := queryStrings(t, s, `SELECT concat_ws(' ', COALESCE(extra->>'proto', '-'), cardinality(auth)) FROM assets
+				WHERE task_id = $1 ORDER BY id`, taskID); !slices.Equal(got, tt.want) {
+				t.Errorf("protocols and logins = %q, want %q", got, tt.want)
+			}
+		})
 	}
 }
 

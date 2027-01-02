@@ -215,11 +215,6 @@ func (s *Store) AssignSetAside(ctx context.Context, id, taskID int64, dryRun boo
 			return e, err
 		}
 	}
-	if e.input.Type == AssetService {
-		if err := lockService(tx, taskID, e.input); err != nil {
-			return e, err
-		}
-	}
 	assetID, err := fillAsset(tx, taskID, e.input)
 	if err != nil {
 		return e, err
@@ -271,6 +266,20 @@ func fillAsset(tx *sql.Tx, taskID int64, in AssetInput) (int64, error) {
 			RETURNING id`, taskID, in.ServiceName, DomainKey(in.Domain), strings.TrimSpace(in.IP), in.Extra).Scan(&id)
 		if !errors.Is(err, sql.ErrNoRows) {
 			return id, err
+		}
+	} else if in.Type == AssetService && in.ServiceType == "other" {
+		// A shared entry has no protocol and would count as TCP, next to the UDP
+		// service its login is for.
+		err := tx.QueryRow(`
+			SELECT COALESCE($6::jsonb, '{}') || jsonb_build_object('proto', proto)
+			FROM (SELECT `+serviceProto+` AS proto FROM assets
+			      WHERE task_id = $1 AND type = 'service' AND service_type = 'other' AND port = $5
+			        AND service_name = $2 AND COALESCE(domain,'') = $3 AND COALESCE(ip,'') = $4
+			      ORDER BY id LIMIT 1) oldest
+			WHERE proto <> 'tcp' AND COALESCE($6::jsonb->>'proto', '') = ''`,
+			taskID, in.ServiceName, DomainKey(in.Domain), strings.TrimSpace(in.IP), in.Port, in.Extra).Scan(&in.Extra)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return 0, err
 		}
 	}
 	return upsertAsset(tx, taskID, in, true)
