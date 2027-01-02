@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
@@ -41,6 +41,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllGlobals()
+  vi.unstubAllEnvs()
 })
 
 describe('Traffic', () => {
@@ -56,6 +57,14 @@ describe('Traffic', () => {
 
     await user.keyboard('{Escape}')
     await waitFor(() => expect(screen.queryByRole('region', { name: 'Exchange details' })).not.toBeInTheDocument())
+  })
+
+  it.each([['Time', 'ts'], ['Status', 'status'], ['Size', 'resp_len']])('sorts by %s', async (label, column) => {
+    const fetchMock = stubTraffic(() => new Response('{}', { status: 200 }))
+    const user = userEvent.setup()
+    renderTraffic()
+    await user.click(await screen.findByRole('button', { name: label }))
+    await waitFor(() => expect(fetchMock.mock.calls.some(([url]) => String(url).includes(`sort=${column}&order=desc`))).toBe(true))
   })
 
   it('stops a search whose filter has changed', async () => {
@@ -103,6 +112,40 @@ describe('Traffic', () => {
     await waitFor(() => expect(String(fetchMock.mock.lastCall![0])).toContain('status=4xx'))
     expect(screen.queryByText('Type a whole status, such as 404 or 4xx.')).not.toBeInTheDocument()
     expect(fetchMock.mock.calls.filter(([url]) => String(url).includes('status='))).toHaveLength(1)
+  })
+
+  it('filters by local time, sends it in UTC, and clears it', async () => {
+    vi.stubEnv('TZ', 'America/New_York')
+    const urls: URL[] = []
+    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => {
+      const url = new URL(String(input), 'http://artex.test')
+      urls.push(url)
+      return Promise.resolve(new Response(JSON.stringify(url.searchParams.has('since') ? { rows: [], total: 0 } : { rows: [row], total: 1 }), { status: 200 }))
+    }))
+    const user = userEvent.setup()
+    renderTraffic()
+    fireEvent.change(await screen.findByLabelText('Since'), { target: { value: '2026-07-31T14:05' } })
+    expect(await screen.findByText('No traffic matches these filters')).toBeInTheDocument()
+    expect(urls.at(-1)!.searchParams.get('since')).toBe('2026-07-31T18:05:00.000Z')
+    expect(urls.at(-1)!.searchParams.has('until')).toBe(false)
+    fireEvent.change(screen.getByLabelText('Until'), { target: { value: '2026-07-31T14:06' } })
+    await waitFor(() => expect(urls.at(-1)!.searchParams.get('until')).toBe('2026-07-31T18:06:00.000Z'))
+    await user.click(screen.getAllByRole('button', { name: 'Clear filters' })[0])
+    expect(await screen.findByRole('button', { name: '/login' })).toBeInTheDocument()
+    expect(screen.getByLabelText('Since')).toHaveValue('')
+    expect(screen.getByLabelText('Until')).toHaveValue('')
+    expect(screen.queryByRole('button', { name: 'Clear filters' })).not.toBeInTheDocument()
+  })
+
+  it.each(['Since', 'Until'])('goes back to the first page when %s changes', async label => {
+    const fetchMock = vi.fn((_: RequestInfo | URL) => Promise.resolve(new Response(JSON.stringify({ rows: [row], total: 120 }), { status: 200 })))
+    vi.stubGlobal('fetch', fetchMock)
+    const user = userEvent.setup()
+    renderTraffic()
+    await user.click(await screen.findByRole('button', { name: 'Next' }))
+    await waitFor(() => expect(String(fetchMock.mock.lastCall![0])).toContain('page=1'))
+    fireEvent.change(screen.getByLabelText(label), { target: { value: '2026-07-31T14:05' } })
+    await waitFor(() => expect(String(fetchMock.mock.lastCall![0])).toMatch(new RegExp(`${label.toLowerCase()}=.*page=0`)))
   })
 
   it('says why a filter was refused', async () => {

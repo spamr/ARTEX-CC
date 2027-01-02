@@ -701,7 +701,7 @@ func TestBindFindingEvidenceFollowsMerges(t *testing.T) {
 	}
 
 	r := h.run("bind_finding_evidence", map[string]any{"finding_id": first, "evidence_id": captured, "role": "proof"})
-	if !r.IsError || !strings.Contains(r.Content, fmt.Sprintf("bind the capture to finding %d, which holds the evidence now", primary)) {
+	if !r.IsError || !strings.Contains(r.Content, fmt.Sprintf("bind the capture to finding %d, which stands for both now", primary)) {
 		t.Fatalf("binding to the merged lead = %s, want it refused naming finding %d", r.Content, primary)
 	}
 	elsewhere := h.capture(first, "whoami", "a second capture, recorded for the merged lead")
@@ -709,7 +709,7 @@ func TestBindFindingEvidenceFollowsMerges(t *testing.T) {
 		t.Fatalf("the second capture reused evidence %s", captured)
 	}
 	r = h.run("bind_finding_evidence", map[string]any{"finding_id": first, "evidence_id": elsewhere, "role": "proof"})
-	if !r.IsError || !strings.Contains(r.Content, fmt.Sprintf("bind the capture to finding %d, which holds the evidence now", primary)) {
+	if !r.IsError || !strings.Contains(r.Content, fmt.Sprintf("bind the capture to finding %d, which stands for both now", primary)) {
 		t.Fatalf("binding a capture recorded elsewhere to the merged lead = %s, want the merged refusal naming %d", r.Content, primary)
 	}
 	r = h.run("bind_finding_evidence", map[string]any{"finding_id": primary, "evidence_id": captured, "role": "proof"})

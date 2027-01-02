@@ -4,10 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -70,12 +73,17 @@ func TestTrafficReplaySchemeAndHost(t *testing.T) {
 	insert("plain", plain.URL+"/a", plainHost, "Host")
 	insert("secure", secure.URL+"/a", secureHost, "Host")
 	insert("lower", plain.URL+"/a", plainHost, "host")
+	insert("vhost", plain.URL+"/a", "admin.test", "Host")
+	insert("vhost-odd", plain.URL+"/a", "admin.test/x", "Host")
+	insert("vhost-outside", plain.URL+"/a", hostOfURL(t, outside.URL), "Host")
+	insert("vhost-login", "http://user:p%40@"+plainHost+"/a", "admin.test", "Host")
+	insert("outside", outside.URL+"/a", plainHost, "Host")
 	insert("no-url", nil, plainHost, "Host")
 	insert("no-scheme", "/a", secureHost, "Host")
 	insertExchange(t, tr, "url-in-query", plain.URL+"/a?next="+outside.URL, "GET /a?next="+outside.URL+" HTTP/1.1\nHost: "+plainHost+"\n")
 
 	reg := NewRegistry()
-	RegisterTrafficTools(reg, tr, &replayScopeStore{inScope: map[string]bool{plainHost: true, secureHost: true, otherHost: true}}, 1, 1, nil)
+	RegisterTrafficTools(reg, tr, &replayScopeStore{inScope: map[string]bool{"admin.test": true, "127.0.0.1": true, "127.0.0.1:443": true, plainHost: true, secureHost: true, otherHost: true}}, 1, 1, nil)
 	tool, _ := reg.Lookup("traffic_replay")
 
 	type m = map[string]any
@@ -97,9 +105,21 @@ func TestTrafficReplaySchemeAndHost(t *testing.T) {
 		{"another host, lower-case recorded header", m{"id": "lower", "modify_url": other.URL + "/b"}, "other", true, otherHits, otherHost + "/b"},
 		{"another host, its own Host", m{"id": "plain", "modify_url": other.URL + "/b", "modify_headers": m{"Host": otherHost}}, "other", true, otherHits, otherHost + "/b"},
 		{"another host out of scope", m{"id": "plain", "modify_url": outside.URL + "/b"}, "out of scope", false, nil, ""},
-		{"Host set to another one", m{"id": "plain", "modify_headers": m{"Host": otherHost}}, "differs from the URL host", false, nil, ""},
-		{"Host set to another one with modify_url", m{"id": "plain", "modify_url": other.URL + "/b", "modify_headers": m{"host": plainHost}}, "differs from the URL host", false, nil, ""},
-		{"Host set out of scope with modify_url", m{"id": "plain", "modify_url": other.URL + "/b", "modify_headers": m{"HOST": hostOfURL(t, outside.URL)}}, "differs from the URL host", false, nil, ""},
+		{"Host set to another one", m{"id": "plain", "modify_headers": m{"Host": otherHost}}, "plain", true, plainHits, otherHost + "/a"},
+		{"Host set to another one over https", m{"id": "secure", "modify_headers": m{"Host": otherHost}}, "differs from the URL host", false, nil, ""},
+		{"Host set to another one with modify_url", m{"id": "plain", "modify_url": other.URL + "/b", "modify_headers": m{"host": plainHost}}, "other", true, otherHits, plainHost + "/b"},
+		{"recorded with another Host", m{"id": "vhost"}, "plain", true, plainHits, "admin.test/a"},
+		{"recorded with an out-of-scope host as Host", m{"id": "vhost-outside"}, "is out of scope", false, nil, ""},
+		{"Host set out of scope", m{"id": "plain", "modify_headers": m{" host ": hostOfURL(t, outside.URL)}}, "is out of scope", false, nil, ""},
+		{"Host set out of scope with modify_url", m{"id": "plain", "modify_url": other.URL + "/b", "modify_headers": m{"HOST": hostOfURL(t, outside.URL)}}, "is out of scope", false, nil, ""},
+		{"Host set to one in scope with a path", m{"id": "plain", "modify_headers": m{"Host": "admin.test/x"}}, "not a valid Host", false, nil, ""},
+		{"Host set to one in scope with a login", m{"id": "plain", "modify_headers": m{"Host": "x@admin.test"}}, "not a valid Host", false, nil, ""},
+		{"recorded with an odd Host", m{"id": "vhost-odd"}, "not a valid Host", false, nil, ""},
+		{"recorded with another Host, login in the URL", m{"id": "vhost-login"}, "plain", true, plainHits, "admin.test/a"},
+		{"recorded with another Host, Host removed", m{"id": "vhost", "modify_headers": m{"Host": ""}}, "plain", true, plainHits, plainHost + "/a"},
+		{"recorded with another Host, another path", m{"id": "vhost", "modify_url": plain.URL + "/b"}, "plain", true, plainHits, "admin.test/b"},
+		{"recorded with another Host, another server", m{"id": "vhost", "modify_url": other.URL + "/b"}, "other", true, otherHits, otherHost + "/b"},
+		{"recorded out of scope with an in-scope host as Host", m{"id": "outside"}, "out of scope", false, nil, ""},
 		{"unknown id", m{"id": "nope"}, "not found in captured traffic", false, nil, ""},
 	} {
 		all := []*[]string{plainHits, secureHits, otherHits, outsideHits}
@@ -124,8 +144,30 @@ func TestTrafficReplaySchemeAndHost(t *testing.T) {
 		}
 	}
 
+	// Map order picked the one that was sent, so once is not enough.
+	for _, headers := range []m{
+		{"Host": plainHost, "Host ": hostOfURL(t, outside.URL)},
+		{"Host": "", "\thost": hostOfURL(t, outside.URL)},
+		{"Cookie": "sid=A", "cookie": "sid=B"},
+	} {
+		in, _ := json.Marshal(m{"id": "plain", "modify_headers": headers})
+		for range 50 {
+			*plainHits = nil
+			if r, err := tool.Run(context.Background(), in); err != nil || !r.IsError || !strings.Contains(r.Content, "more than once") || len(*plainHits) > 0 {
+				t.Fatalf("%s: %q, %v, target got %q", in, r.Content, err, *plainHits)
+			}
+		}
+	}
+
+	// The default port written out names the same host, which https insists on.
+	insert("default-port", "https://127.0.0.1/a", "127.0.0.1", "Host")
+	r, err := tool.Run(context.Background(), json.RawMessage(`{"id":"default-port","modify_url":"https://127.0.0.1:443/b"}`))
+	if err != nil || strings.Contains(r.Content, "blocked") || strings.Contains(r.Content, "differs") {
+		t.Errorf("default port written out: %q, %v; want the request tried", r.Content, err)
+	}
+
 	_ = tr.Close()
-	r, err := tool.Run(context.Background(), json.RawMessage(`{"id":"plain"}`))
+	r, err = tool.Run(context.Background(), json.RawMessage(`{"id":"plain"}`))
 	if err != nil || !r.IsError || !strings.Contains(r.Content, "closed") || strings.Contains(r.Content, "not found") {
 		t.Errorf("closed index: %q, %v; want the database error", r.Content, err)
 	}
@@ -155,6 +197,147 @@ func TestTrafficReplayOfUnstoredBody(t *testing.T) {
 	}
 }
 
+// A replay without modify_body sends the body byte for byte as it was recorded,
+// wherever it is kept, or nothing.
+func TestTrafficReplaySendsTheWholeBody(t *testing.T) {
+	var got [][]byte
+	target := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		got = append(got, b)
+	}))
+	defer target.Close()
+	tr := startReplayProxy(t)
+	dir := filepath.Dir(filepath.Dir(tr.CACertPath()))
+	reg := NewRegistry()
+	RegisterTrafficTools(reg, tr, nil, 1, 1, nil)
+	tool, _ := reg.Lookup("traffic_replay")
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := tr.DB().Exec(query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	record := func(name, contentType, body string) string {
+		t.Helper()
+		if err := tr.RecordExternal(traffic.ExternalExchange{Method: "POST", URL: target.URL + "/" + name, RequestHeaders: map[string]string{"host": hostOfURL(t, target.URL), "content-type": contentType}, RequestBody: body}); err != nil {
+			t.Fatal(err)
+		}
+		exec(`UPDATE exchange_bodies SET req_head=replace(req_head,'host: ','Host: ')`)
+		var id string
+		if err := tr.DB().QueryRow(`SELECT id FROM exchanges WHERE url=?`, target.URL+"/"+name).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	legacy := func(name, body string, size int) string {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Join(dir, "h", name), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		raw := "POST /" + name + " HTTP/1.1\nHost: " + hostOfURL(t, target.URL) + "\n\n" + body
+		if err := os.WriteFile(filepath.Join(dir, "h", name, "request.http"), []byte(raw), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		exec(`INSERT INTO exchanges(id,ts,host,method,url,req_len,path) VALUES(?,1,'h','POST',?,?,?)`, name, target.URL+"/"+name, size, "h/"+name)
+		return name
+	}
+	replay := func(name, id, modify, want, refused string) {
+		t.Helper()
+		got = nil
+		in, _ := json.Marshal(map[string]any{"id": id})
+		if modify != "" {
+			in, _ = json.Marshal(map[string]any{"id": id, "modify_body": modify})
+		}
+		r, err := tool.Run(context.Background(), in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if refused != "" {
+			if !r.IsError || !strings.Contains(r.Content, refused) || !strings.Contains(r.Content, "modify_body") || len(got) != 0 {
+				t.Errorf("%s: error %v, %.300q, %d requests sent; want an error with %q and none", name, r.IsError, r.Content, len(got), refused)
+			}
+			return
+		}
+		if r.IsError || len(got) != 1 || string(got[0]) != want {
+			n := -1
+			if len(got) > 0 {
+				n = len(got[0])
+			}
+			t.Errorf("%s: error %v, %.300q, %d requests, the first with %d bytes; want the %d recorded ones", name, r.IsError, r.Content, len(got), n, len(want))
+		}
+	}
+
+	const inline, limit = 256 << 10, 8 << 20
+	text := func(n int) string { return strings.Repeat("é: a\r\n\r\n\n\n", n/10+1)[:n] }
+	marks := "\n…[truncated] @blob sha256:" + strings.Repeat("0", 64) + " (len=300000)\n…[truncated] rest not stored, sha256:" + strings.Repeat("0", 64) + " (len=300000)"
+	for _, c := range []struct{ name, contentType, body string }{
+		{"empty", "text/plain", ""},
+		{"small", "text/plain", "\n\na=1\r\n\r\n"},
+		{"small-with-marks", "text/plain", "abc" + marks},
+		{"inline", "text/plain", text(inline-len(marks)) + marks},
+		{"stored", "text/plain", text(inline + 1)},
+		{"stored-with-marks", "text/plain", text(inline) + marks},
+		{"stored-binary", "application/octet-stream", strings.Repeat("\x00\xff\n\n", 100_000)},
+		{"largest", "text/plain", text(limit)},
+	} {
+		replay(c.name, record(c.name, c.contentType, c.body), "", c.body, "")
+	}
+	replay("too large", record("too-large", "text/plain", text(limit+1)), "", "", "body is 8388609 bytes, over the 8388608-byte limit")
+
+	small := text(300)
+	replay("legacy", legacy("legacy", small, len(small)), "", small, "")
+	replay("legacy, a preview", legacy("legacy-preview", small+marks, 300_000), "", "", "all 300000 bytes")
+	replay("legacy, a preview longer than the body", legacy("legacy-longer", small+marks, 310), "", "", "all 310 bytes")
+	replay("legacy, empty", legacy("legacy-gone", "", 0), "", "", "")
+	if err := os.Remove(filepath.Join(dir, "h", "legacy-gone", "request.http")); err != nil {
+		t.Fatal(err)
+	}
+	replay("legacy, no file", "legacy-gone", "", "", "no such file")
+
+	// The req_len of a WebSocket counts its client's messages.
+	for _, n := range []int{3, 300_000, limit + 1} {
+		name := fmt.Sprintf("websocket-%d", n)
+		id := record(name, "text/plain", "")
+		exec(`UPDATE exchanges SET status=101, req_len=? WHERE id=?`, n, id)
+		replay(name, id, "", "", "")
+	}
+	replay("legacy, body gone from the file", legacy("legacy-cut", "", 300), "", "", "all 300 bytes")
+
+	id := record("no-preview", "text/plain", text(299_999))
+	exec(`UPDATE exchange_bodies SET req_body=NULL WHERE id=?`, id)
+	replay("stored, without a preview", id, "", text(299_999), "")
+
+	// As an earlier version left a body that did not fit on the disk.
+	id = record("start-only", "text/plain", text(300_000))
+	exec(`UPDATE exchange_bodies SET req_blob=NULL WHERE id=?`, id)
+	replay("only the start", id, "", "", "all 300000 bytes")
+
+	for i, c := range []struct {
+		name, refused string
+		damage        func(path string) error
+	}{
+		{"file cut short", "all 300001 bytes", func(p string) error { return os.Truncate(p, 1000) }},
+		{"file of zeros", "all 300002 bytes", func(p string) error { return os.WriteFile(p, make([]byte, 300_002), 0o600) }},
+		{"no file", "does not exist", os.Remove},
+	} {
+		id := record(strings.ReplaceAll(c.name, " ", "-"), "text/plain", text(300_001+i))
+		var hash string
+		if err := tr.DB().QueryRow(`SELECT req_blob FROM exchange_bodies WHERE id=?`, id).Scan(&hash); err != nil {
+			t.Fatal(err)
+		}
+		f, _, err := tr.Blob(hash)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = f.Close()
+		if err := c.damage(f.Name()); err != nil {
+			t.Fatal(err)
+		}
+		replay(c.name, id, "", "", c.refused)
+		replay(c.name+", modify_body", id, "mine", "mine", "")
+	}
+}
+
 func TestTrafficReplayCredentialsStayWithTheirOrigin(t *testing.T) {
 	var got http.Header
 	h := http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { got = r.Header.Clone() })
@@ -170,10 +353,11 @@ func TestTrafficReplayCredentialsStayWithTheirOrigin(t *testing.T) {
 	insertExchange(t, tr, "a", target.URL+"/a", "GET /a HTTP/1.1\nHost: "+targetHost+"\n"+creds)
 	insertExchange(t, tr, "no-scheme", nil, "GET /a HTTP/1.1\nHost: "+targetHost+"\n"+creds)
 	insertExchange(t, tr, "plain-to-secure", "http://"+secureHost+"/a", "GET /a HTTP/1.1\nHost: "+secureHost+"\n"+creds)
+	insertExchange(t, tr, "vhost", target.URL+"/a", "GET /a HTTP/1.1\nHost: admin.test\n"+creds)
 	insertExchange(t, tr, "bare", target.URL+"/a", "GET /a HTTP/1.1\nHost: "+targetHost+"\n")
 
 	reg := NewRegistry()
-	RegisterTrafficTools(reg, tr, &replayScopeStore{inScope: map[string]bool{targetHost: true, strings.Replace(targetHost, "127.0.0.1", "localhost", 1): true, otherHost: true, secureHost: true}}, 1, 1, nil)
+	RegisterTrafficTools(reg, tr, &replayScopeStore{inScope: map[string]bool{"admin.test": true, "ADMIN.test:80": true, targetHost: true, strings.Replace(targetHost, "127.0.0.1", "localhost", 1): true, otherHost: true, secureHost: true}}, 1, 1, nil)
 	tool, _ := reg.Lookup("traffic_replay")
 
 	type m = map[string]any
@@ -192,6 +376,12 @@ func TestTrafficReplayCredentialsStayWithTheirOrigin(t *testing.T) {
 		{"another port, cookie set on purpose", m{"id": "a", "modify_url": other.URL + "/b", "modify_headers": m{"cookie": "sid=B"}}, "sid=B", "", "Authorization Proxy-Authorization"},
 		{"another port, nothing recorded", m{"id": "bare", "modify_url": other.URL + "/b"}, "", "", ""},
 		{"set in another case", m{"id": "a", "modify_headers": m{"cookie": "sid=B", "AUTHORIZATION": "Bearer B"}}, "sid=B", "Bearer B", ""},
+		{"virtual host as recorded", m{"id": "vhost"}, "sid=A", "Bearer A", ""},
+		{"virtual host, same origin", m{"id": "vhost", "modify_url": target.URL + "/b"}, "sid=A", "Bearer A", ""},
+		{"virtual host, its own Host again", m{"id": "vhost", "modify_headers": m{"host": "ADMIN.test:80"}}, "sid=A", "Bearer A", ""},
+		{"virtual host, Host removed", m{"id": "vhost", "modify_headers": m{"Host": ""}}, "", "", "Cookie Authorization Proxy-Authorization"},
+		{"another virtual host", m{"id": "a", "modify_headers": m{"Host": "admin.test"}}, "", "", "Cookie Authorization Proxy-Authorization"},
+		{"another virtual host, cookie set on purpose", m{"id": "a", "modify_headers": m{"Host": "admin.test", "Cookie": "sid=B"}}, "sid=B", "", "Authorization Proxy-Authorization"},
 		{"removed in another case", m{"id": "a", "modify_headers": m{"cookie": "", "authorization": ""}}, "", "", ""},
 	} {
 		got = nil
@@ -378,5 +568,15 @@ func waitForProxy(t *testing.T, addr string) {
 		} else if time.Now().After(deadline) {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestDeleteHeaderTrimsNames(t *testing.T) {
+	h := map[string]string{"Host ": "a", "\tHOST": "b", "Hosts": "c"}
+	if v := headerValue(map[string]string{"cookie ": "sid"}, "Cookie"); v != "sid" {
+		t.Errorf("headerValue = %q", v)
+	}
+	if !deleteHeader(h, " host") || len(h) != 1 || h["Hosts"] != "c" {
+		t.Errorf("left %q", h)
 	}
 }
