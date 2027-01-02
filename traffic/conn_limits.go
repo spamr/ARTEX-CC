@@ -182,13 +182,17 @@ type clientReader struct {
 	tunnel atomic.Pointer[upstreamConn]
 	// raw runs once the tunnel turns out to be copied as raw bytes.
 	raw func()
+	// hosts is fed every read.
+	hosts *hostWatch
 }
 
 func (r *clientReader) Read(p []byte) (int, error) {
 	if c := r.tunnel.Swap(nil); c != nil && c.endHandshake() && r.raw != nil {
 		r.raw()
 	}
-	return r.meter.read(r.conn, p)
+	n, err := r.meter.read(r.conn, p)
+	r.hosts.feed(p[:n])
+	return n, err
 }
 
 // upstreamHandshakeTimeout bounds an upstream's TLS handshake and WebSocket
@@ -292,7 +296,7 @@ func (s *sink) ClientConnected(cc *mproxy.ClientConn) {
 	buf := libBufio(cc.Conn, "r")
 	if buf == nil {
 		libClientReaderMissing.Do(func() {
-			slog.Warn("go-mitmproxy's client connection has no r field; the size of WebSocket messages from clients is not limited")
+			slog.Warn("go-mitmproxy's client connection has no r field; the size of WebSocket messages from clients is not limited, and plain-HTTP requests are sent with the host of their URL as Host")
 		})
 		return
 	}
@@ -300,7 +304,7 @@ func (s *sink) ClientConnected(cc *mproxy.ClientConn) {
 	if !ok {
 		return
 	}
-	r := &clientReader{conn: conn, meter: messageMeter{all: &s.unfinished}}
+	r := &clientReader{conn: conn, meter: messageMeter{all: &s.unfinished}, hosts: newHostWatch()}
 	buf.Reset(r)
 	s.clients.Store(cc, r)
 }

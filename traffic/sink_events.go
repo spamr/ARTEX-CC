@@ -29,6 +29,7 @@ func (s *sink) Requestheaders(f *mproxy.Flow) {
 	if s.t != nil {
 		s.t.attribute(f)
 	}
+	s.keepHost(f)
 	f.Request.Header.Del("Proxy-Authorization")
 	markReplay(f)
 	if f.Request.URL == nil {
@@ -104,7 +105,9 @@ func (s *sink) ServerConnected(cc *mproxy.ConnContext) {
 }
 
 func (s *sink) ClientDisconnected(cc *mproxy.ClientConn) {
-	s.clients.Delete(cc)
+	if r, ok := s.clients.LoadAndDelete(cc); ok {
+		r.(*clientReader).hosts.end()
+	}
 	if s.t != nil {
 		s.t.snaps.requestSweep()
 		s.t.closeTunnel(cc)

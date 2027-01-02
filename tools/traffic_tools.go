@@ -393,8 +393,8 @@ func makeTrafficReplay(t *traffic.Traffic, store Store, taskID int64) Tool {
 			"The overrides are recorded as text the agent wrote, so a target reflecting them cannot verify a fact with bind_fact_evidence.",
 		Schema: obj(map[string]any{
 			"id":             str("exchange id to replay"),
-			"modify_headers": map[string]any{"type": "object", "description": "header overrides: {name: value} to set, {name: \"\"} to remove; names match in any case. A Host that differs from the URL's host is refused", "additionalProperties": map[string]any{"type": "string"}},
-			"modify_url":     str("override the request URL (optional): an absolute http or https URL in scope. The recorded Host header is replaced by the URL's host. When the scheme, host or port differs from the recorded one, the recorded Cookie, Authorization and Proxy-Authorization headers are left out unless modify_headers sets them, and dropped_headers in the result names them; the other recorded headers are sent as they are"),
+			"modify_headers": map[string]any{"type": "object", "description": "header overrides: {name: value} to set, {name: \"\"} to remove; names match in any case. Over http a Host is sent as given, to the host of the URL, as for a virtual host; over https one that differs from the URL's host is refused", "additionalProperties": map[string]any{"type": "string"}},
+			"modify_url":     str("override the request URL (optional): an absolute http or https URL in scope. The recorded Host header is replaced by the URL's host unless modify_headers sets one. When the scheme, host or port differs from the recorded one, the recorded Cookie, Authorization and Proxy-Authorization headers are left out unless modify_headers sets them, and dropped_headers in the result names them; the other recorded headers are sent as they are"),
 			"modify_method":  str("override the HTTP method (optional)"),
 			"modify_body":    str("override the request body (optional)"),
 			"apply_rules":    map[string]any{"type": "boolean", "description": "apply capture rewrite rules to the replay (default false)"},
@@ -431,11 +431,11 @@ func makeTrafficReplay(t *traffic.Traffic, store Store, taskID int64) Tool {
 					return errResult("replay not sent: only the start of this request's body was recorded, since storing all of it failed; give the whole body in modify_body"), nil
 				}
 			}
-			scheme, err := t.RecordedScheme(a.ID)
+			scheme, host, err := t.RecordedOrigin(a.ID)
 			if err != nil {
 				return errResult("read exchange: " + err.Error()), nil
 			}
-			method, reqURL, headers, body := parseRawRequest(req, cmp.Or(scheme, "https"))
+			method, reqURL, headers, body := parseRawRequest(req, cmp.Or(scheme, "https"), host)
 
 			replayTarget := reqURL
 			if a.ModifyURL != "" {
@@ -698,9 +698,10 @@ func sameOrigin(a, b string, anyScheme bool) bool {
 
 // parseRawRequest extracts method, URL, headers and body from a raw HTTP
 // request as returned by Traffic.Get. The request line carries only the
-// request-URI (/path?query), so the full URL is rebuilt from scheme and the
-// Host header.
-func parseRawRequest(raw, scheme string) (method, reqURL string, headers map[string]string, body []byte) {
+// request-URI (/path?query), so the full URL is rebuilt from scheme and, over
+// http, host, since the Host header may name another. Otherwise it is rebuilt
+// from the Host header, which an https URL is recorded with.
+func parseRawRequest(raw, scheme, host string) (method, reqURL string, headers map[string]string, body []byte) {
 	headers = map[string]string{}
 	parts := strings.SplitN(raw, "\n\n", 2)
 	head := parts[0]
@@ -728,7 +729,9 @@ func parseRawRequest(raw, scheme string) (method, reqURL string, headers map[str
 	}
 
 	if strings.HasPrefix(reqURL, "/") {
-		host := headers["Host"]
+		if scheme != "http" || host == "" {
+			host = headers["Host"]
+		}
 		if host != "" {
 			reqURL = scheme + "://" + host + reqURL
 		}

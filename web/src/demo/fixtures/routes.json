@@ -3350,7 +3350,7 @@
       "additionalProperties": {
        "type": "string"
       },
-      "description": "header overrides: {name: value} to set, {name: \"\"} to remove; names match in any case. A Host that differs from the URL's host is refused",
+      "description": "header overrides: {name: value} to set, {name: \"\"} to remove; names match in any case. Over http a Host is sent as given, to the host of the URL, as for a virtual host; over https one that differs from the URL's host is refused",
       "type": "object"
      },
      "modify_method": {
@@ -3358,7 +3358,7 @@
       "type": "string"
      },
      "modify_url": {
-      "description": "override the request URL (optional): an absolute http or https URL in scope. The recorded Host header is replaced by the URL's host. When the scheme, host or port differs from the recorded one, the recorded Cookie, Authorization and Proxy-Authorization headers are left out unless modify_headers sets them, and dropped_headers in the result names them; the other recorded headers are sent as they are",
+      "description": "override the request URL (optional): an absolute http or https URL in scope. The recorded Host header is replaced by the URL's host unless modify_headers sets one. When the scheme, host or port differs from the recorded one, the recorded Cookie, Authorization and Proxy-Authorization headers are left out unless modify_headers sets them, and dropped_headers in the result names them; the other recorded headers are sent as they are",
       "type": "string"
      }
     },

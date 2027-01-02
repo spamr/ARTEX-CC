@@ -70,6 +70,10 @@ func TestTrafficReplaySchemeAndHost(t *testing.T) {
 	insert("plain", plain.URL+"/a", plainHost, "Host")
 	insert("secure", secure.URL+"/a", secureHost, "Host")
 	insert("lower", plain.URL+"/a", plainHost, "host")
+	insert("vhost", plain.URL+"/a", "admin.test", "Host")
+	insert("vhost-outside", plain.URL+"/a", hostOfURL(t, outside.URL), "Host")
+	insert("vhost-login", "http://user:p%40@"+plainHost+"/a", "admin.test", "Host")
+	insert("outside", outside.URL+"/a", plainHost, "Host")
 	insert("no-url", nil, plainHost, "Host")
 	insert("no-scheme", "/a", secureHost, "Host")
 	insertExchange(t, tr, "url-in-query", plain.URL+"/a?next="+outside.URL, "GET /a?next="+outside.URL+" HTTP/1.1\nHost: "+plainHost+"\n")
@@ -97,9 +101,15 @@ func TestTrafficReplaySchemeAndHost(t *testing.T) {
 		{"another host, lower-case recorded header", m{"id": "lower", "modify_url": other.URL + "/b"}, "other", true, otherHits, otherHost + "/b"},
 		{"another host, its own Host", m{"id": "plain", "modify_url": other.URL + "/b", "modify_headers": m{"Host": otherHost}}, "other", true, otherHits, otherHost + "/b"},
 		{"another host out of scope", m{"id": "plain", "modify_url": outside.URL + "/b"}, "out of scope", false, nil, ""},
-		{"Host set to another one", m{"id": "plain", "modify_headers": m{"Host": otherHost}}, "differs from the URL host", false, nil, ""},
-		{"Host set to another one with modify_url", m{"id": "plain", "modify_url": other.URL + "/b", "modify_headers": m{"host": plainHost}}, "differs from the URL host", false, nil, ""},
-		{"Host set out of scope with modify_url", m{"id": "plain", "modify_url": other.URL + "/b", "modify_headers": m{"HOST": hostOfURL(t, outside.URL)}}, "differs from the URL host", false, nil, ""},
+		{"Host set to another one", m{"id": "plain", "modify_headers": m{"Host": otherHost}}, "plain", true, plainHits, otherHost + "/a"},
+		{"Host set to another one over https", m{"id": "secure", "modify_headers": m{"Host": otherHost}}, "differs from the URL host", false, nil, ""},
+		{"Host set to another one with modify_url", m{"id": "plain", "modify_url": other.URL + "/b", "modify_headers": m{"host": plainHost}}, "other", true, otherHits, plainHost + "/b"},
+		{"recorded with another Host", m{"id": "vhost"}, "plain", true, plainHits, "admin.test/a"},
+		{"recorded with an out-of-scope host as Host", m{"id": "vhost-outside"}, "plain", true, plainHits, hostOfURL(t, outside.URL) + "/a"},
+		{"recorded with another Host, login in the URL", m{"id": "vhost-login"}, "plain", true, plainHits, "admin.test/a"},
+		{"recorded with another Host, Host removed", m{"id": "vhost", "modify_headers": m{"Host": ""}}, "plain", true, plainHits, plainHost + "/a"},
+		{"recorded with another Host, modify_url", m{"id": "vhost", "modify_url": plain.URL + "/b"}, "plain", true, plainHits, plainHost + "/b"},
+		{"recorded out of scope with an in-scope host as Host", m{"id": "outside"}, "out of scope", false, nil, ""},
 		{"unknown id", m{"id": "nope"}, "not found in captured traffic", false, nil, ""},
 	} {
 		all := []*[]string{plainHits, secureHits, otherHits, outsideHits}
