@@ -81,9 +81,9 @@ func (f *replayFlight) finished() {
 
 // exchange returns the id of the recorded exchange, "" when there is none. Of a
 // stream the client read whole, it waits for the last event to be recorded too.
-// pending reports that f.wait or ctx ran out first: the exchange, or with an id
-// some of its events, can still follow. Call it only once the answer arrived or
-// failed.
+// pending reports that the exchange, or with an id some of its events, can
+// still follow: f.wait or ctx ran out first, or the client read only a part.
+// Call it only once the answer arrived or failed.
 func (f *replayFlight) exchange(ctx context.Context, whole bool) (id string, pending bool) {
 	if !f.stream.Load() {
 		select {
@@ -105,7 +105,16 @@ func (f *replayFlight) exchange(ctx context.Context, whole bool) (id string, pen
 			return "", true
 		}
 	}
-	if whole && id != "" {
+	if id == "" {
+		return id, false
+	}
+	if !whole {
+		select {
+		case <-f.ended:
+		default:
+			pending = true
+		}
+	} else {
 		select {
 		case <-f.ended:
 		case <-ctx.Done():
