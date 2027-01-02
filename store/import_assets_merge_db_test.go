@@ -354,8 +354,8 @@ func TestImportRepeatedOtherAssetTypes(t *testing.T) {
 			{"id": float64(9), "type": "app", "bundle_id": "com.other", "app_name": "Named"},
 			{"id": float64(10), "type": "endpoint", "url": "HTTP://Ep.Example:80/api", "method": "get"},
 			{"id": float64(11), "type": "endpoint", "url": "http://ep.example/api", "method": "GET", "domain": "ep.example", "ip": "192.0.2.11"},
-			{"id": float64(12), "type": "service", "service_name": "ssh", "domain": "Ssh.Example", "ip": " 192.0.2.9 ", "port": float64(22), "extra": map[string]any{"proto": "tcp"}},
-			{"id": float64(13), "type": "service", "service_type": "ftp", "service_name": "ssh", "domain": " ssh.example ", "ip": " 192.0.2.9 ", "port": float64(22), "extra": map[string]any{"proto": "udp", "description": "d"}},
+			{"id": float64(12), "type": "service", "service_name": "ssh", "domain": "Ssh.Example", "ip": " 192.0.2.9 ", "port": float64(22), "extra": map[string]any{"proto": "tcp", "title": "first"}},
+			{"id": float64(13), "type": "service", "service_type": "ftp", "service_name": "ssh", "domain": " ssh.example ", "ip": " 192.0.2.9 ", "port": float64(22), "extra": map[string]any{"proto": "tcp", "title": "second", "description": "d"}},
 			{"id": float64(14), "type": "service", "service_name": "nossh", "domain": "n.example"},
 			{"id": float64(15), "type": "service", "service_name": "nossh", "domain": "N.EXAMPLE"},
 			{"id": float64(16), "type": "ip", "ip": " 192.0.2.7 ", "extra": map[string]any{"params": []any{"p16"}}},
@@ -414,7 +414,7 @@ func TestImportRepeatedOtherAssetTypes(t *testing.T) {
 		t.Errorf("endpoint = %+v", ep)
 	}
 	ssh := find(AssetService, "ssh.example", "", "ssh")
-	if ssh.ServiceType != "other" || !ssh.Port.Valid || ssh.Port.Int64 != 22 || ssh.IP != "192.0.2.9" || ssh.Extra["proto"] != "tcp" || ssh.Extra["description"] != "d" {
+	if ssh.ServiceType != "other" || !ssh.Port.Valid || ssh.Port.Int64 != 22 || ssh.IP != "192.0.2.9" || ssh.Extra["proto"] != "tcp" || ssh.Extra["title"] != "first" || ssh.Extra["description"] != "d" {
 		t.Errorf("other service = %+v", ssh)
 	}
 	// Two NULL-port other services never conflict, so both entries stay.
