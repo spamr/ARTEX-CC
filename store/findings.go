@@ -849,14 +849,21 @@ func (s *Store) mergeFindings(ctx context.Context, taskID, primaryID int64, seco
 			merging = append(merging, secID)
 		}
 	}
-	if err := checkPreLeadCapturesTx(ctx, tx, primary, merging); err != nil {
-		return nil, err
-	}
 	if err := lockProofNodesTx(ctx, tx, merging); err != nil {
 		return nil, err
 	}
+	// What a finding superseded by a reopen proved has to be shown again, so it
+	// gives the primary no goal proof, and a scanner lead nothing that backs it.
+	superseded, err := supersededFindingsTx(ctx, tx, merging)
+	if err != nil {
+		return nil, err
+	}
+	proving := slices.DeleteFunc(slices.Clone(merging), func(id int64) bool { return slices.Contains(superseded, id) })
+	if err := checkPreLeadCapturesTx(ctx, tx, primary, proving); err != nil {
+		return nil, err
+	}
 	if primary.Status == FindingStatusLead {
-		goals, err := goalsRestingOnTx(ctx, tx, rootID, merging)
+		goals, err := goalsRestingOnTx(ctx, tx, rootID, proving)
 		if err != nil {
 			return nil, err
 		}
@@ -870,10 +877,13 @@ func (s *Store) mergeFindings(ctx context.Context, taskID, primaryID int64, seco
 	// Every binding moves before any goal proof does, since what backs a lead
 	// can come from a different finding than its proofs.
 	for _, secID := range merging {
-		if err := copyTrafficBindingsTx(ctx, tx, secID, rootID); err != nil {
+		if err := copyOOBBindingsTx(ctx, tx, secID, rootID); err != nil {
 			return nil, err
 		}
-		if err := copyOOBBindingsTx(ctx, tx, secID, rootID); err != nil {
+		if primary.Status == FindingStatusLead && !slices.Contains(proving, secID) {
+			continue
+		}
+		if err := copyTrafficBindingsTx(ctx, tx, secID, rootID); err != nil {
 			return nil, err
 		}
 		if err := moveFindingEvidenceTx(ctx, tx, secID, rootID); err != nil {
@@ -908,7 +918,7 @@ func (s *Store) mergeFindings(ctx context.Context, taskID, primaryID int64, seco
 		if err != nil {
 			return nil, fmt.Errorf("dismiss secondary %d node: %w", secID, err)
 		}
-		if primaryLive {
+		if primaryLive && slices.Contains(proving, secID) {
 			if err := moveGoalProofsTx(ctx, tx, secID, *primary.NodeID); err != nil {
 				return nil, err
 			}
@@ -1038,6 +1048,18 @@ func lockProofNodesTx(ctx context.Context, tx *sql.Tx, findingIDs []int64) error
 		return fmt.Errorf("lock goals proved by findings %v: %w", findingIDs, err)
 	}
 	return nil
+}
+
+// supersededFindingsTx returns those of findingIDs that came from an intent
+// reopened since. The caller holds the locks of lockProofNodesTx.
+func supersededFindingsTx(ctx context.Context, tx *sql.Tx, findingIDs []int64) ([]int64, error) {
+	ids, err := queryIDList(ctx, tx, `
+		SELECT f.id FROM findings f JOIN exploration_nodes n ON n.id = f.node_id
+		WHERE f.id = ANY($1) AND (n.payload->>'superseded_by_reopen') IS NOT NULL`, findingIDs)
+	if err != nil {
+		return nil, fmt.Errorf("superseded findings of %v: %w", findingIDs, err)
+	}
+	return ids, nil
 }
 
 // moveGoalProofsTx copies the proves edges of a finding's node onto toNode.

@@ -330,6 +330,41 @@ func TestDiffOfEventStreams(t *testing.T) {
 	}
 }
 
+// The length of a WebSocket's request counts the messages of its client.
+func TestDiffOfWebSockets(t *testing.T) {
+	tr := openTestTraffic(t)
+	record := func(sent int64) string {
+		u, _ := url.Parse("https://ws.test/socket")
+		id, err := tr.recordStreamStart(requestView{method: "GET", url: u, proto: "HTTP/1.1", header: http.Header{}}, responseView{}, "websocket", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tr.finishStream(&streamState{kind: "websocket", id: id, reqBytes: sent, respBytes: 7})
+		return id
+	}
+	quiet, short, long := record(0), record(6), record(maxDiffBody+1)
+	for _, c := range []struct {
+		a, b, requests string
+		unknown        []string
+	}{
+		{quiet, quiet, RequestsSame, nil},
+		{short, short, RequestsUnknown, []string{short, short}},
+		{quiet, long, RequestsUnknown, []string{long}},
+	} {
+		var want []string
+		for _, id := range c.unknown {
+			want = append(want, "The request body of exchange "+id+" was not compared: it is a stream; read both with traffic_messages.")
+		}
+		for _, id := range []string{c.a, c.b} {
+			want = append(want, "The response body of exchange "+id+" was not compared: it is a stream; read both with traffic_messages.")
+		}
+		d, err := tr.Diff(context.Background(), c.a, c.b)
+		if err != nil || d.Requests != c.requests || !slices.Equal(d.Unknown, want) {
+			t.Errorf("requests %s, want %s; unknown %q, want %q (%v)", d.Requests, c.requests, d.Unknown, want, err)
+		}
+	}
+}
+
 // The Host of the address counts when the record has none.
 func TestDiffWithoutHostHeader(t *testing.T) {
 	tr := openTestTraffic(t)

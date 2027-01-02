@@ -2,6 +2,7 @@ package traffic
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/tls"
@@ -20,6 +21,7 @@ import (
 	"time"
 
 	mproxy "github.com/lqqyt2423/go-mitmproxy/proxy"
+	"golang.org/x/net/http/httpguts"
 )
 
 // Replay sends an edited HTTP request through the local recording proxy, so the
@@ -251,21 +253,26 @@ var replayDropped = map[string]bool{
 	http.CanonicalHeaderKey(replayNonceHeader): true,
 }
 
-// RecordedScheme returns "http" or "https" from the URL exchange id was
-// recorded with, or "" when the record has no usable one.
-func (t *Traffic) RecordedScheme(id string) (string, error) {
+// RecordedOrigin returns "http" or "https" and the host with any port from the
+// URL exchange id was recorded with, each "" when the record has no usable one.
+func (t *Traffic) RecordedOrigin(id string) (scheme, host string, err error) {
 	var recorded string
 	if err := t.db.QueryRow(`SELECT COALESCE(url, '') FROM exchanges WHERE id=?`, id).Scan(&recorded); err != nil {
-		return "", err
+		return "", "", err
 	}
-	scheme, _, _ := strings.Cut(recorded, "://")
+	scheme, rest, _ := strings.Cut(recorded, "://")
 	switch strings.ToLower(scheme) {
 	case "http", "ws":
-		return "http", nil
+		scheme = "http"
 	case "https", "wss":
-		return "https", nil
+		scheme = "https"
+	default:
+		return "", "", nil
 	}
-	return "", nil
+	if i := strings.IndexAny(rest, "/?#"); i >= 0 {
+		rest = rest[:i]
+	}
+	return scheme, rest[strings.LastIndexByte(rest, '@')+1:], nil
 }
 
 func replayInvalid(format string, args ...any) error {
@@ -352,16 +359,19 @@ func (t *Traffic) Replay(ctx context.Context, req ReplayRequest) (ReplayResult, 
 			// A protocol upgrade (WebSocket, h2c) cannot be replayed as one request.
 			return ReplayResult{}, replayInvalid("Upgrade requests cannot be replayed")
 		case canonical == "Host":
-			// A Host override is refused because the URL and the destination diverge.
-			// For plain http, net/http puts Request.Host in the absolute-form request
-			// target it sends to the proxy, so the proxy dials the Host value and ignores
-			// the URL host. For https, the CONNECT tunnel stays on the URL host but
-			// go-mitmproxy records the exchange under the inner Host (attacker.ServeHTTP
-			// sets URL.Host from req.Host), so the recorded URL is not the host contacted.
-			// Either way the replay would not do what the URL says; edit the URL instead.
+			// Over https a Host other than the URL's is refused: the CONNECT
+			// tunnel stays on the URL host, but go-mitmproxy records the exchange
+			// under the inner Host (attacker.ServeHTTP sets URL.Host from
+			// req.Host), so the recorded URL is not the host contacted.
 			host = strings.TrimSpace(h.Value)
-			if !strings.EqualFold(host, target.Host) {
-				return ReplayResult{}, replayInvalid("Host %q differs from the URL host %q; the replay would contact or record a different host than the URL says, so edit the URL instead", host, target.Host)
+			if strings.EqualFold(host, target.Host) {
+				continue
+			}
+			if target.Scheme == "https" {
+				return ReplayResult{}, replayInvalid("Host %q differs from the URL host %q; over https the replay would be recorded under another host than the one contacted, so edit the URL instead", host, target.Host)
+			}
+			if host == "" || !httpguts.ValidHostHeader(host) { // net/http would send another
+				return ReplayResult{}, replayInvalid("Host %q is not a valid Host header", host)
 			}
 		case replayDropped[canonical], connectionNamed[canonical]:
 			// recomputed by net/http, or hop-by-hop
@@ -392,6 +402,14 @@ func (t *Traffic) Replay(ctx context.Context, req ReplayRequest) (ReplayResult, 
 	httpReq.Header = header
 	if host != "" {
 		httpReq.Host = host
+		if !strings.EqualFold(host, target.Host) {
+			// net/http otherwise names Host to the proxy as the destination.
+			addr, err := httpguts.PunycodeHostPort(httpReq.URL.Host)
+			if err != nil {
+				return ReplayResult{}, replayInvalid("%v", err)
+			}
+			httpReq.URL.Opaque = "//" + addr + cmp.Or(httpReq.URL.EscapedPath(), "/")
+		}
 	}
 
 	flight := newReplayFlight(req.ApplyRules)
