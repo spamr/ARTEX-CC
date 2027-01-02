@@ -9,7 +9,10 @@ import (
 	"fmt"
 	"log/slog"
 	"net/url"
+	"regexp"
+	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/SREsAreHumanToo/ARTEX-CC/audit"
 	"github.com/SREsAreHumanToo/ARTEX-CC/traffic"
@@ -35,20 +38,19 @@ func RegisterTrafficTools(reg *Registry, t *traffic.Traffic, store Store, taskID
 	reg.Register(makeTrafficStats(t))
 	reg.Register(makeTrafficTimeline(t))
 	reg.Register(makeTrafficPatterns(t))
+	reg.Register(makeTrafficJSEndpoints(t))
 	reg.Register(makeTrafficClear(t, store, explorationID, auditor))
 	reg.Register(makeBindFindingTraffic(store, taskID, t.Cite, t.GetRawTCPStream))
 	reg.Register(makeBindFactTraffic(store, explorationID, func(id string) (string, error) { return exchangeText(t, id) }, t.Cite))
 }
 
 // exchangeText is an exchange's request and response as bind_fact_traffic
-// searches them, with the response body decoded from its Content-Encoding.
+// searches them: the full recorded bodies, the response decoded from its
+// Content-Encoding, as far as body search reads them.
 func exchangeText(t *traffic.Traffic, id string) (string, error) {
-	req, resp, err := t.Get(id)
+	req, resp, err := t.SearchText(id)
 	if err != nil {
 		return "", err
-	}
-	if head, dec, ok := t.DecodedResponse(id); ok {
-		resp = head + "\n" + string(dec)
 	}
 	return req + "\n" + resp, nil
 }
@@ -93,8 +95,8 @@ func makeTrafficSearch(t *traffic.Traffic) Tool {
 			"body_contains": str("full-text body search (min 3 chars; optional)"),
 			"identity":      str("proxy attribution tag label substring, e.g. chat/ (optional; tags are claimed by the client)"),
 			"kind":          enm([]string{"http", "tcp"}, "http for exchanges (default) or tcp for raw TCP streams"),
-			"since":         str("only streams started at or after this RFC 3339 time (optional; kind tcp only)"),
-			"until":         str("only streams started before this RFC 3339 time (optional; kind tcp only)"),
+			"since":         str("only exchanges recorded, or streams started, at or after this RFC 3339 time (optional)"),
+			"until":         str("only exchanges recorded, or streams started, before this RFC 3339 time (optional)"),
 			"limit":         intp("results per page, default 3, max 10"),
 			"page":          intp("0-based page number for pagination"),
 		}, "host"),
@@ -122,27 +124,20 @@ func makeTrafficSearch(t *traffic.Traffic) Tool {
 			if a.Limit > 10 {
 				a.Limit = 10
 			}
+			since, until, err := traffic.ParseTimes(a.Since, a.Until)
+			if err != nil {
+				return errResult(err.Error()), nil
+			}
 			switch a.Kind {
 			case "tcp":
 				if a.Query != "" || a.BodyContains != "" {
 					return errResult("query and body_contains search exchanges; find a TCP stream by host, identity, since and until, then read it with traffic_get"), nil
-				}
-				since, err := parseStreamTime("since", a.Since)
-				if err != nil {
-					return errResult(err.Error()), nil
-				}
-				until, err := parseStreamTime("until", a.Until)
-				if err != nil {
-					return errResult(err.Error()), nil
 				}
 				return searchTCPStreams(t, traffic.RawTCPFilter{
 					Host: a.Host, Identity: a.Identity, Since: since, Until: until,
 					Limit: a.Limit, Offset: max(a.Page, 0) * a.Limit,
 				})
 			case "", "http":
-				if a.Since != "" || a.Until != "" {
-					return errResult("since and until filter TCP streams; pass kind tcp with them"), nil
-				}
 			default:
 				return errResult(fmt.Sprintf("kind %q is not valid (use http or tcp)", a.Kind)), nil
 			}
@@ -153,6 +148,8 @@ func makeTrafficSearch(t *traffic.Traffic) Tool {
 				Identity: a.Identity,
 				RespMin:  -1,
 				RespMax:  -1,
+				Since:    since,
+				Until:    until,
 				Agent:    true,
 			}, a.Page, a.Limit)
 			if err != nil {
@@ -198,8 +195,8 @@ func makeTrafficGet(t *traffic.Traffic) Tool {
 		Schema: obj(map[string]any{
 			"id":        str("exchange or TCP stream id from traffic_search"),
 			"direction": enm([]string{traffic.RawTCPClientToServer, traffic.RawTCPServerToClient}, "TCP stream only: read just what the client sent (c2s) or the server sent (s2c); default both"),
-			"offset":    intp("TCP stream only: byte offset to start reading each direction at (default 0)"),
-			"limit":     intp("TCP stream only: bytes to read of each direction, max 8192 (default 8192)"),
+			"offset":    intp("TCP stream: byte offset to start reading each direction at. Exchange: character offset in the response as shown (decoded when compressed) to continue a truncated one at; only the response comes back. Default 0"),
+			"limit":     intp("TCP stream: bytes to read of each direction, max 8192 (default 8192). Exchange: characters of the response to read, max 32768 (default 32768)"),
 		}, "id"),
 		Run: func(ctx context.Context, in json.RawMessage) (Result, error) {
 			var a struct {
@@ -221,8 +218,11 @@ func makeTrafficGet(t *traffic.Traffic) Tool {
 			if stream != nil {
 				return readTCPStream(ctx, t, stream, a.Direction, a.Offset, a.Limit)
 			}
-			if a.Direction != "" || a.Offset != 0 || a.Limit != 0 {
-				return errResult(fmt.Sprintf("%q is not a recorded TCP stream, and direction, offset and limit read only those; read an oversized body with traffic_blob and stream messages with traffic_messages", a.ID)), nil
+			if a.Direction != "" {
+				return errResult(fmt.Sprintf("%q is not a recorded TCP stream, and direction reads only those; page an exchange's response with offset and limit, read an oversized body with traffic_blob and stream messages with traffic_messages", a.ID)), nil
+			}
+			if a.Offset < 0 || a.Limit < 0 {
+				return errResult("offset and limit must not be negative"), nil
 			}
 
 			rewritten, ruleIDs, _ := t.RewriteInfo(a.ID)
@@ -232,11 +232,18 @@ func makeTrafficGet(t *traffic.Traffic) Tool {
 			}
 
 			respTitle := "--- RESPONSE ---"
-			if head, dec, ok := t.DecodedResponse(a.ID); ok {
+			blob := blobPointer.FindStringSubmatch(resp)
+			if head, dec, cut, ok := t.DecodedResponseCut(a.ID); ok {
 				// Body search matches decoded text, so show that instead of the
 				// compressed bytes.
 				respTitle = "--- RESPONSE (body decoded from its Content-Encoding) ---"
 				resp = head + "\n" + string(dec)
+				if cut {
+					// Part of the text, so masking sees the cut: it starts with
+					// the mark credential masking recognizes.
+					resp += fmt.Sprintf("\n…[truncated] the body is decoded only up to its first %d MiB", traffic.MaxDecodedBody>>20)
+				}
+				blob = nil
 			}
 
 			const maxGet = 32 * 1024
@@ -244,7 +251,57 @@ func makeTrafficGet(t *traffic.Traffic) Tool {
 			if err != nil {
 				return errResult("mask the stored passwords in it: " + err.Error()), nil
 			}
-			req, resp = mask.start(req, maxGet), mask.start(resp, maxGet)
+			paged := a.Offset != 0 || a.Limit != 0
+			if a.Limit == 0 || a.Limit > maxGet {
+				a.Limit = maxGet
+			}
+			if blob != nil && paged && a.Offset >= int64(utf8.RuneCountInString(resp)) {
+				shown := "only the first 8 KiB of its body"
+				if binaryPreview.MatchString(resp) {
+					shown = "only a short description of its binary body"
+				}
+				return errResult(fmt.Sprintf("offset %d is past the end of the response as traffic_get shows it, which has %s of %s bytes; read the body with traffic_blob and hash %s", a.Offset, shown, blob[2], blob[1])), nil
+			}
+			if a.Offset > int64(len(resp)) {
+				return errResult(fmt.Sprintf("offset %d is past the end of the response", a.Offset)), nil
+			}
+			_, end, total := pageText(resp, int(a.Offset), int(a.Limit))
+			if paged && a.Offset >= int64(total) && total > 0 {
+				return errResult(fmt.Sprintf("offset %d is past the end of the response, which is %d characters", a.Offset, total)), nil
+			}
+			// Mask with the text beside the page, so a password crossing an
+			// edge of it is masked too, then write out hidden characters. The
+			// written-out page stays within maxGet characters, whatever the
+			// limit, so a page of hidden characters still moves on.
+			from := len(firstChars(resp, int(a.Offset)))
+			margin := int(mask.margin)
+			render := func(n int) string {
+				page := firstChars(resp[from:], n)
+				before := resp[max(0, from-margin):from]
+				after := resp[from+len(page):]
+				after = after[:min(len(after), margin)]
+				return printableBytes(mask.apply([]byte(before), []byte(page), []byte(after)))
+			}
+			n := end - int(a.Offset)
+			seg := render(n)
+			if utf8.RuneCountInString(seg) > maxGet {
+				// The longest page that fits; one character always does.
+				lo, hi := 1, n-1
+				for lo < hi {
+					mid := (lo + hi + 1) / 2
+					if utf8.RuneCountInString(render(mid)) <= maxGet {
+						lo = mid
+					} else {
+						hi = mid - 1
+					}
+				}
+				n = lo
+				seg = render(n)
+				end = int(a.Offset) + n
+			}
+			if end < total {
+				seg += fmt.Sprintf("\n... [truncated at character %d of %d; read on with offset %d] ...", end, total, end)
+			}
 
 			var sb strings.Builder
 			if attr, err := t.ExchangeAttribution(a.ID); err == nil {
@@ -253,7 +310,12 @@ func makeTrafficGet(t *traffic.Traffic) Tool {
 			if rewritten {
 				fmt.Fprintf(&sb, "REWRITTEN by rule ids %v\n\n", ruleIDs)
 			}
-			sb.WriteString(frameTargetData("--- REQUEST ---\n" + req + "\n\n" + respTitle + "\n" + resp))
+			if paged {
+				respTitle = strings.TrimSuffix(respTitle, " ---") + fmt.Sprintf(", characters %d-%d of %d ---", a.Offset, end, total)
+				sb.WriteString(FrameTargetData(respTitle + "\n" + seg))
+				return textResult(sb.String()), nil
+			}
+			sb.WriteString(FrameTargetData("--- REQUEST ---\n" + mask.start(req, maxGet) + "\n\n" + respTitle + "\n" + seg))
 			return textResult(sb.String()), nil
 		},
 	}
@@ -393,8 +455,8 @@ func makeTrafficReplay(t *traffic.Traffic, store Store, taskID int64) Tool {
 			"The overrides are recorded as text the agent wrote, so a target reflecting them cannot verify a fact with bind_fact_evidence.",
 		Schema: obj(map[string]any{
 			"id":             str("exchange id to replay"),
-			"modify_headers": map[string]any{"type": "object", "description": "header overrides: {name: value} to set, {name: \"\"} to remove; names match in any case. A Host that differs from the URL's host is refused", "additionalProperties": map[string]any{"type": "string"}},
-			"modify_url":     str("override the request URL (optional): an absolute http or https URL in scope. The recorded Host header is replaced by the URL's host. When the scheme, host or port differs from the recorded one, the recorded Cookie, Authorization and Proxy-Authorization headers are left out unless modify_headers sets them, and dropped_headers in the result names them; the other recorded headers are sent as they are"),
+			"modify_headers": map[string]any{"type": "object", "description": "header overrides: {name: value} to set, {name: \"\"} to remove; names match in any case, and one named twice is refused. Over http a Host is sent as given, to the host of the URL, as for a virtual host, and has to be in scope too; over https one that differs from the URL's host is refused", "additionalProperties": map[string]any{"type": "string"}},
+			"modify_url":     str("override the request URL (optional): an absolute http or https URL in scope. When its scheme, host or port differs from the recorded one, the recorded Host is replaced by the URL's host unless modify_headers sets one. Then, and when modify_headers changes the Host, the recorded Cookie, Authorization and Proxy-Authorization headers are left out unless modify_headers sets them, and dropped_headers in the result names them; the other recorded headers are sent as they are"),
 			"modify_method":  str("override the HTTP method (optional)"),
 			"modify_body":    str("override the request body (optional)"),
 			"apply_rules":    map[string]any{"type": "boolean", "description": "apply capture rewrite rules to the replay (default false)"},
@@ -414,6 +476,10 @@ func makeTrafficReplay(t *traffic.Traffic, store Store, taskID int64) Tool {
 			if strings.TrimSpace(a.ID) == "" {
 				return errResult("id is required"), nil
 			}
+			var twice string
+			if a.ModifyHeaders, twice = trimHeaderNames(a.ModifyHeaders); twice != "" {
+				return errResult(fmt.Sprintf("replay not sent: modify_headers names the header %q more than once; names match in any case and without the spaces around them", twice)), nil
+			}
 
 			req, _, err := t.Get(a.ID)
 			if errors.Is(err, sql.ErrNoRows) {
@@ -423,31 +489,49 @@ func makeTrafficReplay(t *traffic.Traffic, store Store, taskID int64) Tool {
 				return errResult("read exchange: " + err.Error()), nil
 			}
 			if a.ModifyBody == nil {
-				cut, _, err := t.UnstoredBodies(a.ID)
-				if err != nil {
-					return errResult("read exchange: " + err.Error()), nil
-				}
-				if cut {
-					return errResult("replay not sent: only the start of this request's body was recorded, since storing all of it failed; give the whole body in modify_body"), nil
+				// What Get returns is for reading: a large body is cut in it.
+				if req, err = t.WholeRequest(a.ID); err != nil {
+					return errResult("replay not sent: " + err.Error() + "; to send another body, give it in modify_body"), nil
 				}
 			}
-			scheme, err := t.RecordedScheme(a.ID)
+			scheme, host, err := t.RecordedOrigin(a.ID)
 			if err != nil {
 				return errResult("read exchange: " + err.Error()), nil
 			}
-			method, reqURL, headers, body := parseRawRequest(req, cmp.Or(scheme, "https"))
+			method, reqURL, headers, body := parseRawRequest(req, cmp.Or(scheme, "https"), host)
 
-			replayTarget := reqURL
-			if a.ModifyURL != "" {
-				replayTarget = a.ModifyURL
+			// The URL says which server a request goes to, and the Host header
+			// which of its sites: what is in scope and whose session is sent
+			// depend on both.
+			recordedURL, recordedSite := reqURL, siteURL(reqURL, headerValue(headers, "Host"))
+			reqURL = cmp.Or(a.ModifyURL, recordedURL)
+			moved := !sameOrigin(recordedURL, reqURL, scheme == "")
+			sentHost := headerValue(headers, "Host")
+			if a.ModifyURL != "" && (moved || sameOrigin(recordedURL, recordedSite, false)) {
+				sentHost = ""
 			}
-			if store != nil && replayTarget != "" {
-				ok, reason, _, scopeErr := store.IsInScope(ctx, taskID, replayTarget)
-				if scopeErr != nil {
-					return errResult("scope check failed: " + scopeErr.Error()), nil
+			for k, v := range a.ModifyHeaders {
+				if strings.EqualFold(k, "Host") {
+					sentHost = strings.TrimSpace(v)
 				}
-				if !ok {
-					return errResult(fmt.Sprintf("replay blocked: target is out of scope (%s)", reason)), nil
+			}
+			site := siteURL(reqURL, sentHost)
+			if _, err := url.Parse(site); err != nil && site != reqURL {
+				return errResult(fmt.Sprintf("replay blocked: %q is not a valid Host", sentHost)), nil
+			}
+			moved = moved || !sameOrigin(recordedSite, site, scheme == "")
+			if store != nil && reqURL != "" {
+				for _, target := range slices.Compact([]string{reqURL, site}) {
+					ok, reason, _, scopeErr := store.IsInScope(ctx, taskID, target)
+					if scopeErr != nil {
+						return errResult("scope check failed: " + scopeErr.Error()), nil
+					}
+					if !ok && target != reqURL {
+						return errResult(fmt.Sprintf("replay blocked: Host %q is out of scope (%s)", sentHost, reason)), nil
+					}
+					if !ok {
+						return errResult(fmt.Sprintf("replay blocked: target is out of scope (%s)", reason)), nil
+					}
 				}
 			}
 
@@ -477,40 +561,35 @@ func makeTrafficReplay(t *traffic.Traffic, store Store, taskID int64) Tool {
 				method = a.ModifyMethod
 			}
 			for k := range a.ModifyHeaders {
-				deleteHeader(headers, k)
+				deleteHeader(&headers, k)
 			}
 			var dropped []string
-			if a.ModifyURL != "" {
-				deleteHeader(headers, "Host")
+			if moved {
 				// As curl does on a redirect, so that one target's session does
 				// not reach another. A record without a scheme matches either.
-				if !sameOrigin(reqURL, a.ModifyURL, scheme == "") {
-					for _, name := range []string{"Cookie", "Authorization", "Proxy-Authorization"} {
-						if deleteHeader(headers, name) {
-							dropped = append(dropped, name)
-						}
+				for _, name := range []string{"Cookie", "Authorization", "Proxy-Authorization"} {
+					if deleteHeader(&headers, name) {
+						dropped = append(dropped, name)
 					}
 				}
-				reqURL = a.ModifyURL
 			}
 			for k, v := range a.ModifyHeaders {
 				if v != "" {
-					headers[k] = v
+					headers = append(headers, traffic.ReplayHeader{Name: k, Value: v})
 				}
+			}
+			deleteHeader(&headers, "Host")
+			if sentHost != "" {
+				headers = append(headers, traffic.ReplayHeader{Name: "Host", Value: sentHost})
 			}
 			if a.ModifyBody != nil {
 				body = []byte(*a.ModifyBody)
 			}
 
-			var replayHeaders []traffic.ReplayHeader
-			for k, v := range headers {
-				replayHeaders = append(replayHeaders, traffic.ReplayHeader{Name: k, Value: v})
-			}
-
 			result, err := t.Replay(ctx, traffic.ReplayRequest{
 				Method:     method,
 				URL:        reqURL,
-				Headers:    replayHeaders,
+				Headers:    headers,
 				Body:       body,
 				ApplyRules: a.ApplyRules,
 			})
@@ -668,15 +747,54 @@ func makeTrafficTimeline(t *traffic.Traffic) Tool {
 	}
 }
 
-// deleteHeader deletes name in any case and reports whether it was there.
-func deleteHeader(headers map[string]string, name string) bool {
-	before := len(headers)
-	for k := range headers {
-		if strings.EqualFold(k, strings.TrimSpace(name)) {
-			delete(headers, k)
+// sameHeader compares two header names as Replay does, which trims them.
+func sameHeader(a, b string) bool {
+	return strings.EqualFold(strings.TrimSpace(a), strings.TrimSpace(b))
+}
+
+// trimHeaderNames trims the names of headers. A name that is there twice is
+// returned instead: which of the values is sent would be up to map order.
+func trimHeaderNames(headers map[string]string) (map[string]string, string) {
+	out := make(map[string]string, len(headers))
+	for k, v := range headers {
+		k = strings.TrimSpace(k)
+		for have := range out {
+			if sameHeader(have, k) {
+				return nil, k
+			}
+		}
+		out[k] = v
+	}
+	return out, ""
+}
+
+// deleteHeader deletes every line named name in any case and reports whether
+// there was one.
+func deleteHeader(headers *[]traffic.ReplayHeader, name string) bool {
+	before := len(*headers)
+	*headers = slices.DeleteFunc(*headers, func(h traffic.ReplayHeader) bool { return sameHeader(h.Name, name) })
+	return len(*headers) < before
+}
+
+// headerValue returns the last line named name, in any case.
+func headerValue(headers []traffic.ReplayHeader, name string) string {
+	v := ""
+	for _, h := range headers {
+		if sameHeader(h.Name, name) {
+			v = h.Value
 		}
 	}
-	return len(headers) < before
+	return v
+}
+
+// siteURL returns rawURL with the host its request names in the Host header.
+func siteURL(rawURL, host string) string {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || host == "" || strings.EqualFold(u.Host, host) {
+		return rawURL
+	}
+	u.Host = host
+	return u.String()
 }
 
 // sameOrigin reports whether a and b have the same scheme, unless anyScheme,
@@ -698,10 +816,10 @@ func sameOrigin(a, b string, anyScheme bool) bool {
 
 // parseRawRequest extracts method, URL, headers and body from a raw HTTP
 // request as returned by Traffic.Get. The request line carries only the
-// request-URI (/path?query), so the full URL is rebuilt from scheme and the
-// Host header.
-func parseRawRequest(raw, scheme string) (method, reqURL string, headers map[string]string, body []byte) {
-	headers = map[string]string{}
+// request-URI (/path?query), so the full URL is rebuilt from scheme and, over
+// http, host, since the Host header may name another. Otherwise it is rebuilt
+// from the Host header, which an https URL is recorded with.
+func parseRawRequest(raw, scheme, host string) (method, reqURL string, headers []traffic.ReplayHeader, body []byte) {
 	parts := strings.SplitN(raw, "\n\n", 2)
 	head := parts[0]
 	if len(parts) == 2 {
@@ -721,14 +839,17 @@ func parseRawRequest(raw, scheme string) (method, reqURL string, headers map[str
 
 	for _, line := range lines[1:] {
 		if idx := strings.IndexByte(line, ':'); idx > 0 {
-			name := strings.TrimSpace(line[:idx])
-			value := strings.TrimSpace(line[idx+1:])
-			headers[name] = value
+			headers = append(headers, traffic.ReplayHeader{
+				Name:  strings.TrimSpace(line[:idx]),
+				Value: strings.TrimSpace(line[idx+1:]),
+			})
 		}
 	}
 
 	if strings.HasPrefix(reqURL, "/") {
-		host := headers["Host"]
+		if scheme != "http" || host == "" {
+			host = headerValue(headers, "Host")
+		}
 		if host != "" {
 			reqURL = scheme + "://" + host + reqURL
 		}
@@ -852,6 +973,32 @@ func auditTrafficClear(ctx context.Context, auditor AuditEmitter, host string, d
 	if err := auditor.Alert(audit.StreamAgent, a); err != nil {
 		slog.Warn("could not record traffic_clear in the audit log", "host", host, "err", err)
 	}
+}
+
+// binaryPreview matches the description Traffic.Get shows in place of a binary
+// body in the blob store, before its pointer.
+var binaryPreview = regexp.MustCompile(`\n\[binary [^\n]*\]\n…\[truncated\] @blob sha256:[0-9a-f]{64} \(len=\d+\)$`)
+
+// blobPointer matches the pointer Traffic.Get puts after the preview of a body
+// in the blob store: its hash and its length in bytes.
+var blobPointer = regexp.MustCompile(`@blob sha256:([0-9a-f]{64}) \(len=(\d+)\)$`)
+
+// pageText returns up to limit characters of s from the character offset, cut
+// between characters with the bytes kept as they are, the character offset it
+// ends at, and the length of s in characters. An invalid UTF-8 byte counts as
+// one character.
+func pageText(s string, offset, limit int) (seg string, end, total int) {
+	start, stop := len(s), len(s)
+	for i := range s {
+		if total == offset {
+			start = i
+		}
+		if total == offset+limit {
+			stop = i
+		}
+		total++
+	}
+	return s[start:stop], min(offset+limit, total), total
 }
 
 // attributionLine says who the proxy saw send an exchange, empty for one

@@ -21,6 +21,7 @@ const (
 	fakeCatalogEnv = "EVAL_RUNNER_TEST_CATALOG"
 	fakeStreamEnv  = "EVAL_RUNNER_TEST_STREAM"
 	fakeHangEnv    = "EVAL_RUNNER_TEST_HANG"
+	fakeFailEnv    = "EVAL_RUNNER_TEST_STARTUP_FAILURE"
 )
 
 // TestMain lets the test binary stand in for artex-cc (serve --listen) and
@@ -43,6 +44,13 @@ func fakeMain(args []string) {
 			if a == "--listen" && i+1 < len(args) {
 				l, err := net.Listen("tcp", args[i+1])
 				if err != nil {
+					os.Exit(1)
+				}
+				if os.Getenv(fakeFailEnv) == "1" {
+					// Fail after the port opens but before HTTP is ready.
+					if conn, err := l.Accept(); err == nil {
+						conn.Close()
+					}
 					os.Exit(1)
 				}
 				_ = http.Serve(l, http.NotFoundHandler())
@@ -141,6 +149,20 @@ func runFake(t *testing.T, transport string, withIdentity bool) (runConfig, []fa
 	}
 	scorecard, _ := json.Marshal(Scorecard{Runs: runs, Identity: rc.identity})
 	return rc, got, logs.String() + string(scorecard)
+}
+
+func TestStartHTTPServerExitsBeforeServing(t *testing.T) {
+	t.Setenv(fakeEnv, "1")
+	t.Setenv(fakeFailEnv, "1")
+	dir := t.TempDir()
+	_, stop, err := startHTTPServer(runConfig{artexBin: os.Args[0], dataDir: dir, transcriptsDir: dir})
+	if err == nil {
+		stop()
+		t.Fatal("reported ready after a TCP connection without an HTTP response")
+	}
+	if !strings.Contains(err.Error(), "exited during startup") {
+		t.Fatalf("unexpected error: %v", err)
+	}
 }
 
 func TestRunInstancesHTTPIdentity(t *testing.T) {

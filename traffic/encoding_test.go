@@ -178,7 +178,7 @@ func TestDecodedResponse(t *testing.T) {
 		responseView{status: 200, header: http.Header{"Content-Type": {"text/html"}}, body: []byte(compressedPage)},
 		nil,
 	)
-	rows, _, err := tr.Page(t.Context(), PageQuery{Host: "api.example.com", RespMin: -1, RespMax: -1, Sort: "url"}, 0, 10)
+	rows, _, err := tr.Page(t.Context(), PageQuery{Host: "api.example.com", RespMin: -1, RespMax: -1}, 0, 10)
 	if err != nil || len(rows) != 2 {
 		t.Fatalf("Page: %d rows, err=%v; want 2", len(rows), err)
 	}
@@ -220,5 +220,71 @@ func TestDecodeBodyKeepsTextOnBadGzipChecksum(t *testing.T) {
 	out, ok := decodeBody(http.Header{"Content-Encoding": {"gzip"}}, b, maxIndexBody)
 	if !ok || string(out) != compressedPage {
 		t.Fatalf("decodeBody on a bad gzip checksum = (%q, %v), want the decoded text", out, ok)
+	}
+}
+
+// onlyExchange returns the id of the single exchange recorded on api.example.com.
+func onlyExchange(t *testing.T, tr *Traffic) string {
+	t.Helper()
+	rows, _, err := tr.Page(t.Context(), PageQuery{Host: "api.example.com", RespMin: -1, RespMax: -1}, 0, 10)
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("Page: %d rows, err=%v; want 1", len(rows), err)
+	}
+	return rows[0].ID
+}
+
+func TestSearchTextReadsBodiesInTheBlobStore(t *testing.T) {
+	pad := strings.Repeat("a", 300*1024)
+	tr := openTestTraffic(t)
+	u, _ := url.Parse("http://api.example.com/export")
+	tr.recordViews(
+		requestView{method: "POST", url: u, proto: "HTTP/1.1", header: http.Header{"Content-Type": {"text/plain"}}, body: []byte(pad + "request-marker-xyz")},
+		responseView{status: 200, header: http.Header{"Content-Type": {"text/plain"}}, body: []byte(pad + "response-marker-xyz")},
+		nil,
+	)
+	id := onlyExchange(t, tr)
+	if _, resp, _ := tr.Get(id); strings.Contains(resp, "response-marker-xyz") {
+		t.Fatal("Get shows the whole spilled body; the test no longer covers a preview")
+	}
+	req, resp, err := tr.SearchText(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasSuffix(req, pad+"request-marker-xyz") || !strings.HasPrefix(req, "POST /export") {
+		t.Errorf("request text is %d bytes ending %q, want the head and the whole body", len(req), req[max(0, len(req)-40):])
+	}
+	if !strings.HasSuffix(resp, pad+"response-marker-xyz") || !strings.HasPrefix(resp, "HTTP 200") {
+		t.Errorf("response text is %d bytes ending %q, want the head and the whole body", len(resp), resp[max(0, len(resp)-40):])
+	}
+}
+
+func TestSearchTextDecodesAndCapsTheResponse(t *testing.T) {
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	io.WriteString(gz, compressedPage)
+	gz.Close()
+	tr := openTestTraffic(t)
+	recordCompressed(t, tr, "/passwd", "gzip", buf.Bytes())
+	_, resp, err := tr.SearchText(onlyExchange(t, tr))
+	if err != nil || !strings.HasSuffix(resp, "\n"+compressedPage) {
+		t.Fatalf("SearchText(gzip) response = %q, %v; want the decoded body", resp, err)
+	}
+
+	tr = openTestTraffic(t)
+	u, _ := url.Parse("http://api.example.com/huge")
+	tr.recordViews(
+		requestView{method: "GET", url: u, proto: "HTTP/1.1", header: http.Header{}},
+		responseView{status: 200, header: http.Header{"Content-Type": {"text/plain"}}, body: []byte(strings.Repeat("b", maxIndexBody) + "past-the-index")},
+		nil,
+	)
+	_, resp, err = tr.SearchText(onlyExchange(t, tr))
+	if err != nil || strings.Contains(resp, "past-the-index") || !strings.HasSuffix(resp, "\n"+strings.Repeat("b", maxIndexBody)) {
+		t.Fatalf("SearchText of a body over %d bytes: err=%v, ends %q; want it cut where the index cuts it", maxIndexBody, err, resp[max(0, len(resp)-20):])
+	}
+}
+
+func TestSearchTextUnknownID(t *testing.T) {
+	if _, _, err := openTestTraffic(t).SearchText("1-0001"); err == nil {
+		t.Fatal("SearchText of an unknown id returned no error")
 	}
 }

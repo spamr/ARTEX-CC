@@ -46,6 +46,7 @@ egress/            Per-host pacing (ARTEX_NOISE_PROFILE) for proxy traffic and t
 enrich/            DNS and HTTP enrichment logic
 ingest/            Scanner output parsers (nmap, nuclei, httpx, ffuf, masscan)
 redact/            Masks secrets in text and JSON, for ARTEX_MCP_MASK_CREDENTIALS
+internal/atomicfile/ Replaces small files whole, so a full disk cannot cut them
 internal/fsperm/   Restricts files written by earlier versions to their owner
 internal/hostname/ Tells host names from file names in commands, for the scope checks
 wordlists/         ffuf wordlists, installed in /opt/wordlists in the Docker image

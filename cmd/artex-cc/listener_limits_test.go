@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -118,6 +119,46 @@ func TestListenersLimitClients(t *testing.T) {
 			}
 			t.Error("a client that reads no responses kept its connection")
 		})
+	}
+}
+
+// Opening the database migrates it, so a serve that cannot listen must fail
+// before that, or it upgrades the database of the serve that has the port.
+func TestServeOnTakenPortLeavesDatabase(t *testing.T) {
+	taken, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer taken.Close()
+	db, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var opened atomic.Bool
+	go func() {
+		for {
+			conn, err := db.Accept()
+			if err != nil {
+				return
+			}
+			opened.Store(true)
+			conn.Close()
+		}
+	}()
+	env := append(os.Environ(), "ARTEX_PG=postgres://"+db.Addr().String()+"/artex?sslmode=disable")
+	for _, args := range []string{"serve --web", "serve"} {
+		opened.Store(false)
+		out, err := listenerCommand(env, args+" --no-plugins --listen "+taken.Addr().String()+" --data "+t.TempDir()).CombinedOutput()
+		if err == nil {
+			t.Errorf("%s started on a taken port: %s", args, out)
+		}
+		if opened.Load() {
+			t.Errorf("%s opened the database: %s", args, out)
+		}
+		if !strings.Contains(string(out), taken.Addr().String()) {
+			t.Errorf("%s does not name the taken address: %s", args, out)
+		}
 	}
 }
 

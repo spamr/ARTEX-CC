@@ -469,21 +469,24 @@ func TestMergeFindingsMock(t *testing.T) {
 		))
 
 	mock.ExpectExec(`SELECT n.id FROM exploration_nodes n`).
-		WithArgs([]int64{20}).
+		WithArgs([]int64{20, 10}).
 		WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectExec(`SELECT g.id FROM exploration_nodes g`).
-		WithArgs([]int64{20}, RelProves, KindGoal).
+		WithArgs([]int64{20, 10}, RelProves, KindGoal).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectQuery(`SELECT f.id FROM findings f JOIN exploration_nodes n`).
+		WithArgs([]int64{20}).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}))
+	mock.ExpectExec(`UPDATE finding_oob_bindings p SET role`).
+		WithArgs(int64(20), int64(10)).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(`INSERT INTO finding_oob_bindings`).
+		WithArgs(int64(20), int64(10)).
 		WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectExec(`UPDATE finding_traffic_bindings p SET role`).
 		WithArgs(int64(20), int64(10)).
 		WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectExec(`INSERT INTO finding_traffic_bindings`).
-		WithArgs(int64(20), int64(10)).
-		WillReturnResult(sqlmock.NewResult(0, 0))
-	mock.ExpectExec(`UPDATE finding_oob_bindings p SET role`).
-		WithArgs(int64(20), int64(10)).
-		WillReturnResult(sqlmock.NewResult(0, 0))
-	mock.ExpectExec(`INSERT INTO finding_oob_bindings`).
 		WithArgs(int64(20), int64(10)).
 		WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectExec(`UPDATE finding_evidence_bindings b`).
@@ -570,6 +573,15 @@ func TestMergeFindingsRefusesPreLeadCaptureMock(t *testing.T) {
 			nil, false, "", captureTime,
 			"", "", "", "",
 		))
+	mock.ExpectExec(`SELECT n.id FROM exploration_nodes n`).
+		WithArgs([]int64{20, 10}).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(`SELECT g.id FROM exploration_nodes g`).
+		WithArgs([]int64{20, 10}, RelProves, KindGoal).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectQuery(`SELECT f.id FROM findings f JOIN exploration_nodes n`).
+		WithArgs([]int64{20}).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}))
 	mock.ExpectQuery(`(?s)SELECT feb\.finding_id, feb\.evidence_id, c\.started_at.*FROM finding_evidence_bindings feb.*JOIN command_captures c.*c\.started_at < p\.created_at`).
 		WithArgs(int64(10), []int64{20}).
 		WillReturnRows(sqlmock.NewRows([]string{"finding_id", "evidence_id", "started_at"}).

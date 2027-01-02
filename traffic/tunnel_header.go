@@ -48,6 +48,7 @@ func (s *sink) readTunnelHeader(f *mproxy.Flow) {
 		return
 	}
 	r, client := v.(*clientReader), f.ConnContext.ClientConn.Conn
+	r.hosts.end()
 	buf := libBufio(client, "r")
 	if _, err := buf.Peek(1); err != nil { // go-mitmproxy waits for the client too
 		return

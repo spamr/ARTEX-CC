@@ -250,6 +250,8 @@ export interface TrafficPage {
 export interface TrafficDetail extends TrafficExchange {
   request: string
   response: string
+  // The response body is shown decoded from its Content-Encoding.
+  response_decoded?: boolean
 }
 
 // Times are unix milliseconds.
