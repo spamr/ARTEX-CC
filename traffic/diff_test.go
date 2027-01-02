@@ -138,8 +138,10 @@ func TestDiffRequests(t *testing.T) {
 			RequestsSameButLogin, CredentialsDifferent, nil, []string{"header X-Csrf", "header X-Jwt", "header X-Xsrf"}, nil},
 		{"tokens that are no login", diffCase{req: "Cookie: sid=alice; page_token=1; resourceKey=1\nX-Continuation-Token: 1\nX-Resource-Key: 1\nX-Author-Id: 1"},
 			diffCase{req: "Cookie: sid=bob; page_token=2\nX-Continuation-Token: 2\nX-Resource-Key: 1\nX-Author-Id: 2"},
-			RequestsDifferent, CredentialsDifferent, []string{"header X-Author-Id", "header X-Continuation-Token", "cookie page_token", "cookie resourceKey (only in baseline)"}, []string{"cookie sid"}, nil},
-		{"tokens that are no login, alike", diffCase{req: "Cookie: page_token=1\nX-Resource-Key: 1"}, diffCase{req: "Cookie: page_token=1\nX-Resource-Key: 1"}, RequestsSame, CredentialsNone, nil, nil, nil},
+			RequestsDifferent, CredentialsDifferent, []string{"header X-Author-Id", "header X-Continuation-Token", "cookie page_token", "cookie resourceKey (only in baseline)"}, []string{"cookie sid"}, []string{"header X-Resource-Key"}},
+		{"tokens that are no login, alike", diffCase{req: "Cookie: page_token=1\nX-Resource-Key: 1"}, diffCase{req: "Cookie: page_token=1\nX-Resource-Key: 1"}, RequestsSame, CredentialsSame, nil, nil, []string{"header X-Resource-Key", "cookie page_token"}},
+		{"an unknown token in both", diffCase{req: "Circle-Token: T\nIdempotency-Key: 1\nCookie: sid=alice; acme_key=K"}, diffCase{req: "Circle-Token: T\nIdempotency-Key: 1\nCookie: sid=bobby; acme_key=K"},
+			RequestsSameButLogin, CredentialsDifferent, nil, []string{"cookie sid"}, []string{"header Circle-Token", "cookie acme_key"}},
 		{"a token cookie that is a login", diffCase{req: "Cookie: Access_Token=1"}, diffCase{req: "Cookie: Access_Token=2"}, RequestsSameButLogin, CredentialsDifferent, nil, []string{"cookie Access_Token"}, nil},
 		{"body of a request left out", diffCase{req: "Content-Length: 5"}, diffCase{body: "hello"}, RequestsUnknown, CredentialsNone, nil, nil, nil},
 		{"escaped path", diffCase{url: "https://app.test/a%2Fb"}, diffCase{url: "https://app.test/a/b"},
@@ -390,7 +392,8 @@ func TestLoginName(t *testing.T) {
 		true: "authorization proxy-authorization x-api-key x-auth-token x-access-token x-csrf-token x-xsrf-token csrftoken private-token x-amz-security-token x-token token sid x-sid " +
 			"x-goog-api-key x-mbx-apikey x-shopify-access-token x-vault-token ocp-apim-subscription-key x-functions-key x-auth-email x-client-secret " +
 			"x-session-id authorisation x-authenticated-user x-metabase-session requestverificationtoken request-verification-token __requestverificationtoken " +
-			"__host-token __secure-next-auth.session-token connect.sid phpsessid access_token remember_user_token meteor_login_token sb-abc-auth-token",
+			"__host-token __secure-next-auth.session-token connect.sid phpsessid access_token remember_user_token meteor_login_token sb-abc-auth-token " +
+			"ltpatoken ltpatoken2 cftoken sso_token x-consul-token job-token cognitoidentityserviceprovider.4abc.alice.idtoken cognitoidentityserviceprovider.4abc.alice.accesstoken",
 		false: "x-application-key x-continuation-token x-resource-key x-page-token x-next-token x-sync-token x-partition-key x-device-token x-client-token x-public-key x-acme-token x-account-sid " +
 			"x-author x-author-id x-author-token x-authority idempotency-key x-cache-key page_token pagetoken resource_key x-key key accept lang x-user-id",
 	} {
@@ -416,6 +419,8 @@ func TestDiffSharedLogins(t *testing.T) {
 		{"a cookie twice in both", diffCase{req: "Cookie: sid=alice; sid=bobby"}, diffCase{req: "Cookie: sid=bobby; sid=alice"}, []string{"cookie sid"}},
 		{"moved to a cookie", diffCase{req: "Authorization: Bearer " + token}, diffCase{req: "Cookie: token=" + token}, []string{"header Authorization (baseline) and cookie token (comparison)"}},
 		{"moved to a cookie of any name", diffCase{req: "Cookie: acme=" + token}, diffCase{req: "Authorization: DPoP  " + token}, []string{"cookie acme (baseline) and header Authorization (comparison)"}},
+		{"moved to an unknown token", diffCase{req: "Authorization: Bearer " + token}, diffCase{req: "Cookie: acme_token=" + token}, []string{"header Authorization (baseline) and cookie acme_token (comparison)"}},
+		{"moved from an unknown token", diffCase{req: "Circle-Token: " + token}, diffCase{req: "Authorization: Bearer " + token}, []string{"header Circle-Token (baseline) and header Authorization (comparison)"}},
 		{"quoted and escaped", diffCase{req: "X-Api-Key: " + token}, diffCase{req: `Cookie: acme="Bearer%20` + url.QueryEscape(token) + `"`}, []string{"header X-Api-Key (baseline) and cookie acme (comparison)"}},
 		{"moved to the query", diffCase{req: "Authorization: " + token}, diffCase{url: query("&access_token=" + url.QueryEscape(token))}, []string{"header Authorization (baseline) and query parameter access_token (comparison)"}},
 		{"without its scheme", diffCase{req: "Authorization: Bearer " + token}, diffCase{req: "Authorization: " + token}, []string{"header Authorization"}},
@@ -425,6 +430,7 @@ func TestDiffSharedLogins(t *testing.T) {
 		{"two accounts", diffCase{req: "Authorization: Bearer " + token}, diffCase{req: "Authorization: Bearer " + other}, nil},
 		{"no login", diffCase{req: "Authorization: Bearer " + token}, diffCase{}, nil},
 		{"what credentials_same names", diffCase{req: "Cookie: sid=alice; tenant=acme-corp; AWSALB=" + token}, diffCase{req: "Cookie: sid=bobby; tenant=acme-corp; AWSALB=" + token}, nil},
+		{"next page", diffCase{req: "X-Page-Token: " + token}, diffCase{req: "Cookie: page_token=" + token}, nil},
 		{"load balancer", diffCase{req: "Cookie: sid=alice; AWSALB=" + token}, diffCase{req: "Cookie: sid=bobby; AWSALBCORS=" + token}, nil},
 		{"tenant and locale", diffCase{req: "Cookie: sid=alice; tenant=acme-corp; lang=en-US; lang=de-DE"}, diffCase{req: "Cookie: sid=bobby; org=acme-corp; lang=en-US"}, nil},
 		{"CSRF token", diffCase{req: "X-CSRF-Token: " + token}, diffCase{req: "Cookie: csrftoken=" + token}, nil},
