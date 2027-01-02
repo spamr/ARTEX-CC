@@ -296,12 +296,7 @@ func TestSOCKS5Refusals(t *testing.T) {
 }
 
 func TestSOCKS5DialFailureAudited(t *testing.T) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	closed := ln.Addr().String()
-	ln.Close()
+	closed := refusedAddr(t)
 	tr := openTestTraffic(t)
 	rec := &streamRecorder{}
 	tr.SetAudit(rec)

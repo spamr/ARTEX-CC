@@ -103,11 +103,16 @@ func (a *API) handleTrafficDetail(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "exchange not found")
 		return
 	}
+	head, dec, decoded := a.traffic.DecodedResponse(id)
+	if decoded {
+		resp = head + "\n" + string(dec)
+	}
 	writeJSON(w, http.StatusOK, struct {
 		traffic.ExchangeMeta
-		Request  string `json:"request"`
-		Response string `json:"response"`
-	}{meta, req, resp})
+		Request         string `json:"request"`
+		Response        string `json:"response"`
+		ResponseDecoded bool   `json:"response_decoded,omitempty"`
+	}{meta, req, resp, decoded})
 }
 
 func (a *API) handleTCPStreams(w http.ResponseWriter, r *http.Request) {
