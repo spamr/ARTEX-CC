@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+
+	"github.com/SREsAreHumanToo/ARTEX-CC/tools"
 )
 
 const commandOutputPreview = 200
@@ -66,7 +68,7 @@ func (a *API) scanCommands() ([]CommandEntry, error) {
 			}
 			if res, ok := results[ev.ToolID]; ok {
 				entry.IsError = res.IsError
-				entry.OutputPreview = truncateRunes(res.Text, commandOutputPreview)
+				entry.OutputPreview = truncateRunes(tools.UnframeTargetData(res.Text), commandOutputPreview)
 			}
 			out = append(out, entry)
 		}

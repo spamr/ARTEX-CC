@@ -15,6 +15,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/SREsAreHumanToo/ARTEX-CC/internal/atomicfile"
 	"github.com/SREsAreHumanToo/ARTEX-CC/store"
 )
 
@@ -228,8 +229,6 @@ func (s *ClaudeAccounts) save(a ClaudeAccount) error {
 	return writeFileAtomic(filepath.Join(s.Dir(a.ID), claudeAccountMetaFile), data)
 }
 
-const tempSuffix = ".tmp-"
-
 // writeFileAtomic writes path 0600 through a temporary file in its directory.
 func writeFileAtomic(path string, data []byte) error {
 	return replaceFile(path, data, nil)
@@ -238,21 +237,8 @@ func writeFileAtomic(path string, data []byte) error {
 // replaceFile is writeFileAtomic keeping the mode and owner of old, the file
 // it replaces, when that is not nil.
 func replaceFile(path string, data []byte, old os.FileInfo) error {
-	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+tempSuffix+"*")
+	tmp, err := atomicfile.Temp(path, data, old)
 	if err != nil {
-		return err
-	}
-	_, err = f.Write(data)
-	if err == nil && old != nil {
-		err = keepModeAndOwner(f, old)
-	}
-	if err != nil {
-		f.Close()
-		os.Remove(f.Name()) //nolint:gosec // the temporary file created above
-		return err
-	}
-	if err := f.Close(); err != nil {
-		os.Remove(f.Name()) //nolint:gosec // the temporary file created above
 		return err
 	}
 	if old != nil {
@@ -261,12 +247,12 @@ func replaceFile(path string, data []byte, old os.FileInfo) error {
 			err = errors.New("it changed meanwhile; run the command again")
 		}
 		if err != nil {
-			os.Remove(f.Name()) //nolint:gosec // the temporary file created above
+			os.Remove(tmp) //nolint:gosec // the temporary file created above
 			return err
 		}
 	}
-	if err := os.Rename(f.Name(), path); err != nil { //nolint:gosec // path is in an account directory with a validated id
-		os.Remove(f.Name()) //nolint:gosec // the temporary file created above
+	if err := os.Rename(tmp, path); err != nil { //nolint:gosec // path is in an account directory with a validated id
+		os.Remove(tmp) //nolint:gosec // the temporary file created above
 		return err
 	}
 	return nil
@@ -395,7 +381,7 @@ func (s *ClaudeAccounts) removeKeyLeftovers(id string) error {
 		return err
 	}
 	for _, e := range entries {
-		if strings.HasPrefix(e.Name(), claudeAccountKeyFile+tempSuffix) {
+		if strings.HasPrefix(e.Name(), claudeAccountKeyFile+atomicfile.TempSuffix) {
 			if err := os.Remove(filepath.Join(s.Dir(id), e.Name())); err != nil { //nolint:gosec // id matched claudeAccountIDRe
 				return err
 			}

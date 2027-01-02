@@ -849,7 +849,9 @@ func (s *Store) mergeFindings(ctx context.Context, taskID, primaryID int64, seco
 			merging = append(merging, secID)
 		}
 	}
-	if err := lockProofNodesTx(ctx, tx, merging); err != nil {
+	// The primary's node too: it takes the goal proofs and a location below, and
+	// a ProveGoal that cites it holds it while it waits for a goal.
+	if err := lockProofNodesTx(ctx, tx, append(slices.Clone(merging), rootID)); err != nil {
 		return nil, err
 	}
 	// What a finding superseded by a reopen proved has to be shown again, so it

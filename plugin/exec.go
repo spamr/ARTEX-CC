@@ -10,6 +10,8 @@ import (
 	"os/exec"
 	"strings"
 	"time"
+
+	"github.com/SREsAreHumanToo/ARTEX-CC/tools"
 )
 
 // DefaultTimeout is the per-invocation timeout for plugin execution.
@@ -119,14 +121,14 @@ func Exec(ctx context.Context, path string, inv Invocation, timeout time.Duratio
 	}
 	if err != nil {
 		if stderrText := stderr.String(); stderrText != "" {
-			return Result{}, fmt.Errorf("plugin %s failed: %w\nstderr: %s", path, err, stderrText)
+			return Result{}, fmt.Errorf("plugin %s failed: %w\nstderr: %s", path, err, tools.FrameTargetData(stderrText))
 		}
 		return Result{}, fmt.Errorf("plugin %s failed: %w", path, err)
 	}
 
 	var result Result
 	if err := json.Unmarshal(stdout, &result); err != nil {
-		return Result{}, fmt.Errorf("parsing plugin output from %s: %w\nraw: %s", path, err, quoteOutput(stdout))
+		return Result{}, fmt.Errorf("parsing plugin output from %s: %w\nraw: %s", path, err, tools.FrameTargetData(quoteOutput(stdout)))
 	}
 	return result, nil
 }
