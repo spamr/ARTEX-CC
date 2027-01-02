@@ -93,8 +93,8 @@ func makeTrafficSearch(t *traffic.Traffic) Tool {
 			"body_contains": str("full-text body search (min 3 chars; optional)"),
 			"identity":      str("proxy attribution tag label substring, e.g. chat/ (optional; tags are claimed by the client)"),
 			"kind":          enm([]string{"http", "tcp"}, "http for exchanges (default) or tcp for raw TCP streams"),
-			"since":         str("only streams started at or after this RFC 3339 time (optional; kind tcp only)"),
-			"until":         str("only streams started before this RFC 3339 time (optional; kind tcp only)"),
+			"since":         str("only exchanges recorded, or streams started, at or after this RFC 3339 time (optional)"),
+			"until":         str("only exchanges recorded, or streams started, before this RFC 3339 time (optional)"),
 			"limit":         intp("results per page, default 3, max 10"),
 			"page":          intp("0-based page number for pagination"),
 		}, "host"),
@@ -122,27 +122,20 @@ func makeTrafficSearch(t *traffic.Traffic) Tool {
 			if a.Limit > 10 {
 				a.Limit = 10
 			}
+			since, until, err := traffic.ParseTimes(a.Since, a.Until)
+			if err != nil {
+				return errResult(err.Error()), nil
+			}
 			switch a.Kind {
 			case "tcp":
 				if a.Query != "" || a.BodyContains != "" {
 					return errResult("query and body_contains search exchanges; find a TCP stream by host, identity, since and until, then read it with traffic_get"), nil
-				}
-				since, err := parseStreamTime("since", a.Since)
-				if err != nil {
-					return errResult(err.Error()), nil
-				}
-				until, err := parseStreamTime("until", a.Until)
-				if err != nil {
-					return errResult(err.Error()), nil
 				}
 				return searchTCPStreams(t, traffic.RawTCPFilter{
 					Host: a.Host, Identity: a.Identity, Since: since, Until: until,
 					Limit: a.Limit, Offset: max(a.Page, 0) * a.Limit,
 				})
 			case "", "http":
-				if a.Since != "" || a.Until != "" {
-					return errResult("since and until filter TCP streams; pass kind tcp with them"), nil
-				}
 			default:
 				return errResult(fmt.Sprintf("kind %q is not valid (use http or tcp)", a.Kind)), nil
 			}
@@ -153,6 +146,8 @@ func makeTrafficSearch(t *traffic.Traffic) Tool {
 				Identity: a.Identity,
 				RespMin:  -1,
 				RespMax:  -1,
+				Since:    since,
+				Until:    until,
 				Agent:    true,
 			}, a.Page, a.Limit)
 			if err != nil {
