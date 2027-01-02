@@ -148,6 +148,9 @@ func readDiffExchange(e EvidenceExchange) (diffExchange, error) {
 	if x.request, err = readDiffBody(e.Request, e.ReqLen, e.ReqHash); err != nil {
 		return x, err
 	}
+	if e.Status == http.StatusSwitchingProtocols && e.ReqLen > 0 {
+		x.request.gap = isStream // ReqLen counts the messages of the client
+	}
 	if x.response, err = readDiffBody(e.Response, e.RespLen, e.RespHash); err != nil {
 		return x, err
 	}
@@ -194,8 +197,9 @@ func readDiffBody(r io.Reader, size int64, hash string) (diffBody, error) {
 }
 
 const (
-	noBody  = "the record does not have the body that its Content-Length announces"
-	cutBody = "its compressed body is damaged or cut"
+	noBody   = "the record does not have the body that its Content-Length announces"
+	cutBody  = "its compressed body is damaged or cut"
+	isStream = "it is a stream; read both with traffic_messages"
 )
 
 // announcesBody reports whether the headers of a message give a length above 0.
@@ -549,7 +553,7 @@ func (x *diffExchange) openResponse(encoding string) (gap string) {
 	case x.Status == 0:
 		return "no answer is recorded"
 	case x.streams():
-		return "it is a stream; read both with traffic_messages"
+		return isStream
 	case r.gap != "":
 		return r.gap
 	case x.Status == http.StatusPartialContent:

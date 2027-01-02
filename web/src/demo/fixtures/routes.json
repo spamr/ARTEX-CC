@@ -2173,7 +2173,7 @@
   },
   {
    "name": "merge_findings",
-   "description": "Merge two or more findings into a single primary finding. Evidence, bound traffic, bound callbacks, bound captures and assets from secondary findings are folded into the primary: traffic and callback bindings are copied and capture bindings move, since one capture backs one finding. A merge into a scanner lead is refused if any secondary holds a capture that started before the lead was imported; use that finding as primary_id instead. So is one that would leave a met goal resting on a scanner lead with nothing bound as proof or verification. Secondary findings are marked as duplicates with a pointer to the primary. If primary_id was already merged, the merge goes to the live finding it now points to: the result's id is that finding and requested_primary_id is the one you passed. Secondaries that are already merged or dismissed are left alone and listed in skipped with a reason.",
+   "description": "Merge two or more findings into a single primary finding. Evidence, bound traffic, bound callbacks, bound captures and assets from secondary findings are folded into the primary: traffic and callback bindings are copied and capture bindings move, since one capture backs one finding. A merge into a scanner lead is refused if any secondary not marked superseded_by_reopen holds a capture that started before the lead was imported; use that finding as primary_id instead. So is one that would leave a met goal resting on a scanner lead with nothing bound as proof or verification. A secondary marked superseded_by_reopen gives the primary none of its goal proofs, and a scanner lead none of its traffic and captures. Secondary findings are marked as duplicates with a pointer to the primary. If primary_id was already merged, the merge goes to the live finding it now points to: the result's id is that finding and requested_primary_id is the one you passed. Secondaries that are already merged or dismissed are left alone and listed in skipped with a reason.",
    "read_only": false,
    "category": "findings",
    "schema": {
@@ -3185,7 +3185,7 @@
   },
   {
    "name": "traffic_search",
-   "description": "Query the target traffic the recording proxy has captured (host is required; accepts a bare host, host:port, or full URL, optionally filtered further by URL substring or body keyword). When a port is specified, only that service's traffic is returned, avoiding cross-talk between different ports on the same IP. body_contains runs a full-text search over the captured request/response headers and bodies, supporting any substring including Chinese (at least 3 characters). query and body_contains take at most 10000 characters each. Returns only an ultra-light index (id/method/url/status/resp_len) with no response content; once results are non-empty, use traffic_get to verify the request/response of each one, then hand the IDs that actually support the current vulnerability to bind_finding_traffic. kind tcp lists the raw TCP streams the SOCKS5 listener recorded instead (id/host/port/started_at/duration/bytes each way), each once its connection has closed, by host, port, identity and time; their content is not searchable. tcp_streams in a result counts the streams on that host. Returns 3 by default, at most 10 per page; use page to paginate when there are more results.",
+   "description": "Query the target traffic the recording proxy has captured (host is required; accepts a bare host, host:port, or full URL, optionally filtered further by URL substring or body keyword). When a port is specified, only that service's traffic is returned, avoiding cross-talk between different ports on the same IP. body_contains runs a full-text search over the captured request/response headers and bodies, supporting any substring including Chinese (at least 3 characters). query and body_contains take at most 10000 characters each. since and until filter by time; an exchange's is the second its response was complete, or a WebSocket or event stream opened. Returns only an ultra-light index (id/method/url/status/resp_len) with no response content; once results are non-empty, use traffic_get to verify the request/response of each one, then hand the IDs that actually support the current vulnerability to bind_finding_traffic. kind tcp lists the raw TCP streams the SOCKS5 listener recorded instead (id/host/port/started_at/duration/bytes each way), each once its connection has closed, by host, port, identity and time; their content is not searchable. tcp_streams in a result counts the streams on that host. Returns 3 by default, at most 10 per page; use page to paginate when there are more results.",
    "read_only": true,
    "category": "traffic",
    "schema": {
@@ -3223,11 +3223,11 @@
       "type": "string"
      },
      "since": {
-      "description": "only streams started at or after this RFC 3339 time (optional; kind tcp only)",
+      "description": "only exchanges recorded, or streams started, at or after this RFC 3339 time (optional)",
       "type": "string"
      },
      "until": {
-      "description": "only streams started before this RFC 3339 time (optional; kind tcp only)",
+      "description": "only exchanges recorded, or streams started, before this RFC 3339 time (optional)",
       "type": "string"
      }
     },
