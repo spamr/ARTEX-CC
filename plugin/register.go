@@ -78,17 +78,22 @@ func makeHandler(serveCtx context.Context, registry *tools.Registry, binPath, to
 		for _, c := range result.Content {
 			parts = append(parts, c.Text)
 		}
+		var summary string
 		if !result.IsError {
 			pctx, cancel := context.WithTimeout(ctx, PersistTimeout)
 			defer cancel()
-			if summary := persistResults(pctx, target, result); summary != "" {
-				parts = append(parts, summary)
+			var notes []string
+			summary, notes = persistResults(pctx, target, result)
+			parts = append(parts, notes...) // framed too, since they quote the items
+		}
+		content := strings.Join(parts, "\n")
+		if content != "" {
+			content = tools.FrameTargetData(content)
+			if summary != "" {
+				content += "\n"
 			}
 		}
-		return tools.Result{
-			Content: strings.Join(parts, "\n"),
-			IsError: result.IsError,
-		}, nil
+		return tools.Result{Content: content + summary, IsError: result.IsError}, nil
 	}
 }
 
@@ -103,18 +108,18 @@ const (
 
 // persistResults writes a plugin's structured output through the same tools
 // the model would call, so scope checks and validation apply unchanged.
-// Items go one at a time so a bad item never blocks the rest.
-func persistResults(ctx context.Context, registry *tools.Registry, r Result) string {
+// Items go one at a time so a bad item never blocks the rest. The summary holds
+// none of the plugin's text; notes has a line for each skipped or failed item.
+func persistResults(ctx context.Context, registry *tools.Registry, r Result) (summary string, notes []string) {
 	total := len(r.Assets) + len(r.Facts) + len(r.Findings)
 	if total == 0 {
-		return ""
+		return "", nil
 	}
 	if total > MaxResultItems {
-		return fmt.Sprintf("persisted nothing: result has %d structured items, max %d", total, MaxResultItems)
+		return fmt.Sprintf("persisted nothing: result has %d structured items, max %d", total, MaxResultItems), nil
 	}
 
 	var assets, facts, findings, outOfScope, attempted int
-	var notes []string
 
 	for i, a := range r.Assets {
 		if ctx.Err() != nil {
@@ -184,7 +189,7 @@ func persistResults(ctx context.Context, registry *tools.Registry, r Result) str
 		}
 	}
 
-	summary := fmt.Sprintf("inserted %s, %s, %s", plural(assets, "asset"), plural(facts, "fact"), plural(findings, "finding"))
+	summary = fmt.Sprintf("inserted %s, %s, %s", plural(assets, "asset"), plural(facts, "fact"), plural(findings, "finding"))
 	if outOfScope > 0 {
 		summary += fmt.Sprintf("; skipped %d out of scope", outOfScope)
 	}
@@ -194,7 +199,7 @@ func persistResults(ctx context.Context, registry *tools.Registry, r Result) str
 	if len(notes) > MaxProblemLines {
 		notes = append(notes[:MaxProblemLines], fmt.Sprintf("... and %d more problems", len(notes)-MaxProblemLines))
 	}
-	return strings.Join(append([]string{summary}, notes...), "\n")
+	return summary, notes
 }
 
 func runTool(ctx context.Context, registry *tools.Registry, name string, input any) (tools.Result, error) {

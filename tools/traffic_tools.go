@@ -250,7 +250,7 @@ func makeTrafficGet(t *traffic.Traffic) Tool {
 			if rewritten {
 				fmt.Fprintf(&sb, "REWRITTEN by rule ids %v\n\n", ruleIDs)
 			}
-			sb.WriteString(frameTargetData("--- REQUEST ---\n" + req + "\n\n" + respTitle + "\n" + resp))
+			sb.WriteString(FrameTargetData("--- REQUEST ---\n" + req + "\n\n" + respTitle + "\n" + resp))
 			return textResult(sb.String()), nil
 		},
 	}
@@ -424,12 +424,9 @@ func makeTrafficReplay(t *traffic.Traffic, store Store, taskID int64) Tool {
 				return errResult("read exchange: " + err.Error()), nil
 			}
 			if a.ModifyBody == nil {
-				cut, _, err := t.UnstoredBodies(a.ID)
-				if err != nil {
-					return errResult("read exchange: " + err.Error()), nil
-				}
-				if cut {
-					return errResult("replay not sent: only the start of this request's body was recorded, since storing all of it failed; give the whole body in modify_body"), nil
+				// What Get returns is for reading: a large body is cut in it.
+				if req, err = t.WholeRequest(a.ID); err != nil {
+					return errResult("replay not sent: " + err.Error() + "; to send another body, give it in modify_body"), nil
 				}
 			}
 			scheme, host, err := t.RecordedOrigin(a.ID)
