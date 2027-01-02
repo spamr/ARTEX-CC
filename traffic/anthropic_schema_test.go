@@ -1,7 +1,6 @@
 package traffic
 
 import (
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -26,12 +25,7 @@ func TestModelRequestEventsMatchSchema(t *testing.T) {
 	}))
 	t.Cleanup(api.Close)
 	apiURL, _ := url.Parse(api.URL)
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	dead := ln.Addr().String()
-	ln.Close()
+	dead := refusedAddr(t)
 
 	tr := startProxy(t)
 	data := t.TempDir()

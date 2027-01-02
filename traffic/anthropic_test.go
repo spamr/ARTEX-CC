@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -488,12 +487,7 @@ func TestAnthropicSSE(t *testing.T) {
 
 // A request that never gets a response is a failed model_request.
 func TestAnthropicTransportError(t *testing.T) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	addr := ln.Addr().String()
-	ln.Close()
+	addr := refusedAddr(t)
 	tr, data, log := anthropicSetup(t, addr, false)
 	if res, err := proxyClient(t, tr).Do(anthropicRequest(t, "http://"+addr, false)); err == nil {
 		res.Body.Close()
