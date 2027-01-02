@@ -5,7 +5,9 @@
 package shortwrite
 
 import (
+	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"testing"
 )
@@ -18,6 +20,10 @@ import (
 func Limit(t *testing.T, n int64) (restore func()) {
 	t.Helper()
 	t.Setenv("ARTEX_TEST_FILE_LIMIT", "on") // panics in a parallel test
+	// go test logs the files and variables a test looks at, through a 4 KiB
+	// buffer, and fails the package when it cannot write that log. An entry this
+	// long leaves the buffer empty, so nothing is written while the limit holds.
+	os.Getenv(strings.Repeat("x", 1<<14))
 	signal.Ignore(syscall.SIGXFSZ)
 	var old syscall.Rlimit
 	if err := syscall.Getrlimit(syscall.RLIMIT_FSIZE, &old); err != nil {
