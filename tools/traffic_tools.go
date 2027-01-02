@@ -390,7 +390,7 @@ func makeTrafficReplay(t *traffic.Traffic, store Store, taskID int64) Tool {
 			"The overrides are recorded as text the agent wrote, so a target reflecting them cannot verify a fact with bind_fact_evidence.",
 		Schema: obj(map[string]any{
 			"id":             str("exchange id to replay"),
-			"modify_headers": map[string]any{"type": "object", "description": "header overrides: {name: value} to set, {name: \"\"} to remove; names match in any case, and one named twice is refused. Over http a Host is sent as given, to the host of the URL, as for a virtual host, and has to be in scope too; over https one that differs from the URL's host is refused", "additionalProperties": map[string]any{"type": "string"}},
+			"modify_headers": map[string]any{"type": "object", "description": "header overrides: {name: value} to set, {name: \"\"} to remove; names match in any case, and one named twice is refused. A Host is sent as given, to the host of the URL, as for a virtual host, and has to be in scope too", "additionalProperties": map[string]any{"type": "string"}},
 			"modify_url":     str("override the request URL (optional): an absolute http or https URL in scope. When its scheme, host or port differs from the recorded one, the recorded Host is replaced by the URL's host unless modify_headers sets one. Then, and when modify_headers changes the Host, the recorded Cookie, Authorization and Proxy-Authorization headers are left out unless modify_headers sets them, and dropped_headers in the result names them; the other recorded headers are sent as they are"),
 			"modify_method":  str("override the HTTP method (optional)"),
 			"modify_body":    str("override the request body (optional)"),
@@ -757,9 +757,9 @@ func sameOrigin(a, b string, anyScheme bool) bool {
 
 // parseRawRequest extracts method, URL, headers and body from a raw HTTP
 // request as returned by Traffic.Get. The request line carries only the
-// request-URI (/path?query), so the full URL is rebuilt from scheme and, over
-// http, host, since the Host header may name another. Otherwise it is rebuilt
-// from the Host header, which an https URL is recorded with.
+// request-URI (/path?query), so the full URL is rebuilt from scheme and host,
+// those of the recorded URL, since the Host header may name another. The header
+// is used only when host is empty.
 func parseRawRequest(raw, scheme, host string) (method, reqURL string, headers map[string]string, body []byte) {
 	headers = map[string]string{}
 	parts := strings.SplitN(raw, "\n\n", 2)
@@ -788,9 +788,7 @@ func parseRawRequest(raw, scheme, host string) (method, reqURL string, headers m
 	}
 
 	if strings.HasPrefix(reqURL, "/") {
-		if scheme != "http" || host == "" {
-			host = headers["Host"]
-		}
+		host = cmp.Or(host, headers["Host"])
 		if host != "" {
 			reqURL = scheme + "://" + host + reqURL
 		}

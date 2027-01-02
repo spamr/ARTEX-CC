@@ -327,15 +327,13 @@ func unresolvedMessage(host string, err error) string {
 	return fmt.Sprintf("ARTEX recording proxy could not resolve %s: %v.", host, err)
 }
 
-// refuseRequest answers f with 403 when its destination is refused, or 502
-// when it cannot be resolved, and reports whether it did.
-func (t *Traffic) refuseRequest(f *mproxy.Flow) bool {
-	u := f.Request.URL
+// refuseRequest answers f, which is sent to host:port, with 403 when that is
+// refused, or 502 when it cannot be resolved, and reports whether it did.
+func (t *Traffic) refuseRequest(f *mproxy.Flow, host string, port int) bool {
 	ctx := context.Background()
 	if raw := f.Request.Raw(); raw != nil {
 		ctx = raw.Context()
 	}
-	host, port := u.Hostname(), portOf(u)
 	why, addr, err := t.refusal(ctx, host, port)
 	var status int
 	var msg string

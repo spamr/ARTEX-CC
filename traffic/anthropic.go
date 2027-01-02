@@ -366,6 +366,8 @@ type anthropicExchange struct {
 	start      time.Time
 	method     string
 	url        *url.URL
+	host       string // where it was sent, which url does not say when a tunnel's request names another Host
+	port       int
 	reqHeader  http.Header
 	reqBody    []byte
 	status     int
@@ -378,14 +380,15 @@ type anthropicExchange struct {
 	result     modelResult
 }
 
-func requestExchange(f *mproxy.Flow) anthropicExchange {
-	return anthropicExchange{start: f.StartTime, method: f.Request.Method, url: f.Request.URL, reqHeader: f.Request.Header, reqBody: f.Request.Body}
+func (t *Traffic) requestExchange(f *mproxy.Flow) anthropicExchange {
+	x := anthropicExchange{start: f.StartTime, method: f.Request.Method, url: f.Request.URL, reqHeader: f.Request.Header, reqBody: f.Request.Body, attr: t.attributionOf(f)}
+	x.host, x.port, _ = t.destination(f)
+	return x
 }
 
 // recordAnthropic records an exchange the Response hook saw whole.
 func (t *Traffic) recordAnthropic(f *mproxy.Flow) {
-	x := requestExchange(f)
-	x.attr = t.attributionOf(f)
+	x := t.requestExchange(f)
 	x.status, x.respHeader = f.Response.StatusCode, f.Response.Header
 	x.respBody, x.respSize = f.Response.Body, len(f.Response.Body)
 	if dec, ok := decodeBody(x.respHeader, x.respBody, maxIndexBody); ok {
@@ -399,8 +402,7 @@ func (t *Traffic) recordAnthropic(f *mproxy.Flow) {
 // stream ends. What the audit event needs is read from each event as it
 // arrives; only the text of the events is kept, and only when bodies are.
 func (t *Traffic) tapAnthropicSSE(f *mproxy.Flow, in io.Reader) io.Reader {
-	x := requestExchange(f)
-	x.attr = t.attributionOf(f)
+	x := t.requestExchange(f)
 	x.status, x.respHeader = f.Response.StatusCode, f.Response.Header
 	parser := newSSEParser(maxStreamBytes, t.anthropicBodies())
 	add := func(events []sseEvent) {
@@ -435,8 +437,7 @@ func (t *Traffic) failAnthropic(f *mproxy.Flow, err error) {
 	if f.Request == nil {
 		return
 	}
-	x := requestExchange(f)
-	x.attr = t.attributionOf(f)
+	x := t.requestExchange(f)
 	x.transport = err
 	x.respSize = -1
 	t.writeAnthropic(x)
@@ -481,7 +482,7 @@ func (a *anthropicStream) event(id string, x anthropicExchange, now time.Time) a
 		attrs["url.full"] = full
 		attrs["url.scheme"] = u.Scheme
 		attrs["url.template"] = redactedPath(u.EscapedPath())
-		serverAttrs(attrs, u.Hostname(), portOf(u))
+		serverAttrs(attrs, x.host, x.port)
 		if x.method == http.MethodPost && strings.HasSuffix(u.Path, "/v1/messages") {
 			attrs["gen_ai.operation.name"] = "chat"
 		}

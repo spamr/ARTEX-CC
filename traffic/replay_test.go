@@ -91,7 +91,7 @@ func TestReplayValidation(t *testing.T) {
 		{"body_too_large", ReplayRequest{Method: "POST", URL: "https://x.test/", Body: make([]byte, maxReplayBody+1)}, "too large"},
 		{"too_many_headers", ReplayRequest{Method: "GET", URL: "https://x.test/", Headers: makeHeaders(maxReplayHeaders + 1)}, "over the limit"},
 		{"upgrade_header", ReplayRequest{Method: "GET", URL: "https://x.test/", Headers: []ReplayHeader{{Name: "Upgrade", Value: "websocket"}}}, "Upgrade"},
-		{"host_mismatch", ReplayRequest{Method: "GET", URL: "https://x.test/", Headers: []ReplayHeader{{Name: "Host", Value: "y.test"}}}, "differs from the URL host"},
+		{"invalid_host", ReplayRequest{Method: "GET", URL: "https://x.test/", Headers: []ReplayHeader{{Name: "Host", Value: "y/test"}}}, "not a valid Host"},
 		{"invalid_header_name", ReplayRequest{Method: "GET", URL: "https://x.test/", Headers: []ReplayHeader{{Name: "Bad Header", Value: "v"}}}, "invalid header name"},
 		{"header_newline", ReplayRequest{Method: "GET", URL: "https://x.test/", Headers: []ReplayHeader{{Name: "X-Ok", Value: "a\nb"}}}, "line break"},
 	}
@@ -126,23 +126,5 @@ func TestReplayDroppedKeys(t *testing.T) {
 		if !replayDropped[key] {
 			t.Errorf("replayDropped missing %q", key)
 		}
-	}
-}
-
-func TestReplayHostMatchOK(t *testing.T) {
-	t.Parallel()
-	tr := openTestTraffic(t)
-	ctx := context.Background()
-
-	// Host matching the URL host should pass the Host validation and fail later
-	// (at replayClient) since there is no real proxy.
-	_, err := tr.Replay(ctx, ReplayRequest{
-		Method:  "GET",
-		URL:     "https://example.test:443/",
-		Headers: []ReplayHeader{{Name: "Host", Value: "example.test:443"}},
-	})
-	// The error should NOT be about Host mismatch; it should be about the proxy.
-	if err != nil && strings.Contains(err.Error(), "differs from the URL host") {
-		t.Fatalf("matching Host should not cause mismatch error: %v", err)
 	}
 }

@@ -397,7 +397,7 @@ func (t *Traffic) tunnelConnect(f *mproxy.Flow) string {
 
 func sameAuthority(hostport, host string, port int) bool {
 	h, p, err := net.SplitHostPort(hostport)
-	if err != nil || p != strconv.Itoa(port) {
+	if n, perr := strconv.Atoi(p); err != nil || perr != nil || n != port {
 		return false
 	}
 	return strings.EqualFold(strings.TrimSuffix(h, "."), strings.TrimSuffix(host, "."))

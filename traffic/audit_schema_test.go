@@ -67,6 +67,7 @@ func TestHTTPEventsMatchSchema(t *testing.T) {
 	schematest.ReadLines(t, path, 1)
 
 	req, _ = http.NewRequest(http.MethodPost, target.URL+"/api/users/12345?token=s3cret", strings.NewReader(`{"name":"x"}`))
+	req.Host, req.URL.Opaque = "admin.example.test", "//"+u.Host+req.URL.Path // or net/http asks the proxy for that host
 	req.Header.Set("User-Agent", "audit-fixture/1")
 	res, err = client.Do(req)
 	if err != nil {

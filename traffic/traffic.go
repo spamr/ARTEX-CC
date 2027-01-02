@@ -1070,7 +1070,7 @@ func (t *Traffic) recordViews(rq requestView, rs responseView, lines []rewrite.T
 	if rq.unavailable {
 		reqSize = -1
 	}
-	t.emitHTTP(exchangeEvent{id: id, method: rq.method, url: rq.url, header: rq.header, reqSize: reqSize,
+	t.emitHTTP(exchangeEvent{id: id, method: rq.method, url: rq.url, header: rq.header, host: rq.rawHost, reqSize: reqSize,
 		status: rs.status, respSize: len(rs.body), start: rq.start, attr: rq.attr, egress: rq.egress})
 	return id
 }

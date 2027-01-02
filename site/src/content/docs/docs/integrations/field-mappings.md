@@ -7,7 +7,7 @@ sidebar:
 
 ARTEX writes one set of names: OpenTelemetry semantic conventions where they exist and `artex.*` for everything else. It emits no alias fields, so rename in your shipper or parser, or at search time, when a backend expects another schema.
 
-This page covers audit schema version `1.3`, the `artex.schema_version` on each record. A minor version only adds fields, events or values, so the tables also hold for earlier 1.x records. A test fails when the version above is out of date or a field in the JSON Schema is not listed here. It does not check that a mapping is right. See [Compatibility](/docs/audit-schema/#compatibility).
+This page covers audit schema version `1.4`, the `artex.schema_version` on each record. A minor version only adds fields, events or values, so the tables also hold for earlier 1.x records. A test fails when the version above is out of date or a field in the JSON Schema is not listed here. It does not check that a mapping is right. See [Compatibility](/docs/audit-schema/#compatibility).
 
 | Target | Version checked | Source |
 |---|---|---|
@@ -153,7 +153,7 @@ The identity, duration and `error.type` rows above apply too.
 
 ### No ECS counterpart
 
-`artex.schema_version`, `artex.truncated`, `artex.exchange_id`, `session.id`, `artex.policy_action`, `artex.scope_rule`, `artex.scope_rule_kind`, `artex.tcp.stream_id`, `artex.subject_event_id`, `artex.alert.count`, `artex.alert.correlation`, `artex.alert.related_event_ids`, `artex.egress.action`, and the fields in [No counterpart in any schema](#no-counterpart-in-any-schema). Keep them under their own names. `gen_ai.conversation.id` is close to `session.id`, but the stdio session id can be stale after `/clear`.
+`artex.schema_version`, `artex.truncated`, `artex.exchange_id`, `artex.http.host_header`, `session.id`, `artex.policy_action`, `artex.scope_rule`, `artex.scope_rule_kind`, `artex.tcp.stream_id`, `artex.subject_event_id`, `artex.alert.count`, `artex.alert.correlation`, `artex.alert.related_event_ids`, `artex.egress.action`, and the fields in [No counterpart in any schema](#no-counterpart-in-any-schema). Keep them under their own names. `gen_ai.conversation.id` is close to `session.id`, but the stdio session id can be stale after `/clear`.
 
 ## Splunk CIM
 
@@ -175,6 +175,7 @@ Tags: `web` and `proxy`.
 | `http.request.body.size` | `bytes_out` | Body only |
 | `http.response.body.size` | `bytes_in` | Body only; `bytes` is the sum of the two |
 | `user_agent.original` | `http_user_agent` | |
+| `artex.http.host_header` | `site` | |
 | `artex.identity` | `user` | |
 | `artex.duration_ns` | `duration` | Milliseconds here: divide by 1,000,000 |
 
@@ -284,6 +285,7 @@ List every profile you use in `metadata.profiles`.
 | `url.scheme` | `http_request.url.scheme` | |
 | `user_agent.original` | `http_request.user_agent` | |
 | `artex.exchange_id` | `http_request.uid` | |
+| `artex.http.host_header` | `http_request.http_headers` | As the header `Host` |
 | `artex.anthropic.request_id` | `http_request.uid` | Instead of the exchange id on `artex.model_request` |
 | `http.response.status_code` | `http_response.code` | |
 | `http.request.body.size` | `traffic.bytes_out` | Body only. Later: use `http_request.body_length`, from 1.4 |
@@ -438,7 +440,7 @@ For `artex.tunnel` and `artex.tcp`, set `network.transport` to `tcp`, and `event
 
 ### No CPS counterpart
 
-These exist only under `Vendor.`, for example `Vendor.artex.policy_action`: `artex.schema_version`, `artex.truncated`, `artex.exchange_id`, `session.id`, `artex.policy_action`, `artex.scope_rule`, `artex.scope_rule_kind`, `artex.tcp.stream_id`, `artex.subject_event_id`, `artex.alert.count`, `artex.alert.correlation`, `artex.alert.related_event_ids`, `artex.egress.action`, and the fields in [No counterpart in any schema](#no-counterpart-in-any-schema).
+These exist only under `Vendor.`, for example `Vendor.artex.policy_action`: `artex.schema_version`, `artex.truncated`, `artex.exchange_id`, `artex.http.host_header`, `session.id`, `artex.policy_action`, `artex.scope_rule`, `artex.scope_rule_kind`, `artex.tcp.stream_id`, `artex.subject_event_id`, `artex.alert.count`, `artex.alert.correlation`, `artex.alert.related_event_ids`, `artex.egress.action`, and the fields in [No counterpart in any schema](#no-counterpart-in-any-schema).
 
 ## Google SecOps UDM
 
@@ -525,7 +527,7 @@ Set `security_result.alert_state` to `ALERTING`.
 ### No UDM counterpart
 
 - Any record: `trace_id`, `span_id`, `artex.seq`, `artex.schema_version`, `artex.stream`, `artex.truncated`, `service.instance.id`, `deployment.environment`, `error.type`, `error.message`.
-- Traffic and models: `artex.exchange_id`, `artex.scope_rule_kind`, `artex.anthropic.request_id`, `gen_ai.operation.name`, `gen_ai.tool.call.id`, `gen_ai.response.id`, `gen_ai.response.finish_reasons`, `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens`, `gen_ai.usage.cache_read.input_tokens`, `gen_ai.usage.cache_creation.input_tokens`.
+- Traffic and models: `artex.exchange_id`, `artex.http.host_header`, `artex.scope_rule_kind`, `artex.anthropic.request_id`, `gen_ai.operation.name`, `gen_ai.tool.call.id`, `gen_ai.response.id`, `gen_ai.response.finish_reasons`, `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens`, `gen_ai.usage.cache_read.input_tokens`, `gen_ai.usage.cache_creation.input_tokens`.
 - Alerts: `security_rule.reference`, `artex.subject_event_id`, `artex.alert.count`, `artex.alert.first_seen`, `artex.alert.last_seen`, `artex.alert.correlation`, `artex.alert.related_event_ids`.
 - Sign-ins: `artex.claude_login.outcome`.
 - The fields in [No counterpart in any schema](#no-counterpart-in-any-schema).

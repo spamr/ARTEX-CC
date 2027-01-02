@@ -19,7 +19,7 @@ Every record carries these fields:
 | `body` | string | Short summary; for an alert, the reason. Never request or response content |
 | `log.record.uid` | string | ULID, unique per record, for deduplication when a shipper delivers twice |
 | `artex.seq` | integer | Sequence number, see [Gap detection](#gap-detection) |
-| `artex.schema_version` | string | `MAJOR.MINOR`, currently `1.3` |
+| `artex.schema_version` | string | `MAJOR.MINOR`, currently `1.4` |
 | `artex.stream` | string | `target`, `agent` or `anthropic` |
 | `service.name` | string | `artex-cc` |
 | `service.version` | string | The ARTEX release that wrote the record |
@@ -33,7 +33,7 @@ Attribution fields come in pairs, `artex.attribution.<field>_source` (where the 
 
 | Event | Stream | Always present | Often present |
 |-------|--------|----------------|---------------|
-| `artex.http` | `target` | `http.request.method`, `http.response.status_code`, `artex.exchange_id` | `url.full`, `url.scheme`, `url.template`, `server.address`, `server.port`, `artex.registered_domain`, `http.request.body.size`, `http.response.body.size`, `user_agent.original`, `artex.duration_ns`, `client.address`, `artex.attribution.client_address_source`, `artex.attribution.client_address_trust`, `artex.attribution.identity_trust`, `artex.identity`, `artex.attribution.identity_source`, `artex.in_scope`, `artex.scope_rule`, `artex.destination_class`, `artex.policy_action`, `error.type` |
+| `artex.http` | `target` | `http.request.method`, `http.response.status_code`, `artex.exchange_id` | `url.full`, `url.scheme`, `url.template`, `server.address`, `server.port`, `artex.registered_domain`, `http.request.body.size`, `http.response.body.size`, `user_agent.original`, `artex.http.host_header`, `artex.duration_ns`, `client.address`, `artex.attribution.client_address_source`, `artex.attribution.client_address_trust`, `artex.attribution.identity_trust`, `artex.identity`, `artex.attribution.identity_source`, `artex.in_scope`, `artex.scope_rule`, `artex.destination_class`, `artex.policy_action`, `error.type` |
 | `artex.tunnel` | `target` (`anthropic` for Anthropic hosts) | `server.address`, `artex.tunnel.reason` | `server.port`, `artex.registered_domain`, `artex.duration_ns`, `client.address`, `artex.attribution.client_address_source`, `artex.attribution.client_address_trust`, `artex.attribution.identity_trust`, `artex.identity`, `artex.attribution.identity_source`, `artex.in_scope`, `artex.scope_rule`, `artex.destination_class`, `artex.policy_action`, `error.type` |
 | `artex.tcp` | `target` (`anthropic` for Anthropic hosts) | `server.address`, `server.port` | `artex.tcp.stream_id`, `artex.tcp.bytes_sent`, `artex.tcp.bytes_received`, `artex.tcp.truncated`, `artex.registered_domain`, `artex.duration_ns`, `client.address`, `artex.attribution.client_address_source`, `artex.attribution.client_address_trust`, `artex.attribution.identity_trust`, `artex.identity`, `artex.attribution.identity_source`, `artex.in_scope`, `artex.scope_rule`, `artex.destination_class`, `artex.policy_action`, `error.type` |
 | `artex.oob` | `target` | `artex.oob.protocol`, `artex.oob.interaction_id`, `artex.oob.matched` | `artex.oob.subdomain`, `artex.oob.source_ip`, `artex.in_scope`, `artex.task_id` |
@@ -48,6 +48,8 @@ Attribution fields come in pairs, `artex.attribution.<field>_source` (where the 
 Without `artex.audit_pruned.store`, an `artex.audit_pruned` record is about rotated audit files. With it, the record is about [recorded traffic](/docs/configuration/#traffic-retention) older than `artex.audit_pruned.before`: `traffic` counts exchanges and TCP streams, with `body_files` and `bytes` for the large bodies stored in files of their own, often 0, and no `files`; `anthropic` counts `records` in `files` daily files. New in `1.1`.
 
 `artex.traffic.deleted` and `artex.traffic.kept` count exchanges only. `artex.traffic.deleted_tcp_streams` and `artex.traffic.kept_tcp_streams` count raw TCP streams, and each is absent when it would be 0. `kept_tcp_streams`, new in `1.2`, counts the streams that were left because something cites them; before `1.2` none was ever kept.
+
+`artex.http.host_header`, new in `1.4`, is the `Host` header (`:authority` in HTTP/2) the client sent, on an `artex.http` record where it differs from the host and port of `url.full`, as in a virtual host sweep. `server.address` and `url.full` name the server the request went to; before `1.4`, `url.full` of such an `https://` request named the `Host`.
 
 `artex.tunnel.reason` is `raw_bytes`, new in `1.3`, for a tunnel the proxy relays as raw bytes because it starts with neither TLS nor an HTTP/1 request with a valid header. Records written by 0.16.0 and earlier can also have `mitm_failed`, for a host that the proxy stopped recording after a request to it failed, which it no longer does.
 
@@ -110,7 +112,7 @@ On `artex.http`, `artex.tunnel` and `artex.tcp` records, `artex.in_scope` says w
 
 `artex.schema_version` is `MAJOR.MINOR`. `audit/schema/v1.json` always describes the latest 1.x minor version and accepts every earlier 1.x record, so validate against it whatever the minor version.
 
-A **minor** version (`1.2` to `1.3`) only adds:
+A **minor** version (`1.3` to `1.4`) only adds:
 
 - new optional fields on existing events,
 - new events,

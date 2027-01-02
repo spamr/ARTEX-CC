@@ -163,6 +163,7 @@ func (s *sink) StreamRequestModifier(f *mproxy.Flow, in io.Reader) io.Reader {
 		}
 	}
 	watchOf(f).large = f.Stream
+	sendTunnelURL(f)
 	return in
 }
 
@@ -178,6 +179,7 @@ func (s *sink) Responseheaders(f *mproxy.Flow) {
 		return
 	}
 	s.restoreConnection(f)
+	restoreTunnelURL(f)
 	if err := failedAnswer(f); err != nil {
 		s.answerFailed(f, err)
 		return

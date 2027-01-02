@@ -7,9 +7,12 @@ import (
 	"io"
 	"iter"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/textproto"
+	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -159,6 +162,66 @@ func (w *hostWatch) add(s sentHost) {
 
 // sentHostKey carries the Host header to send in a request's context.
 type sentHostKey struct{}
+
+// tunnelURLKey carries a request's tunnelURL in its context.
+type tunnelURLKey struct{}
+
+// tunnelURL belongs to a request with another Host than the CONNECT target of
+// its TLS tunnel. The flow's URL names the target, which is what rules, pacing
+// and the record go by. go-mitmproxy would dial a changed host anew, so while it
+// sends the request the flow has a URL with the client's host instead.
+type tunnelURL struct {
+	clientHost string
+	kept       *url.URL // the flow's own, while the request is sent
+}
+
+// nameTunnelTarget has f's URL name the CONNECT target of its TLS tunnel, if f
+// is sent there and asks for another host. It also gives all requests of a
+// tunnel one address, or the transport would start to read the tunnel's only
+// connection a second time.
+func (t *Traffic) nameTunnelTarget(f *mproxy.Flow) {
+	raw, cc, u := f.Request.Raw(), f.ConnContext, f.Request.URL
+	if t == nil || raw == nil || cc == nil || cc.ClientConn == nil || !cc.ClientConn.Tls {
+		return
+	}
+	host, port, connect := t.destination(f)
+	addr := net.JoinHostPort(host, strconv.Itoa(port))
+	if !sameAuthority(connect, host, port) || u.Host == addr || u.Host+":443" == addr {
+		return
+	}
+	ctx := context.WithValue(raw.Context(), tunnelURLKey{}, &tunnelURL{clientHost: u.Host})
+	if raw.Host != "" {
+		ctx = context.WithValue(ctx, sentHostKey{}, raw.Host)
+	}
+	*raw = *raw.WithContext(ctx)
+	u.Host = strings.TrimSuffix(addr, ":443")
+}
+
+func tunnelURLOf(f *mproxy.Flow) *tunnelURL {
+	raw := f.Request.Raw()
+	if raw == nil {
+		return nil
+	}
+	tu, _ := raw.Context().Value(tunnelURLKey{}).(*tunnelURL)
+	return tu
+}
+
+// sendTunnelURL is for the last hook before go-mitmproxy compares the host of
+// f's URL with the client's and builds the outgoing request from its text.
+func sendTunnelURL(f *mproxy.Flow) {
+	if tu := tunnelURLOf(f); tu != nil {
+		u := f.Request.URL
+		tu.kept = u
+		f.Request.URL = &url.URL{Scheme: u.Scheme, Host: tu.clientHost, Opaque: strings.TrimPrefix(u.String(), u.Scheme+":")}
+	}
+}
+
+// restoreTunnelURL is for the hook that gets the answer.
+func restoreTunnelURL(f *mproxy.Flow) {
+	if tu := tunnelURLOf(f); tu != nil && tu.kept != nil {
+		f.Request.URL, tu.kept = tu.kept, nil
+	}
+}
 
 // keepHost has f sent and recorded with the Host header its client sent, if it
 // is a plain-HTTP request outside a tunnel. The URL alone still says where it

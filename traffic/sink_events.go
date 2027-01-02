@@ -40,7 +40,10 @@ func (s *sink) Requestheaders(f *mproxy.Flow) {
 		return
 	}
 	if s.t != nil {
-		if s.t.gateRequest(f) || s.t.refuseRequest(f) {
+		if s.t.gateRequest(f) {
+			return
+		}
+		if host, port, _ := s.t.destination(f); s.t.refuseRequest(f, host, port) {
 			return
 		}
 		s.t.carryAttribution(f)
@@ -55,6 +58,7 @@ func (s *sink) Requestheaders(f *mproxy.Flow) {
 		}
 		return
 	}
+	s.t.nameTunnelTarget(f)
 	pace(f)
 }
 

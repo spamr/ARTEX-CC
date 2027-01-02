@@ -71,6 +71,8 @@ func TestTrafficReplaySchemeAndHost(t *testing.T) {
 	insert("secure", secure.URL+"/a", secureHost, "Host")
 	insert("lower", plain.URL+"/a", plainHost, "host")
 	insert("vhost", plain.URL+"/a", "admin.test", "Host")
+	insert("secure-vhost", secure.URL+"/a", "admin.test", "Host")
+	insert("secure-outside", strings.Replace(outside.URL, "http:", "https:", 1)+"/a", secureHost, "Host")
 	insert("vhost-odd", plain.URL+"/a", "admin.test/x", "Host")
 	insert("vhost-outside", plain.URL+"/a", hostOfURL(t, outside.URL), "Host")
 	insert("vhost-login", "http://user:p%40@"+plainHost+"/a", "admin.test", "Host")
@@ -103,7 +105,12 @@ func TestTrafficReplaySchemeAndHost(t *testing.T) {
 		{"another host, its own Host", m{"id": "plain", "modify_url": other.URL + "/b", "modify_headers": m{"Host": otherHost}}, "other", true, otherHits, otherHost + "/b"},
 		{"another host out of scope", m{"id": "plain", "modify_url": outside.URL + "/b"}, "out of scope", false, nil, ""},
 		{"Host set to another one", m{"id": "plain", "modify_headers": m{"Host": otherHost}}, "plain", true, plainHits, otherHost + "/a"},
-		{"Host set to another one over https", m{"id": "secure", "modify_headers": m{"Host": otherHost}}, "differs from the URL host", false, nil, ""},
+		{"Host set to another one over https", m{"id": "secure", "modify_headers": m{"Host": otherHost}}, "secure", true, secureHits, otherHost + "/a"},
+		{"Host set out of scope over https", m{"id": "secure", "modify_headers": m{"Host": hostOfURL(t, outside.URL)}}, "is out of scope", false, nil, ""},
+		{"recorded with another Host over https", m{"id": "secure-vhost"}, "secure", true, secureHits, "admin.test/a"},
+		{"recorded with another Host over https, Host removed", m{"id": "secure-vhost", "modify_headers": m{"Host": ""}}, "secure", true, secureHits, secureHost + "/a"},
+		{"recorded with another Host over https, another server", m{"id": "secure-vhost", "modify_url": other.URL + "/b"}, "other", true, otherHits, otherHost + "/b"},
+		{"recorded over https out of scope with an in-scope host as Host", m{"id": "secure-outside"}, "out of scope", false, nil, ""},
 		{"Host set to another one with modify_url", m{"id": "plain", "modify_url": other.URL + "/b", "modify_headers": m{"host": plainHost}}, "other", true, otherHits, plainHost + "/b"},
 		{"recorded with another Host", m{"id": "vhost"}, "plain", true, plainHits, "admin.test/a"},
 		{"recorded with an out-of-scope host as Host", m{"id": "vhost-outside"}, "is out of scope", false, nil, ""},
@@ -156,10 +163,10 @@ func TestTrafficReplaySchemeAndHost(t *testing.T) {
 		}
 	}
 
-	// The default port written out names the same host, which https insists on.
+	// The default port written out names the same host.
 	insert("default-port", "https://127.0.0.1/a", "127.0.0.1", "Host")
 	r, err := tool.Run(context.Background(), json.RawMessage(`{"id":"default-port","modify_url":"https://127.0.0.1:443/b"}`))
-	if err != nil || strings.Contains(r.Content, "blocked") || strings.Contains(r.Content, "differs") {
+	if err != nil || strings.Contains(r.Content, "blocked") {
 		t.Errorf("default port written out: %q, %v; want the request tried", r.Content, err)
 	}
 
@@ -210,6 +217,7 @@ func TestTrafficReplayCredentialsStayWithTheirOrigin(t *testing.T) {
 	insertExchange(t, tr, "no-scheme", nil, "GET /a HTTP/1.1\nHost: "+targetHost+"\n"+creds)
 	insertExchange(t, tr, "plain-to-secure", "http://"+secureHost+"/a", "GET /a HTTP/1.1\nHost: "+secureHost+"\n"+creds)
 	insertExchange(t, tr, "vhost", target.URL+"/a", "GET /a HTTP/1.1\nHost: admin.test\n"+creds)
+	insertExchange(t, tr, "secure-vhost", secure.URL+"/a", "GET /a HTTP/1.1\nHost: admin.test\n"+creds)
 	insertExchange(t, tr, "bare", target.URL+"/a", "GET /a HTTP/1.1\nHost: "+targetHost+"\n")
 
 	reg := NewRegistry()
@@ -238,6 +246,8 @@ func TestTrafficReplayCredentialsStayWithTheirOrigin(t *testing.T) {
 		{"virtual host, Host removed", m{"id": "vhost", "modify_headers": m{"Host": ""}}, "", "", "Cookie Authorization Proxy-Authorization"},
 		{"another virtual host", m{"id": "a", "modify_headers": m{"Host": "admin.test"}}, "", "", "Cookie Authorization Proxy-Authorization"},
 		{"another virtual host, cookie set on purpose", m{"id": "a", "modify_headers": m{"Host": "admin.test", "Cookie": "sid=B"}}, "sid=B", "", "Authorization Proxy-Authorization"},
+		{"virtual host over https", m{"id": "secure-vhost"}, "sid=A", "Bearer A", ""},
+		{"another virtual host over https", m{"id": "secure-vhost", "modify_headers": m{"Host": secureHost}}, "", "", "Cookie Authorization Proxy-Authorization"},
 		{"removed in another case", m{"id": "a", "modify_headers": m{"cookie": "", "authorization": ""}}, "", "", ""},
 	} {
 		got = nil

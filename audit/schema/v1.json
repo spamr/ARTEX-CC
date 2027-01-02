@@ -94,6 +94,7 @@
     "artex.policy_action": { "enum": ["observe", "flag", "block"] },
     "artex.registered_domain": { "type": "string" },
     "artex.exchange_id": { "type": "string" },
+    "artex.http.host_header": { "type": "string" },
     "artex.signals": { "type": "array", "items": { "type": "string" } },
     "artex.duration_ns": { "type": "integer", "minimum": 0 },
 

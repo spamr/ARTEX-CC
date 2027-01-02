@@ -618,9 +618,9 @@ archive or checkout. Use common.txt for paths
 (/FUZZ), api.txt for API path segments (/api/FUZZ), subdomains.txt for virtual
 hosts (-H "Host: FUZZ.target") and params.txt for parameter names (?FUZZ=1).
 Run ffuf with -of json and pass the output to ingest_scanner_output.
-Sweep virtual hosts over http:// where the target serves it. Over https://
-through the recording proxy a name missing from DNS gets a 502 and never
-reaches the target, so connect directly there, without the proxy variables.
+Sweep virtual hosts through the recording proxy over http:// or https://: each
+request goes to the host of its URL, whatever its Host header says, and is
+recorded under that host.
 With the recording proxy, load the application's pages and scripts through it
 and call traffic_js_endpoints first: it lists the URLs and paths written in the
 recorded JavaScript, as leads to request, not as findings.

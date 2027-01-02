@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"sort"
@@ -359,16 +360,9 @@ func (t *Traffic) Replay(ctx context.Context, req ReplayRequest) (ReplayResult, 
 			// A protocol upgrade (WebSocket, h2c) cannot be replayed as one request.
 			return ReplayResult{}, replayInvalid("Upgrade requests cannot be replayed")
 		case canonical == "Host":
-			// Over https a Host other than the URL's is refused: the CONNECT
-			// tunnel stays on the URL host, but go-mitmproxy records the exchange
-			// under the inner Host (attacker.ServeHTTP sets URL.Host from
-			// req.Host), so the recorded URL is not the host contacted.
 			host = strings.TrimSpace(h.Value)
 			if strings.EqualFold(host, target.Host) {
 				continue
-			}
-			if target.Scheme == "https" {
-				return ReplayResult{}, replayInvalid("Host %q differs from the URL host %q; over https the replay would be recorded under another host than the one contacted, so edit the URL instead", host, target.Host)
 			}
 			if host == "" || !httpguts.ValidHostHeader(host) { // net/http would send another
 				return ReplayResult{}, replayInvalid("Host %q is not a valid Host header", host)
@@ -385,7 +379,7 @@ func (t *Traffic) Replay(ctx context.Context, req ReplayRequest) (ReplayResult, 
 		header["User-Agent"] = []string{""}
 	}
 
-	client, closeIdle, err := t.replayClient()
+	client, closeIdle, err := t.replayClient(replaySNI(target, host))
 	if err != nil {
 		return ReplayResult{}, err
 	}
@@ -402,7 +396,7 @@ func (t *Traffic) Replay(ctx context.Context, req ReplayRequest) (ReplayResult, 
 	httpReq.Header = header
 	if host != "" {
 		httpReq.Host = host
-		if !strings.EqualFold(host, target.Host) {
+		if target.Scheme == "http" && !strings.EqualFold(host, target.Host) {
 			// net/http otherwise names Host to the proxy as the destination.
 			addr, err := httpguts.PunycodeHostPort(httpReq.URL.Host)
 			if err != nil {
@@ -459,9 +453,23 @@ func (t *Traffic) Replay(ctx context.Context, req ReplayRequest) (ReplayResult, 
 	return res, nil
 }
 
+// replaySNI is the TLS server name for a request to target with this Host, ""
+// for the host of target. An exchange filed under an IP address can have gone
+// to a server that needs one, which is not recorded: the Host is the best guess.
+func replaySNI(target *url.URL, host string) string {
+	if _, err := netip.ParseAddr(target.Hostname()); err != nil {
+		return ""
+	}
+	name := (&url.URL{Host: host}).Hostname()
+	if _, err := netip.ParseAddr(name); err == nil || strings.Contains(name, ":") {
+		return ""
+	}
+	return name
+}
+
 // replayClient builds a one-shot client that goes through the local proxy and
-// trusts its CA.
-func (t *Traffic) replayClient() (*http.Client, func(), error) {
+// trusts its CA. It names sni to an HTTPS target, or the URL's host without one.
+func (t *Traffic) replayClient(sni string) (*http.Client, func(), error) {
 	proxyURL, err := url.Parse(t.InternalProxyAddr(TagReplay))
 	if err != nil {
 		return nil, nil, fmt.Errorf("proxy address: %w", err)
@@ -479,7 +487,7 @@ func (t *Traffic) replayClient() (*http.Client, func(), error) {
 	}
 	transport := &http.Transport{
 		Proxy:              http.ProxyURL(proxyURL),
-		TLSClientConfig:    &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12},
+		TLSClientConfig:    &tls.Config{RootCAs: roots, ServerName: sni, MinVersion: tls.VersionTLS12},
 		DisableCompression: true,
 	}
 	client := &http.Client{

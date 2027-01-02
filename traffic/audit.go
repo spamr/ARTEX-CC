@@ -56,6 +56,7 @@ type exchangeEvent struct {
 	method   string
 	url      *url.URL
 	header   http.Header
+	host     string // the client's Host header, "" when unknown
 	reqSize  int
 	status   int
 	respSize int
@@ -84,6 +85,9 @@ func (t *Traffic) emitHTTP(x exchangeEvent) {
 			body += " " + full
 			attrs["url.full"] = full
 			attrs["url.scheme"] = u.Scheme
+			if x.host != "" && !sameHostHeader(x.host, u) {
+				attrs["artex.http.host_header"] = audit.CutHost(x.host)
+			}
 			if x.egress.host != "" {
 				serverAttrs(attrs, x.egress.host, x.egress.port)
 			} else {
@@ -112,6 +116,16 @@ func (t *Traffic) emitHTTP(x exchangeEvent) {
 	t.emitAudit(audit.Event{Severity: audit.SeverityInfo, Name: audit.EventHTTP, Body: body, Attrs: attrs})
 }
 
+// sameHostHeader reports whether host is the Host header a client derives
+// from u, with or without the port that u's scheme implies.
+func sameHostHeader(host string, u *url.URL) bool {
+	port := ":443"
+	if u.Scheme == "http" || u.Scheme == "ws" {
+		port = ":80"
+	}
+	return strings.EqualFold(strings.TrimSuffix(host, port), strings.TrimSuffix(u.Host, port))
+}
+
 // emitStreamStart reports a WebSocket or SSE exchange once it is recorded,
 // with the status recordStreamStart stored and no response size, which grows
 // for as long as the stream lasts.
@@ -119,7 +133,7 @@ func (t *Traffic) emitStreamStart(id string, rq requestView, rs responseView, ki
 	if t.auditor.Load() == nil {
 		return
 	}
-	x := exchangeEvent{id: id, method: rq.method, header: rq.header, reqSize: len(rq.body), status: http.StatusSwitchingProtocols, respSize: -1, start: start, attr: rq.attr, egress: rq.egress}
+	x := exchangeEvent{id: id, method: rq.method, header: rq.header, host: rq.rawHost, reqSize: len(rq.body), status: http.StatusSwitchingProtocols, respSize: -1, start: start, attr: rq.attr, egress: rq.egress}
 	if kind == "sse" {
 		x.status = rs.status
 	}
