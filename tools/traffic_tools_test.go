@@ -451,7 +451,7 @@ func TestParseRawRequest(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			method, reqURL, headers, body := parseRawRequest(tt.raw, "https")
+			method, reqURL, headers, body := parseRawRequest(tt.raw, "https", "")
 			if method != tt.wantMethod {
 				t.Errorf("method = %q, want %q", method, tt.wantMethod)
 			}
