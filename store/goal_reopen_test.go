@@ -763,6 +763,43 @@ func TestMergeWaitsForProveGoalOnThePrimary(t *testing.T) {
 	wantGoal(t, s, goal, "met")
 }
 
+// delete_engagement locks the engagement, then its nodes.
+func TestDeleteEngagementWaitsForProveGoal(t *testing.T) {
+	t.Parallel()
+	s := testDB(t)
+	ctx := context.Background()
+	taskID, expID := testEngagement(t, s, "delete-prove")
+	_, node := addTestFinding(t, s, taskID, expID)
+	goal := openGoal(t, s, expID, "g")
+
+	// ProveGoal stops at the goal, with the evidence node locked.
+	tx, pid := txPID(t, s)
+	if _, err := tx.ExecContext(ctx, `SELECT 1 FROM exploration_nodes WHERE id = $1 FOR UPDATE`, goal); err != nil {
+		t.Fatal(err)
+	}
+	proved, deleted := make(chan error, 1), make(chan error, 1)
+	go func() { proved <- s.ProveGoal(ctx, expID, goal, node) }()
+	waitBlockedBy(t, s, pid)
+	var provePID int
+	if err := s.QueryRowContext(ctx, `SELECT pid FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))`, pid).Scan(&provePID); err != nil {
+		t.Fatal(err)
+	}
+	go func() { deleted <- s.DeleteEngagement(ctx, taskID) }()
+	waitBlockedBy(t, s, provePID)
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-proved; err != nil {
+		t.Errorf("ProveGoal: %v", err)
+	}
+	if err := <-deleted; err != nil {
+		t.Errorf("DeleteEngagement: %v", err)
+	}
+	if err := s.ProveGoal(ctx, expID, goal, node); err == nil || !strings.Contains(err.Error(), "not a goal in this engagement") {
+		t.Errorf("ProveGoal after the deletion: %v", err)
+	}
+}
+
 func TestConcurrentCrossedProveGoalsDoNotDeadlock(t *testing.T) {
 	t.Parallel()
 	s := testDB(t)

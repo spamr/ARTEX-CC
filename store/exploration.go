@@ -438,6 +438,11 @@ func (s *Store) ProveGoal(ctx context.Context, explorationID, goalID, evidenceID
 	}
 	defer tx.Rollback() //nolint:errcheck
 
+	// The edge below needs this lock too. DeleteEngagement locks the exploration
+	// before its nodes, so taking it after them could deadlock.
+	if _, err := tx.ExecContext(ctx, `SELECT 1 FROM explorations WHERE id = $1 FOR KEY SHARE`, explorationID); err != nil {
+		return fmt.Errorf("lock exploration %d: %w", explorationID, err)
+	}
 	if _, err := tx.ExecContext(ctx,
 		`SELECT id FROM exploration_nodes WHERE id = $1 AND kind <> $2 AND exploration_id = $3 FOR SHARE`,
 		evidenceID, KindGoal, explorationID); err != nil {
