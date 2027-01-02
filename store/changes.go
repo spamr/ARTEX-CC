@@ -283,7 +283,7 @@ func (s *Store) changedFindings(ctx context.Context, ids []int64) (map[int64]map
 	sup, err := s.QueryContext(ctx,
 		`SELECT f.id, (n.payload->>'superseded_by_reopen')::bigint
 		 FROM findings f JOIN exploration_nodes n ON n.id = f.node_id
-		 WHERE f.id = ANY($1) AND n.payload ? 'superseded_by_reopen'`, ids)
+		 WHERE f.id = ANY($1) AND (n.payload->>'superseded_by_reopen') IS NOT NULL`, ids)
 	if err != nil {
 		return nil, err
 	}

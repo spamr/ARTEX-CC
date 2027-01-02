@@ -19,7 +19,7 @@ export function quote(s: string) {
 // Longer arguments fail on Linux.
 const MAX_ARGUMENT = 100_000
 
-const TRUNCATED = /\n…\[truncated\] @blob sha256:[0-9a-f]{64} \(len=\d+\)$/
+const TRUNCATED = /\n…\[truncated\] (?:@blob|rest not stored,) sha256:[0-9a-f]{64} \(len=\d+\)$/
 
 // Writes a recorded request as a curl command for POSIX shells, or says why
 // that is not possible.

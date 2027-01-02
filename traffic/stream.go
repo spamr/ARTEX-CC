@@ -525,7 +525,7 @@ func (t *Traffic) writeMessages(st *streamState, rows []streamRow, meta []byte) 
 		}
 		if _, err := tx.Exec(`INSERT INTO stream_messages(exchange_id,seq,ts,direction,kind,event,event_id,retry,size,payload,payload_blob,truncated)
 VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`, st.id, seq, r.ts, r.direction, r.kind, r.event, r.eventID, r.retry, r.size,
-			inline, nullIfEmpty(body.hash), boolInt(r.truncated)); err != nil {
+			inline, nullIfEmpty(body.hash), boolInt(r.truncated || body.cut)); err != nil {
 			return fmt.Errorf("writing message %d: %w", seq, err)
 		}
 		if body.hash != "" {

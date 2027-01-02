@@ -595,10 +595,21 @@ func (s *Store) exportCommandCaptures(ctx context.Context, taskID int64) ([]map[
 // than carried across: an imported fact stays unverified until it is bound
 // again here.
 func importNodePayload(kind string, payload any) []byte {
-	if m, ok := payload.(map[string]any); ok && kind == KindFact {
+	if payload == nil {
+		// Not a stored JSON null, to which later code cannot add keys.
+		return []byte("{}")
+	}
+	if m, ok := payload.(map[string]any); ok {
 		clean := maps.Clone(m)
-		delete(clean, tools.FactVerifiedTraffic)
-		delete(clean, tools.FactVerifiedEvidence)
+		if kind == KindFact {
+			delete(clean, tools.FactVerifiedTraffic)
+			delete(clean, tools.FactVerifiedEvidence)
+		}
+		// A JSON null means the node is not superseded; store no key at all,
+		// as for a node written without the mark.
+		if v, ok := clean["superseded_by_reopen"]; ok && v == nil {
+			delete(clean, "superseded_by_reopen")
+		}
 		payload = clean
 	}
 	raw, err := json.Marshal(payload)
@@ -606,6 +617,43 @@ func importNodePayload(kind string, payload any) []byte {
 		return []byte("{}")
 	}
 	return raw
+}
+
+// Imported target change times are read back as time.Time and subtracted from
+// the database clock. PostgreSQL also accepts 'infinity' and years far beyond
+// what those reads and the int seconds of max_unowned_seconds handle, so the
+// import refuses them: a change dated "infinity" broke graph_overview,
+// list_changes and export_engagement, and a far-future one broke start_intent.
+var (
+	importEarliestChangeTime = time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
+	importLatestChangeTime   = time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC)
+)
+
+// importChangeTime reads an optional RFC 3339 recorded_at or restored_at from
+// an exported target change. An absent or empty one is left unset; anything
+// else must parse and fall inside the accepted range.
+func importChangeTime(c map[string]any, key string, oldID int64) (any, error) {
+	raw, ok := c[key]
+	if !ok || raw == nil {
+		return nil, nil
+	}
+	where := fmt.Sprintf("import target change (old id %d)", oldID)
+	v, ok := raw.(string)
+	if !ok {
+		return nil, fmt.Errorf("%s: %s must be an RFC 3339 time string, got %T", where, key, raw)
+	}
+	if v == "" {
+		return nil, nil
+	}
+	t, err := time.Parse(time.RFC3339Nano, v)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %s %q is not an RFC 3339 time", where, key, v)
+	}
+	if t.Before(importEarliestChangeTime) || t.After(importLatestChangeTime) {
+		return nil, fmt.Errorf("%s: %s %q is outside %s to %s",
+			where, key, v, importEarliestChangeTime.Format(time.RFC3339), importLatestChangeTime.Format(time.RFC3339))
+	}
+	return t.UTC(), nil
 }
 
 func (s *Store) ImportEngagementData(ctx context.Context, data *tools.EngagementExport) (int64, int64, error) {
@@ -1042,12 +1090,13 @@ func (s *Store) ImportEngagementData(ctx context.Context, data *tools.Engagement
 	changeIDMap := map[int64]int64{}
 	for _, c := range data.TargetChanges {
 		oldID := exportMapInt64(c, "id")
-		var restoredAt, recordedAt any
-		if v := exportMapString(c, "restored_at"); v != "" {
-			restoredAt = v
+		restoredAt, err := importChangeTime(c, "restored_at", oldID)
+		if err != nil {
+			return 0, 0, err
 		}
-		if v := exportMapString(c, "recorded_at"); v != "" {
-			recordedAt = v
+		recordedAt, err := importChangeTime(c, "recorded_at", oldID)
+		if err != nil {
+			return 0, 0, err
 		}
 		var newID int64
 		if err := tx.QueryRowContext(ctx,
@@ -1213,7 +1262,7 @@ func fingerprintImportedFindings(ctx context.Context, tx *sql.Tx, taskID int64) 
 		SELECT f.id, f.vulnclass, f.asset_ids, f.method, f.path, f.parameter, f.operation
 		FROM findings f
 		WHERE f.task_id = $1 AND f.merged_into IS NULL AND f.dismissed = false AND f.path <> ''
-		  AND NOT EXISTS (SELECT 1 FROM exploration_nodes n WHERE n.id = f.node_id AND n.payload ? 'superseded_by_reopen')
+		  AND NOT EXISTS (SELECT 1 FROM exploration_nodes n WHERE n.id = f.node_id AND (n.payload->>'superseded_by_reopen') IS NOT NULL)
 		ORDER BY f.id`, taskID)
 	if err != nil {
 		return err

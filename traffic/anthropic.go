@@ -20,6 +20,7 @@ import (
 
 	"github.com/SREsAreHumanToo/ARTEX-CC/audit"
 	"github.com/SREsAreHumanToo/ARTEX-CC/internal/hostname"
+	"github.com/SREsAreHumanToo/ARTEX-CC/internal/jsonl"
 	mproxy "github.com/lqqyt2423/go-mitmproxy/proxy"
 )
 
@@ -616,11 +617,11 @@ func (a *anthropicStream) store(id string, x anthropicExchange, ev audit.Event, 
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	f, err := os.OpenFile(filepath.Join(a.dir, now.UTC().Format(time.DateOnly)+".jsonl"), os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
+	f, err := jsonl.OpenAppend(filepath.Join(a.dir, now.UTC().Format(time.DateOnly)+".jsonl"), 0o600)
 	if err != nil {
 		return err
 	}
-	_, err = f.Write(append(line, '\n'))
+	_, err = jsonl.Append(f, append(line, '\n'))
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
