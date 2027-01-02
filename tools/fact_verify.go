@@ -178,6 +178,9 @@ func makeBindFactTraffic(store Store, explorationID int64, exchangeText func(id 
 			}
 			evidence, _ := node.Payload["evidence"].(string)
 			tooShort := fmt.Sprintf("fact %d needs an evidence line of at least %d characters, not counting �, quoted from the exchange; record a new fact with one", factID, minEvidenceQuote)
+			if strings.Contains(evidence, unreadable) {
+				tooShort += `. � stands for a byte that is not text: write the byte itself as traffic_get shows it, such as \x{E9}, and it counts`
+			}
 			if len(withoutUnreadable(evidence)) < minEvidenceQuote {
 				return errResult(tooShort), nil
 			}
