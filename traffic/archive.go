@@ -191,14 +191,8 @@ func (t *Traffic) ImportArchive(dir string) (int64, error) {
 		if hex.EncodeToString(sum[:]) != hash {
 			return 0, fmt.Errorf("traffic blob checksum mismatch: %s", hash)
 		}
-		destination := filepath.Join(t.dir, "_blobs", "sha256", hash[:2], hash+".bin")
-		if _, err := os.Stat(destination); os.IsNotExist(err) {
-			if err := os.MkdirAll(filepath.Dir(destination), 0o700); err != nil {
-				return 0, err
-			}
-			if err := os.WriteFile(destination, data, 0o600); err != nil { //nolint:gosec // hash matched blobHashRe and its sha256 checksum above
-				return 0, err
-			}
+		if err := t.storeBlob(hash, data); err != nil {
+			return 0, err
 		}
 	}
 	tx, err := t.db.Begin()

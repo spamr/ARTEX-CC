@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -92,6 +93,8 @@ type HAREntry struct {
 	Cache           HARCache    `json:"cache"`
 	Timings         HARTimings  `json:"timings"`
 	ArtexExchangeID string      `json:"_artexExchangeId,omitempty"`
+	// Truncated marks an entry with a body of which only a preview was kept.
+	Truncated bool `json:"_truncated,omitempty"`
 }
 
 // HARRequest is the request side of a HAR entry.
@@ -192,13 +195,13 @@ type HARExportOptions struct {
 	MaxJSONBytes   int64 // marshaled JSON cap (defaults to DefaultHARMaxExportJSONBytes)
 }
 
-// HARExportMeta reports export counts and whether a cap stopped the export.
+// HARExportMeta reports export counts and whether the export is incomplete.
 type HARExportMeta struct {
 	Exported        int
 	TotalMatched    int
 	TotalBytes      int64 // total raw header + body bytes exported
 	Truncated       bool
-	TruncatedReason string // "" | "max_entries" | "max_bytes"
+	TruncatedReason string // "" | "max_entries" | "max_bytes" | "body_not_stored"
 }
 
 // ImportHAR parses a HAR 1.2 JSON document and inserts valid entries into the
@@ -765,6 +768,10 @@ func (t *Traffic) ExportHAR(f PageQuery, opts HARExportOptions) (HAR, HARExportM
 		if err != nil {
 			return HAR{}, HARExportMeta{}, err
 		}
+		reqCut, respCut, err := t.UnstoredBodies(r.id)
+		if err != nil {
+			return HAR{}, HARExportMeta{}, err
+		}
 		var rawURL string
 		if err := t.db.QueryRow(`SELECT url FROM exchanges WHERE id=?`, r.id).Scan(&rawURL); err != nil {
 			return HAR{}, HARExportMeta{}, err
@@ -834,6 +841,7 @@ func (t *Traffic) ExportHAR(f PageQuery, opts HARExportOptions) (HAR, HARExportM
 			Cache:           HARCache{},
 			Timings:         HARTimings{Send: -1, Wait: -1, Receive: -1},
 			ArtexExchangeID: r.id,
+			Truncated:       reqCut || respCut,
 		}
 
 		entryJSON, err := json.Marshal(entry)
@@ -854,6 +862,10 @@ func (t *Traffic) ExportHAR(f PageQuery, opts HARExportOptions) (HAR, HARExportM
 	if !meta.Truncated && hitEntryCap {
 		meta.Truncated = true
 		meta.TruncatedReason = "max_entries"
+	}
+	if !meta.Truncated && slices.ContainsFunc(entries, func(e HAREntry) bool { return e.Truncated }) {
+		meta.Truncated = true
+		meta.TruncatedReason = "body_not_stored"
 	}
 	meta.Exported = len(entries)
 

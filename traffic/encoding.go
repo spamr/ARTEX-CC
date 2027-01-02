@@ -5,6 +5,7 @@ import (
 	"compress/flate"
 	"compress/gzip"
 	"compress/zlib"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -24,15 +25,24 @@ const maxZstdWindow = 8 << 20
 // before the error.
 func decodeBody(header http.Header, body []byte, limit int) (out []byte, ok bool) {
 	enc := strings.ToLower(strings.TrimSpace(header.Get("Content-Encoding")))
-	if enc == "" || enc == "identity" || len(body) == 0 || strings.Contains(enc, ",") {
+	if enc == "" || enc == "identity" || len(body) == 0 {
 		return nil, false
 	}
+	out, err := decodeEncoding(enc, body, limit)
+	return out, err == nil || len(out) > 0
+}
+
+var errEncoding = errors.New("unsupported Content-Encoding")
+
+// decodeEncoding is decodeBody for a lowercase encoding, with the error that
+// ended the output early.
+func decodeEncoding(enc string, body []byte, limit int) ([]byte, error) {
 	var zr io.Reader
 	switch enc {
 	case "gzip", "x-gzip":
 		gz, err := gzip.NewReader(bytes.NewReader(body))
 		if err != nil {
-			return nil, false
+			return nil, err
 		}
 		zr = gz
 	case "deflate":
@@ -47,18 +57,14 @@ func decodeBody(header http.Header, body []byte, limit int) (out []byte, ok bool
 	case "zstd":
 		z, err := zstd.NewReader(bytes.NewReader(body), zstd.WithDecoderConcurrency(1), zstd.WithDecoderMaxWindow(maxZstdWindow))
 		if err != nil {
-			return nil, false
+			return nil, err
 		}
 		defer z.Close()
 		zr = z
 	default:
-		return nil, false
+		return nil, errEncoding
 	}
-	out, err := io.ReadAll(io.LimitReader(zr, int64(limit)))
-	if err != nil && len(out) == 0 {
-		return nil, false
-	}
-	return out, true
+	return io.ReadAll(io.LimitReader(zr, int64(limit)))
 }
 
 // indexBody returns the index text for a compressed body. When ok is false the
@@ -79,7 +85,8 @@ func indexBody(header http.Header, body []byte) (text string, ok bool) {
 }
 
 // DecodedResponse returns the stored head and decoded body of a compressed
-// text response, with ok false for anything else.
+// text response, with ok false for anything else. Where only the start of the
+// body could be stored, its text ends with unstoredMark as well.
 func (t *Traffic) DecodedResponse(id string) (head string, body []byte, ok bool) {
 	// Check the head first so uncompressed exchanges never load their blobs.
 	var respHead string
@@ -97,9 +104,17 @@ func (t *Traffic) DecodedResponse(id string) (head string, body []byte, ok bool)
 	if err != nil {
 		return "", nil, false
 	}
+	_, cut, err := t.UnstoredBodies(id)
+	if err != nil {
+		return "", nil, false
+	}
+	var mark []byte
+	if i := bytes.LastIndex(respBody, []byte(unstoredMark)); cut && i >= 0 {
+		respBody, mark = respBody[:i], respBody[i:]
+	}
 	dec, ok := decodeBody(h, respBody, maxIndexBody)
 	if !ok || isBinaryBody(ct, dec) {
 		return "", nil, false
 	}
-	return respHead, dec, true
+	return respHead, append(dec, mark...), true
 }

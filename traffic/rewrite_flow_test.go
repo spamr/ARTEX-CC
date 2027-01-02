@@ -242,44 +242,26 @@ func TestReqSnapAppliedRuleIDs(t *testing.T) {
 
 func TestTakeReplayNonce(t *testing.T) {
 	t.Parallel()
-
-	t.Run("nil_header", func(t *testing.T) {
-		nonce, present := takeReplayNonce(nil)
-		if present || nonce != "" {
-			t.Fatalf("nonce=%q present=%v", nonce, present)
+	for name, c := range map[string]struct {
+		h    http.Header
+		want string
+	}{
+		"nil header":      {nil, ""},
+		"no nonce header": {http.Header{"X-Other": {"v"}}, ""},
+		"one nonce":       {http.Header{replayNonceHeader: {"abc123"}}, "abc123"},
+		"lower case":      {http.Header{"x-artex-replay-nonce": {" abc123 "}}, "abc123"},
+		"two nonces":      {http.Header{replayNonceHeader: {"a", "b"}}, ""},
+		"two spellings":   {http.Header{replayNonceHeader: {"a"}, "x-artex-replay-nonce": {"b"}}, ""},
+	} {
+		if got := takeReplayNonce(c.h); got != c.want {
+			t.Errorf("%s: nonce %q, want %q", name, got, c.want)
 		}
-	})
-
-	t.Run("no_nonce_header", func(t *testing.T) {
-		h := http.Header{"X-Other": {"v"}}
-		nonce, present := takeReplayNonce(h)
-		if present || nonce != "" {
-			t.Fatalf("nonce=%q present=%v", nonce, present)
+		for k := range c.h {
+			if k != "X-Other" {
+				t.Errorf("%s: header %s was left", name, k)
+			}
 		}
-	})
-
-	t.Run("one_nonce", func(t *testing.T) {
-		h := http.Header{}
-		h.Set(replayNonceHeader, "abc123")
-		nonce, present := takeReplayNonce(h)
-		if !present || nonce != "abc123" {
-			t.Fatalf("nonce=%q present=%v", nonce, present)
-		}
-		if h.Get(replayNonceHeader) != "" {
-			t.Fatal("header should be removed")
-		}
-	})
-
-	t.Run("multiple_nonces", func(t *testing.T) {
-		h := http.Header{replayNonceHeader: {"a", "b"}}
-		nonce, present := takeReplayNonce(h)
-		if !present {
-			t.Fatal("present should be true")
-		}
-		if nonce != "" {
-			t.Fatalf("multiple values should return empty nonce, got %q", nonce)
-		}
-	})
+	}
 }
 
 func TestAppliedRules(t *testing.T) {

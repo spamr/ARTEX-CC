@@ -316,6 +316,29 @@ func TestSOCKS5DialFailureAudited(t *testing.T) {
 	}
 }
 
+// The audit record of a stream whose bytes could not be stored says so, like
+// the stored row.
+func TestSOCKS5AuditsUnstoredStream(t *testing.T) {
+	target := echoServer(t)
+	tr := openTestTraffic(t)
+	rec := &streamRecorder{}
+	tr.SetAudit(rec)
+	proxy := startSOCKS5(t, tr, SOCKS5Config{PreviewBytes: 4})
+	failBlob(t, tr, []byte("hello over socks"))
+	c, rep := socksConnect(t, proxy, target, "", "")
+	if rep != socks5RepSuccess {
+		t.Fatalf("reply = %#x", rep)
+	}
+	echo(t, c, "hello over socks")
+	c.Close()
+	if s := waitStreams(t, tr, 1)[0]; !s.Truncated {
+		t.Errorf("stream = %+v, want it truncated", s)
+	}
+	if ev := rec.wait(t, audit.StreamTarget, audit.EventTCP, 1)[0]; ev.Attrs["artex.tcp.truncated"] != true {
+		t.Errorf("audit record = %v, want artex.tcp.truncated", ev.Attrs)
+	}
+}
+
 func TestSOCKS5StreamsDeletedWithTraffic(t *testing.T) {
 	tr := openTestTraffic(t)
 	big := make([]byte, DefaultSOCKS5PreviewBytes+1)

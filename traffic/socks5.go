@@ -425,7 +425,7 @@ func (s *socks5Server) handleConn(client net.Conn) {
 	id := ""
 	if !anthropic {
 		var err error
-		if id, err = s.t.RecordRawTCPStream(rec, s.cfg.PreviewBytes); err != nil {
+		if id, err = s.t.recordRawTCP(&rec, s.cfg.PreviewBytes); err != nil {
 			slog.Error("failed to record raw tcp stream", "host", host, "port", port, "err", err)
 		}
 	}
