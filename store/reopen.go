@@ -252,7 +252,7 @@ func reopenNodeTx(ctx context.Context, tx *sql.Tx, id int64, allowed []string, b
 		`UPDATE exploration_nodes
 		 SET state = 'open', owner = NULL, claim_expires_at = NULL, blocked_reason = NULL, payload = $2
 		 WHERE id = $1`,
-		id, string(out)); err != nil {
+		id, string(jsonbVisibleNUL(out))); err != nil {
 		return fmt.Errorf("reopen node %d: %w", id, err)
 	}
 	return nil

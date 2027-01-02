@@ -174,6 +174,71 @@ func TestApprovalDeadlineIsWhenTheWaitEnds(t *testing.T) {
 	}
 }
 
+func TestApprovalCountAndEvents(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		timeout time.Duration
+		decide  bool
+	}{{"decided", time.Hour, true}, {"timed out", 300 * time.Millisecond, false}} {
+		t.Run(c.name, func(t *testing.T) {
+			h := newHookHarness(t, WithApprovalTimeout(c.timeout))
+			rules := []InterceptRule{{ID: "r1", Pattern: "Write", Scope: "tool_name", Action: "ask", Enabled: true}}
+			if err := h.a.files.WriteJSON(interceptRulesPath, rules); err != nil {
+				t.Fatal(err)
+			}
+			srv := httptest.NewServer(h.a.Handler())
+			defer srv.Close()
+			pending := func(want string) {
+				t.Helper()
+				if code, body := agentsDo(t, srv, "GET", "/api/approvals/count", ""); code != 200 || strings.TrimSpace(string(body)) != want {
+					t.Errorf("count: %d %s, want %s", code, body, want)
+				}
+			}
+			pending(`{"pending":0}`)
+			id := h.startBusy(t)
+			events, cancel := h.a.hub.Subscribe(globalTopic)
+			defer cancel()
+			next := func(eventType string) (approval string) {
+				t.Helper()
+				end := time.After(10 * time.Second)
+				for {
+					select {
+					case msg := <-events:
+						var e struct {
+							Type string `json:"type"`
+							Data struct {
+								ID string `json:"id"`
+							} `json:"data"`
+						}
+						if json.Unmarshal(msg, &e) == nil && e.Type == eventType {
+							return e.Data.ID
+						}
+					case <-end:
+						t.Fatalf("no %s event", eventType)
+					}
+				}
+			}
+			done := make(chan struct{})
+			go func() {
+				h.call(t, id, "Write")
+				close(done)
+			}()
+			ap := next("approval_requested")
+			if c.decide {
+				pending(`{"pending":1}`)
+				if code, body := agentsDo(t, srv, "POST", "/api/approvals/"+ap+"/decide", `{"action":"deny"}`); code != 200 {
+					t.Fatalf("decide: %d %s", code, body)
+				}
+			}
+			if got := next("approval_closed"); got != ap {
+				t.Errorf("approval_closed for %q, want %q", got, ap)
+			}
+			pending(`{"pending":0}`)
+			<-done
+		})
+	}
+}
+
 func TestApprovalEndsWhenTheHookGoesAway(t *testing.T) {
 	h := newHookHarness(t)
 	rules := []InterceptRule{{ID: "r1", Pattern: "Write", Scope: "tool_name", Action: "ask", Enabled: true}}

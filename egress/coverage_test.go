@@ -176,8 +176,34 @@ func TestBackoffHTTPDate(t *testing.T) {
 func TestBackoffOverflowRetryAfter(t *testing.T) {
 	g := New(testOpen)
 	d, ok := g.backoff(http.Header{"Retry-After": {"9223372036854775807"}}, 0)
-	if ok || d != 0 {
-		t.Fatalf("overflow Retry-After: %s %v, want refuse", d, ok)
+	if ok || d != testOpen.MaxDelay {
+		t.Fatalf("overflow Retry-After: %s %v, want refuse and a pause of %s", d, ok, testOpen.MaxDelay)
+	}
+}
+
+func TestLongRetryAfterPausesHost(t *testing.T) {
+	for name, value := range map[string]string{
+		"seconds": "600",
+		"date":    time.Now().Add(10 * time.Minute).UTC().Format(http.TimeFormat),
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Retry-After", value)
+			w.WriteHeader(http.StatusTooManyRequests)
+		}))
+		p := testOpen
+		p.MaxDelay = time.Minute
+		g := New(p)
+		sent := time.Now()
+		resp, err := (&http.Client{Transport: g.Transport("test", nil)}).Get(srv.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		srv.Close()
+		u, _ := url.Parse(srv.URL)
+		if pause := g.host(HostKey(u)).notBefore.Sub(sent); pause < time.Minute || pause > 2*time.Minute {
+			t.Errorf("%s: the host is paused for %s, want the maximum delay of 1m", name, pause)
+		}
 	}
 }
 

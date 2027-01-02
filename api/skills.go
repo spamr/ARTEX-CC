@@ -77,6 +77,12 @@ func (a *API) handlePutSkill(w http.ResponseWriter, r *http.Request) {
 	}
 	skillsMu.Lock()
 	defer skillsMu.Unlock()
+	if r.URL.Query().Get("create") != "" {
+		if err := a.files.ReadJSON(skillPath(name), &Skill{}); !errors.Is(err, os.ErrNotExist) {
+			writeError(w, http.StatusConflict, "a skill with this name already exists")
+			return
+		}
+	}
 	s := Skill{Name: name, Description: in.Description, Content: in.Content, UpdatedAt: time.Now().UTC()}
 	if err := a.files.WriteJSON(skillPath(name), s); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())

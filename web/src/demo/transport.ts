@@ -222,6 +222,8 @@ function handleGet(url: URL): Response {
     }
     case '/api/approvals':
       return json(approvals())
+    case '/api/approvals/count':
+      return json({ pending: approvals().length })
     case '/api/search':
       return json(search(sp.get('q') ?? ''))
     case '/api/workspace': {

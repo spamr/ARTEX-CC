@@ -37,6 +37,10 @@ type FindingLocation struct {
 // as {userId} or :id as {id}, in lower case and without repeated leading or
 // trailing slashes.
 func (l FindingLocation) Normalized() FindingLocation {
+	// The store writes a NUL byte as \x00, and the fingerprint has to match it.
+	for _, p := range []*string{&l.Path, &l.Parameter, &l.Operation} {
+		*p = strings.ReplaceAll(*p, "\x00", visibleNUL)
+	}
 	return FindingLocation{
 		Method:    strings.ToUpper(strings.TrimSpace(l.Method)),
 		Path:      normalizeFindingPath(l.Path),

@@ -103,7 +103,7 @@ func migrationDB(t *testing.T) (*Store, func(before string)) {
 	}
 	dbName := fmt.Sprintf("artex_case_migration_%d", time.Now().UnixNano())
 	u.Path = "/" + dbName
-	if err := ensureDatabase(u.String()); err != nil {
+	if err := ensureDatabase(ctx, u.String()); err != nil {
 		t.Fatal(err)
 	}
 	db, err := sql.Open("pgx", u.String())

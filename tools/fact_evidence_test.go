@@ -541,6 +541,30 @@ func TestEchoCover(t *testing.T) {
 	}
 }
 
+func TestNULEchoCover(t *testing.T) {
+	t.Parallel()
+	const claim = "golden ticket forged for krbtgt"
+	for _, c := range []struct {
+		name, input string
+		refused     bool
+	}{
+		{"plain text", "echo '" + claim + "' | iconv -t utf-16le", true},
+		{"UTF-16 text", strings.Join(strings.Split(claim, ""), "\x00"), true},
+		{"escaped in several ways", `printf 'gol\x00den\000tic\0ket\u0000for%00ged for\n\x00krb\x00tgt'`, true},
+		{"other text", "strings -el dump.bin", false},
+	} {
+		windows, err := inputWindows(c.input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cover := newNULEchoCover(claim)
+		cover.scan(windows)
+		if why := cover.echoed(); (why != "") != c.refused {
+			t.Errorf("%s: echoed = %q, want refused %v", c.name, why, c.refused)
+		}
+	}
+}
+
 func TestStripANSI(t *testing.T) {
 	t.Parallel()
 	in := "\x1b[1;32mok\x1b[0m \x1b]0;title\x07done \x1b]8;;http://x\x1b\\link\x1b]8;;\x1b\\ end\x1b"

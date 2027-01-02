@@ -23,6 +23,7 @@ import { useFindingDetail, useFindings } from '../hooks/useFindings'
 import { freshRow, useFreshIds } from '../hooks/useFreshIds'
 import { useParamSync } from '../hooks/useParamSync'
 import { toast } from 'sonner'
+import { copyText } from '../lib/clipboard'
 import { downloadFile, exportCSV, exportJSON } from '../lib/export'
 import { compareSeverity, generateReport } from '../lib/report'
 import type { Finding, FindingDetail, Severity } from '../lib/types'
@@ -324,9 +325,9 @@ export default function Findings() {
                     <Button
                       variant="outline"
                       size="xs"
-                      onClick={() => {
-                        navigator.clipboard.writeText([...selectedIds].sort((a, b) => a - b).join(', '))
-                        toast.success('Finding IDs copied')
+                      onClick={async () => {
+                        const ids = [...selectedIds].sort((a, b) => a - b).join(', ')
+                        if (await copyText(ids)) toast.success('Finding IDs copied')
                       }}
                     >
                       Copy IDs
@@ -534,9 +535,8 @@ function DetailBody({ detail }: { detail: FindingDetail }) {
             <span className="text-xs text-muted-foreground">Finding #{detail.id}</span>
             <button
               type="button"
-              onClick={() => {
-                navigator.clipboard.writeText(String(detail.id))
-                toast.success('Finding ID copied')
+              onClick={async () => {
+                if (await copyText(String(detail.id))) toast.success('Finding ID copied')
               }}
               className="p-1 rounded hover:bg-accent text-muted-foreground hover:text-foreground transition-colors"
               title="Copy finding ID"

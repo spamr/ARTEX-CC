@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"sort"
 	"strconv"
@@ -138,10 +139,17 @@ func eachSquashedRun(s string, fn func(string)) {
 	}
 }
 
+// nulMark tells the hash of a stretch that leaves out NUL bytes from others.
+const nulMark = 1 << 63
+
+// nulForms are the NUL byte and the ways a command or request writes it.
+var nulForms = strings.NewReplacer("\x00", "", `\x00`, "", `\u0000`, "", `\000`, "", `\00`, "", `\0`, "", "%00", "")
+
 // inputWindows is what bind_fact_evidence keeps of text the agent wrote: the
 // distinct hashes of its stretches of echoRun letters and digits, as written,
-// without escapes and percent-decoded, sorted and big-endian. No stretch runs
-// from one text or form into the next.
+// without escapes and percent-decoded, sorted and big-endian. Those that only
+// join across a NUL byte are marked with nulMark, for a quote that holds one. No
+// stretch runs from one text or form into the next.
 func inputWindows(texts ...string) ([]byte, error) {
 	var hashes []uint64
 	add := func(h uint64) {
@@ -155,8 +163,16 @@ func inputWindows(texts ...string) ([]byte, error) {
 		}
 	}
 	for _, t := range texts {
-		for _, form := range []string{t, dropEscapes(t), percentDecode(t)} {
-			eachSquashedRun(form, func(run string) { eachWindow(run, add) })
+		forms := []string{t, dropEscapes(t), percentDecode(t)}
+		if bare := nulForms.Replace(t); bare != t {
+			forms = append(forms, bare, dropEscapes(bare), percentDecode(bare))
+		}
+		for i, form := range forms {
+			var mark uint64
+			if i >= 3 {
+				mark = nulMark
+			}
+			eachSquashedRun(form, func(run string) { eachWindow(run, func(h uint64) { add(h ^ mark) }) })
 			if len(hashes) > maxInputWindows {
 				slices.Sort(hashes)
 				if hashes = slices.Compact(hashes); len(hashes) > maxInputWindows {
@@ -196,6 +212,15 @@ func newEchoCover(evidence string) *echoCover {
 		c.starts[h] = append(c.starts[h], i)
 		i++
 	})
+	return c
+}
+
+// newNULEchoCover is newEchoCover for evidence that lost its NUL bytes.
+func newNULEchoCover(evidence string) *echoCover {
+	c := newEchoCover(evidence)
+	for h, starts := range maps.Clone(c.starts) {
+		c.starts[h^nulMark] = starts
+	}
 	return c
 }
 
@@ -316,8 +341,9 @@ func makeBindFactEvidence(es *evidence.Store, store Store, taskID, explorationID
 				return errResult("fact_id must be a fact node"), nil
 			}
 			quote, _ := node.Payload["evidence"].(string)
+			tooShort := fmt.Sprintf("fact %d needs an evidence line of at least %d letters and digits quoted from the command's output; record a new fact with one", factID, minEvidenceAlnum)
 			if len([]rune(squash(quote))) < minEvidenceAlnum {
-				return errResult(fmt.Sprintf("fact %d needs an evidence line of at least %d letters and digits quoted from the command's output; record a new fact with one", factID, minEvidenceAlnum)), nil
+				return errResult(tooShort), nil
 			}
 			capture, err := store.CommandCapture(ctx, taskID, evidenceID)
 			if err != nil {
@@ -330,16 +356,31 @@ func makeBindFactEvidence(es *evidence.Store, store Store, taskID, explorationID
 			if err != nil {
 				return errResult(fmt.Sprintf("evidence %s: %s", evidenceID, err.Error())), nil
 			}
-			if !strings.Contains(normalizeQuote(stripANSI(output)), normalizeQuote(quote)) {
+			found, byNUL := findQuote(stripANSI(output), quote)
+			if !found {
 				return errResult(fmt.Sprintf("fact %d not verified: its evidence does not appear in the output of evidence %s", factID, evidenceID)), nil
 			}
-			cover := newEchoCover(quote)
-			if err := store.EachCaptureInput(ctx, capture.FinishedAt, cover.scan); err != nil {
+			covers := []*echoCover{newEchoCover(quote)}
+			if byNUL {
+				// The letters and digits of \x00 stand for a byte then, not for text.
+				text := withoutNUL(quote)
+				if len([]rune(squash(text))) < minEvidenceAlnum {
+					return errResult(tooShort), nil
+				}
+				covers = append(covers, newNULEchoCover(text))
+			}
+			if err := store.EachCaptureInput(ctx, capture.FinishedAt, func(windows []byte) {
+				for _, c := range covers {
+					c.scan(windows)
+				}
+			}); err != nil {
 				return errResult("bind_fact_evidence failed: " + err.Error()), nil
 			}
-			if why := cover.echoed(); why != "" {
-				return errResult(fmt.Sprintf("fact %d not verified: %s, and text written into a command is not an observation; "+
-					"quote output lines the target produced rather than ones repeating a command, or prove the goal with a finding", factID, why)), nil
+			for _, c := range covers {
+				if why := c.echoed(); why != "" {
+					return errResult(fmt.Sprintf("fact %d not verified: %s, and text written into a command is not an observation; "+
+						"quote output lines the target produced rather than ones repeating a command, or prove the goal with a finding", factID, why)), nil
+				}
 			}
 			merge, observed := verifiedFields(node, FactVerifiedEvidence, evidenceID)
 			if err := store.UpdateNodeFields(ctx, explorationID, factID, "", merge); err != nil {

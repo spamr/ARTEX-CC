@@ -12,7 +12,8 @@
   "changes_cursor": "c1796436512530037..0",
   "coverage": {
    "entries": 9,
-   "gaps": 2
+   "gaps": 2,
+   "unexamined": 0
   },
   "description": "",
   "done_intents_total": 5,
@@ -1634,7 +1635,7 @@
   },
   {
    "name": "list_assets",
-   "description": "Query this engagement's assets: search by DSL expression, or fetch directly by id/ids; supports pagination.\nDSL: field=value fuzzy (ILIKE) | field==value exact | field!=value exclusion | numeric fields support > >= < <= | a bare word = full-text fuzzy; combine with AND/OR (AND binds tighter), parentheses for grouping.\nA filter may have at most 200 terms (comparisons and bare words) and 8192 bytes; split a longer list over several calls.\nWhen neither id nor ids is passed, dsl must be non-empty.\nAvailable fields: domain, root_domain, ip, url, page_title, icp, service_name, app_name, method, service_type, record_type, technology, software (product, version and extra info), port, status_code, company_id.\nMatch the parts of software separately, as in software=Apache AND software=2.4.49: nmap calls that product \"Apache httpd\", so software=\"Apache 2.4.49\" finds nothing. Only services whose software was recorded can match, so no match does not mean that a product is absent.",
+   "description": "Query this engagement's assets: search by DSL expression, or fetch directly by id/ids; supports pagination.\nDSL: field=value contains, ignoring case, with % and _ as plain characters | field==value exact | field!=value not equal | numeric fields support > >= < <= | a bare word = full-text fuzzy; combine with AND/OR (AND binds tighter), parentheses for grouping.\nFor text fields != compares the whole value: url!=admin still returns https://a.example/admin. technology!=nginx is the opposite of technology=nginx and also leaves out nginx/1.18.0.\nA filter may have at most 200 terms (comparisons and bare words) and 8192 bytes; split a longer list over several calls.\nWhen neither id nor ids is passed, dsl must be non-empty.\nAvailable fields: domain, root_domain, ip, url, page_title, icp, service_name, app_name, method, service_type, record_type, technology, software (product, version and extra info), port, status_code, company_id.\nMatch the parts of software separately, as in software=Apache AND software=2.4.49: nmap calls that product \"Apache httpd\", so software=\"Apache 2.4.49\" finds nothing. Only services whose software was recorded can match, so no match does not mean that a product is absent.",
    "read_only": true,
    "category": "assets",
    "schema": {
@@ -2310,7 +2311,7 @@
       "type": "object"
      },
      "evidence": {
-      "description": "required for no_issue_found: a fact id, intent id or traffic id that shows the test",
+      "description": "required for no_issue_found: what shows the test, named as \"fact 12\", \"finding 3\", \"intent 7\", by its traffic id or by the evidence id capture_command_output or save_evidence returned. Ids alone are refused when none of them is recorded in this engagement; anything else is stored, with a note naming ids that were not found and saying when nothing recorded backs it",
       "type": "string"
      },
      "intent_id": {
@@ -3363,6 +3364,29 @@
     },
     "required": [
      "id"
+    ],
+    "type": "object"
+   }
+  },
+  {
+   "name": "traffic_diff",
+   "description": "Compare two recorded HTTP exchanges, for access control tests: the same request sent as the account that owns the data (baseline) and as another account or without a login (comparison). Sends nothing. requests says whether the two differ only in credentials (same_except_credentials), credentials which cookies, login headers and login parameters differ and which are the same in both, and bodies whether the responses are identical, the same JSON in another order or spacing (same_json), or different, then with the JSON fields that differ. It shows names, not values: no cookie, header or body apart from Content-Type and Location, and addresses with their path but without their query values. Record both requests first, for example with traffic_replay and modify_headers, and read warnings, which name what can mislead. It is a comparison, not a verdict: the same answer for two accounts is a flaw only when the data is not meant for both.",
+   "read_only": true,
+   "category": "traffic",
+   "schema": {
+    "properties": {
+     "baseline_id": {
+      "description": "exchange id of the request as the account that may see the data",
+      "type": "string"
+     },
+     "comparison_id": {
+      "description": "exchange id of the same request as another account, or without a login",
+      "type": "string"
+     }
+    },
+    "required": [
+     "baseline_id",
+     "comparison_id"
     ],
     "type": "object"
    }

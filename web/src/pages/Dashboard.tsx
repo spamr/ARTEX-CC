@@ -247,7 +247,9 @@ export function UnownedChangesBanner({ warning, changes }: { warning?: UnownedWa
 
 function CoverageRing({ coverage, frontierOpen }: { coverage: Record<string, unknown>; frontierOpen: number }) {
   const entries = (typeof coverage.entries === 'number' ? coverage.entries : 0) as number
-  const gaps = (typeof coverage.gaps === 'number' ? coverage.gaps : 0) as number
+  // A risk class without an entry is a gap too, but not one of the entries.
+  const unexamined = typeof coverage.unexamined === 'number' ? coverage.unexamined : 0
+  const gaps = (typeof coverage.gaps === 'number' ? coverage.gaps : 0) - unexamined
   const tested = entries - gaps
   const total = entries + frontierOpen
 

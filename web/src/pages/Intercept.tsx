@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ListChecks, Pencil, Plus, ShieldCheck, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
@@ -528,6 +528,7 @@ function ApprovalsTab() {
 }
 
 export default function Intercept() {
+  const [params] = useSearchParams()
   const { data } = useQuery({
     queryKey: ['approvals'],
     queryFn: () => getApprovals(),
@@ -539,7 +540,7 @@ export default function Intercept() {
     <Page>
       <PageHeader title="Intercept" description="Control which tool calls chat subprocesses may make." />
 
-      <Tabs defaultValue="rules">
+      <Tabs defaultValue={params.get('tab') === 'approvals' ? 'approvals' : 'rules'}>
         <TabsList>
           <TabsTrigger value="rules">Rules</TabsTrigger>
           <TabsTrigger value="approvals">

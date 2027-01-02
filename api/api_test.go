@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/SREsAreHumanToo/ARTEX-CC/report"
 	"github.com/SREsAreHumanToo/ARTEX-CC/store"
 	"github.com/SREsAreHumanToo/ARTEX-CC/tools"
 )
@@ -320,6 +321,9 @@ func (m *mockStore) LogActivity(context.Context, int64, tools.ActivityEntry) (in
 }
 func (m *mockStore) ListActivity(_ context.Context, _ int64, _ tools.ActivityFilter) ([]tools.Activity, error) {
 	return m.listActivity, m.listActivityErr
+}
+func (m *mockStore) CoverageForReport(context.Context, int64) (*report.CoverageLedger, error) {
+	return nil, nil
 }
 func (m *mockStore) ListFindingsForReport(context.Context, int64) ([]tools.ReportFinding, error) {
 	return nil, nil
@@ -1175,6 +1179,9 @@ func TestHandleSSE_ReceivesEvents(t *testing.T) {
 func TestTruncate(t *testing.T) {
 	if got := truncate("hello", 10); got != "hello" {
 		t.Errorf("short string: want hello, got %q", got)
+	}
+	if got := truncate("héllo wörld", 2); got != "h..." {
+		t.Errorf("got %q, want the cut before the character", got)
 	}
 	if got := truncate("hello world", 5); got != "hello..." {
 		t.Errorf("long string: want hello..., got %q", got)

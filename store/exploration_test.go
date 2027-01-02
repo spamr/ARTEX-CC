@@ -40,7 +40,7 @@ func TestUtf8Clean(t *testing.T) {
 	}
 }
 
-func TestJsonbClean(t *testing.T) {
+func TestJSONBVisibleNUL(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
 		name  string
@@ -48,16 +48,17 @@ func TestJsonbClean(t *testing.T) {
 		want  string
 	}{
 		{"no nulls", `{"key":"value"}`, `{"key":"value"}`},
-		{"with null escape", `{"key":"val\u0000ue"}`, `{"key":"value"}`},
-		{"multiple null escapes", `{"a":"\u0000","b":"\u0000"}`, `{"a":"","b":""}`},
+		{"with null escape", `{"key":"val\u0000ue"}`, `{"key":"val\\x00ue"}`},
+		{"escaped backslash before u0000", `{"key":"C:\\u0000"}`, `{"key":"C:\\u0000"}`},
+		{"multiple null escapes", `{"a":"\u0000","b":"\u0000"}`, `{"a":"\\x00","b":"\\x00"}`},
 		{"normal escape", `{"a":"line\nbreak"}`, `{"a":"line\nbreak"}`},
 		{"empty", "", ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := string(jsonbClean([]byte(tt.input)))
+			got := string(jsonbVisibleNUL([]byte(tt.input)))
 			if got != tt.want {
-				t.Errorf("jsonbClean(%q) = %q, want %q", tt.input, got, tt.want)
+				t.Errorf("jsonbVisibleNUL(%q) = %q, want %q", tt.input, got, tt.want)
 			}
 		})
 	}

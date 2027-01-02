@@ -109,7 +109,7 @@ func (s *Store) ReleaseIntent(ctx context.Context, explorationID, nodeID int64, 
 	}
 	if _, err := tx.ExecContext(ctx,
 		`UPDATE exploration_nodes SET state = 'open', owner = NULL, claim_expires_at = NULL, payload = $2 WHERE id = $1`,
-		nodeID, string(out)); err != nil {
+		nodeID, string(jsonbVisibleNUL(out))); err != nil {
 		return fmt.Errorf("release intent %d: %w", nodeID, err)
 	}
 	return tx.Commit()

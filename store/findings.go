@@ -77,6 +77,9 @@ func (s *Store) AddFinding(ctx context.Context, f tools.FindingInput) (findingID
 	if status == "" {
 		status = FindingStatusPending
 	}
+	for _, p := range []*string{&f.VulnClass, &f.Name, &f.Summary, &f.Evidence, &f.Location.Path, &f.Location.Parameter, &f.Location.Operation} {
+		*p = visibleNUL(*p)
+	}
 
 	err = tx.QueryRowContext(ctx, `
 		INSERT INTO findings (task_id, vulnclass, name, severity, summary, evidence, worker, asset_ids, status, report,
@@ -270,6 +273,7 @@ const bindTrafficSQL = `
 // the traffic store's lock, so only a role that can weaken a binding waits for
 // the engagement's.
 func (s *Store) BindFindingTraffic(ctx context.Context, taskID, findingID int64, snapshotID, role, note string, position int) error {
+	note = visibleNUL(note)
 	if role != "proof" && role != "verification" {
 		return s.bindWeakTraffic(ctx, taskID, findingID, snapshotID, role, note, position)
 	}
@@ -978,7 +982,7 @@ func (s *Store) DismissFinding(ctx context.Context, taskID, findingID int64, rea
 	}
 	res, err := tx.ExecContext(ctx,
 		"UPDATE findings SET dismissed = true, dismiss_reason = $1, status = $2 WHERE id = $3 AND task_id = $4",
-		reason, FindingStatusFalsePositive, findingID, taskID)
+		visibleNUL(reason), FindingStatusFalsePositive, findingID, taskID)
 	if err != nil {
 		return err
 	}

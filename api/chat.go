@@ -290,7 +290,7 @@ func (a *API) handleSendMessage(w http.ResponseWriter, r *http.Request) {
 	if conv.Title == "New conversation" {
 		title := strings.TrimSpace(req.Message)
 		if len(title) > 60 {
-			title = title[:57] + "..."
+			title = strings.ToValidUTF8(title[:57], "") + "..."
 		}
 		if updated, err := a.chat.Update(id, func(c *Conversation) { c.Title = title }); err == nil {
 			a.Broadcast("conversation_updated", updated)

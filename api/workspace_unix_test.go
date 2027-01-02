@@ -37,3 +37,22 @@ func TestWorkspaceRefusesFIFO(t *testing.T) {
 		}
 	}
 }
+
+func TestWorkspaceWriteKeepsMode(t *testing.T) {
+	dir := t.TempDir()
+	do := workspaceDoHelper(t, dir)
+	p := filepath.Join(dir, "workspace", "run.sh")
+	for _, step := range []struct{ set, want os.FileMode }{{0, 0o600}, {0o755, 0o755}} {
+		if step.set != 0 {
+			if err := os.Chmod(p, step.set); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if c := do("PUT", "/api/workspace/file?path=run.sh", "x").Code; c != 204 {
+			t.Fatalf("put: %d", c)
+		}
+		if fi, err := os.Stat(p); err != nil || fi.Mode().Perm() != step.want {
+			t.Errorf("mode: %v %v, want %v", fi, err, step.want)
+		}
+	}
+}

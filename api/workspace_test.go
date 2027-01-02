@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 )
 
@@ -82,6 +83,125 @@ func TestWorkspaceStalledUpload(t *testing.T) {
 	}
 	if res.StatusCode != http.StatusRequestTimeout {
 		t.Errorf("stalled upload: %d, want %d", res.StatusCode, http.StatusRequestTimeout)
+	}
+}
+
+func TestWorkspaceBrokenUploadKeepsFile(t *testing.T) {
+	dir := t.TempDir()
+	mux := http.NewServeMux()
+	New(nil, nil, 1, 1, WithDataDir(dir)).registerWorkspaceRoutes(mux)
+	put := func(url string, body io.Reader) int {
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest("PUT", url, body))
+		return rec.Code
+	}
+	ws := filepath.Join(dir, "workspace")
+	if c := put("/api/workspace/file?path=a.txt", strings.NewReader("old")); c != 204 {
+		t.Fatalf("put: %d", c)
+	}
+	broken := func() io.Reader {
+		return io.MultiReader(strings.NewReader("partial"), iotest.ErrReader(io.ErrUnexpectedEOF))
+	}
+	for _, u := range []string{"a.txt", "new.txt", "new2.txt&create=1"} {
+		if c := put("/api/workspace/file?path="+u, broken()); c != 500 {
+			t.Errorf("broken upload of %s: %d, want 500", u, c)
+		}
+	}
+	if b, _ := os.ReadFile(filepath.Join(ws, "a.txt")); string(b) != "old" {
+		t.Errorf("a.txt after a broken upload: %q, want %q", b, "old")
+	}
+	entries, err := os.ReadDir(ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 {
+		t.Errorf("a broken upload left files behind: %v", entries)
+	}
+}
+
+type readerFunc func([]byte) (int, error)
+
+func (f readerFunc) Read(p []byte) (int, error) { return f(p) }
+
+func TestWorkspaceBrokenCreateKeepsNewerFile(t *testing.T) {
+	dir := t.TempDir()
+	mux := http.NewServeMux()
+	New(nil, nil, 1, 1, WithDataDir(dir)).registerWorkspaceRoutes(mux)
+	put := func(url string, body io.Reader) int {
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest("PUT", url, body))
+		return rec.Code
+	}
+	broken := readerFunc(func([]byte) (int, error) {
+		if c := put("/api/workspace/file?path=a.txt", strings.NewReader("complete")); c != 204 {
+			t.Errorf("the other upload: %d", c)
+		}
+		return 0, io.ErrUnexpectedEOF
+	})
+	if c := put("/api/workspace/file?create=1&path=a.txt", broken); c != 500 {
+		t.Errorf("broken create: %d, want 500", c)
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, "workspace", "a.txt")); string(b) != "complete" {
+		t.Errorf("the file of the other upload: %q %v", b, err)
+	}
+}
+
+func TestWorkspaceDeleteFolderNotEmpty(t *testing.T) {
+	do := workspaceDoHelper(t, t.TempDir())
+	do("PUT", "/api/workspace/file?path=sub/a.txt", "x")
+	if rec := do("DELETE", "/api/workspace/file?path=sub", ""); rec.Code != 409 || !strings.Contains(rec.Body.String(), "not empty") {
+		t.Errorf("delete a folder with a file in it: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestWorkspaceCreateRefusesTakenName(t *testing.T) {
+	dir := t.TempDir()
+	do := workspaceDoHelper(t, dir)
+	do("PUT", "/api/workspace/file?path=a.txt", "old")
+	do("POST", "/api/workspace/mkdir?path=sub", "")
+	for _, p := range []string{"a.txt", "sub"} {
+		if rec := do("PUT", "/api/workspace/file?create=1&path="+p, ""); rec.Code != 409 {
+			t.Errorf("create %s: %d %s, want 409", p, rec.Code, rec.Body.String())
+		}
+		if rec := do("POST", "/api/workspace/mkdir?path="+p, ""); rec.Code != 409 {
+			t.Errorf("mkdir %s: %d %s, want 409", p, rec.Code, rec.Body.String())
+		}
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, "workspace", "a.txt")); string(b) != "old" {
+		t.Errorf("a.txt: %q, want %q", b, "old")
+	}
+	if c := do("PUT", "/api/workspace/file?create=1&path=x/b.txt", "new").Code; c != 204 {
+		t.Errorf("create x/b.txt: %d", c)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, "workspace", "x", "b.txt")); string(b) != "new" {
+		t.Errorf("x/b.txt: %q", b)
+	}
+}
+
+func TestWorkspaceInterruptedUploadLeftovers(t *testing.T) {
+	dir := t.TempDir()
+	do := workspaceDoHelper(t, dir)
+	do("PUT", "/api/workspace/file?path=a.txt", "x")
+	ws := filepath.Join(dir, "workspace")
+	before := filepath.Join(ws, uploadPrefix+"BEFORE")
+	running := filepath.Join(ws, uploadPrefix+"RUNNING")
+	for _, p := range []string{before, running} {
+		if err := os.WriteFile(p, []byte("part"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old := serverStart.Add(-time.Minute)
+	if err := os.Chtimes(before, old, old); err != nil {
+		t.Fatal(err)
+	}
+	if body := do("GET", "/api/workspace", "").Body.String(); strings.Contains(body, uploadPrefix) || !strings.Contains(body, "a.txt") {
+		t.Errorf("list: %s", body)
+	}
+	if _, err := os.Stat(before); !os.IsNotExist(err) {
+		t.Errorf("the leftover of an earlier run is still there: %v", err)
+	}
+	if _, err := os.Stat(running); err != nil {
+		t.Errorf("a running upload was removed: %v", err)
 	}
 }
 
@@ -291,5 +411,22 @@ func TestWorkspaceSymlinkInside(t *testing.T) {
 	}
 	if rec := do("GET", "/api/workspace/file?path=alias.txt", ""); rec.Code != 200 || rec.Body.String() != "inside" {
 		t.Fatalf("read inside link: %d %q", rec.Code, rec.Body.String())
+	}
+	if err := os.Symlink("notes", filepath.Join(dir, "workspace", "dir")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../alias.txt", filepath.Join(dir, "workspace", "notes", "back.txt")); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{"alias.txt", "dir/back.txt"} {
+		if c := do("PUT", "/api/workspace/file?path="+p, "via "+p).Code; c != 204 {
+			t.Fatalf("write %s: %d", p, c)
+		}
+		if b, _ := os.ReadFile(filepath.Join(dir, "workspace", "notes", "a.txt")); string(b) != "via "+p {
+			t.Errorf("notes/a.txt after writing %s: %q", p, b)
+		}
+		if fi, err := os.Lstat(filepath.Join(dir, "workspace", filepath.FromSlash(p))); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+			t.Errorf("%s is no longer a link: %v %v", p, fi, err)
+		}
 	}
 }

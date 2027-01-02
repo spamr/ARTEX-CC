@@ -176,6 +176,13 @@ var numericFields = map[string]bool{
 	"status_code": true,
 }
 
+var likeEscaper = strings.NewReplacer(`\`, `\\`, "%", `\%`, "_", `\_`)
+
+// contains is an ILIKE pattern for text that holds value.
+func contains(value string) string {
+	return "%" + likeEscaper.Replace(value) + "%"
+}
+
 type dslParser struct {
 	tokens    []token
 	pos       int
@@ -299,14 +306,14 @@ func (p *dslParser) parseComparison(field, op string) (string, error) {
 	if fieldLower == "technology" {
 		switch op {
 		case "=":
-			param := p.addParam("%" + value + "%")
+			param := p.addParam(contains(value))
 			return "EXISTS (SELECT 1 FROM unnest(technologies) t WHERE t ILIKE " + param + ")", nil
 		case "==":
 			param := p.addParam(value)
 			return "EXISTS (SELECT 1 FROM unnest(technologies) t WHERE t = " + param + ")", nil
 		case "!=":
-			param := p.addParam(value)
-			return "NOT EXISTS (SELECT 1 FROM unnest(technologies) t WHERE t = " + param + ")", nil
+			param := p.addParam(contains(value))
+			return "NOT EXISTS (SELECT 1 FROM unnest(technologies) t WHERE t ILIKE " + param + ")", nil
 		default:
 			return "", fmt.Errorf("operator %s not supported for technology", op)
 		}
@@ -332,6 +339,9 @@ func (p *dslParser) parseComparison(field, op string) (string, error) {
 		n, err := strconv.ParseInt(value, 10, 64)
 		if err != nil {
 			return "", fmt.Errorf("%s requires a numeric value", field)
+		}
+		if fieldLower == "port" && (n < 0 || n > 65535) {
+			return "", fmt.Errorf("port must be from 0 to 65535")
 		}
 		param := p.addParam(n)
 		switch op {
@@ -361,7 +371,7 @@ func (p *dslParser) parseComparison(field, op string) (string, error) {
 
 	switch op {
 	case "=":
-		param := p.addParam("%" + value + "%")
+		param := p.addParam(contains(value))
 		return col + " ILIKE " + param, nil
 	case "==":
 		param := p.addParam(value)
@@ -375,7 +385,7 @@ func (p *dslParser) parseComparison(field, op string) (string, error) {
 }
 
 func (p *dslParser) bareTextSearch(text string) string {
-	param := p.addParam("%" + text + "%")
+	param := p.addParam(contains(text))
 	return "(domain ILIKE " + param +
 		" OR ip ILIKE " + param +
 		" OR url ILIKE " + param +

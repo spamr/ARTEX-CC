@@ -6,6 +6,7 @@ import { freshRow, useFreshIds } from '../../hooks/useFreshIds'
 import { useParamSync } from '../../hooks/useParamSync'
 import { type StreamDirection, useTCPStream, useTCPStreamData, useTCPStreams } from '../../hooks/useTraffic'
 import { hexColumns, hexDump, textDump } from '../../lib/bytes'
+import { copyText } from '../../lib/clipboard'
 import { selectedRow } from '../../lib/status'
 import type { TCPStreamDetail, TCPStreamPage } from '../../lib/types'
 import { cn, formatBytes, formatHostPort } from '../../lib/utils'
@@ -273,8 +274,8 @@ function StreamPanel({ stream, direction, mode, className }: { stream: TCPStream
   )
   const last = Math.max(0, Math.ceil(kept / CHUNK) - 1) * CHUNK
 
-  const copy = () => {
-    navigator.clipboard.writeText(shown).then(() => toast.success('Copied to clipboard'))
+  const copy = async () => {
+    if (await copyText(shown)) toast.success('Copied to clipboard')
   }
 
   return (

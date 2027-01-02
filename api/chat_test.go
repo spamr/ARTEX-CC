@@ -385,6 +385,26 @@ func TestChatSendMessageAndMessages(t *testing.T) {
 	}
 }
 
+func TestChatTitleIsCutBetweenCharacters(t *testing.T) {
+	srv, a := newChatTestServer(t, newMockRunner(true))
+	_, body := doJSON(t, "POST", srv.URL+"/api/conversations", CreateConversationRequest{})
+	var c Conversation
+	if err := json.Unmarshal(body, &c); err != nil {
+		t.Fatal(err)
+	}
+	msg := strings.Repeat("é", 40)
+	if resp, body := doJSON(t, "POST", srv.URL+"/api/conversations/"+c.ID+"/messages", SendMessageRequest{Message: msg}); resp.StatusCode != 202 {
+		t.Fatalf("send: %d %s", resp.StatusCode, body)
+	}
+	got, err := a.chat.Get(c.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := strings.Repeat("é", 28) + "..."; got.Title != want {
+		t.Errorf("title = %q, want %q", got.Title, want)
+	}
+}
+
 func TestChatSendMessageUnavailable(t *testing.T) {
 	for name, runner := range map[string]*mockRunner{
 		"no runner":   nil,

@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -214,7 +215,7 @@ func TestBuildDSLWhere(t *testing.T) {
 		{
 			"technology not equal",
 			"technology!=Nginx",
-			"NOT EXISTS (SELECT 1 FROM unnest(technologies) t WHERE t = $1)",
+			"NOT EXISTS (SELECT 1 FROM unnest(technologies) t WHERE t ILIKE $1)",
 			1,
 			false,
 		},
@@ -369,6 +370,18 @@ func TestBuildDSLWhereStatusCodeRange(t *testing.T) {
 	}
 	if len(args) != 1 {
 		t.Errorf("args count = %d, want 1", len(args))
+	}
+}
+
+func TestBuildDSLWherePortRange(t *testing.T) {
+	t.Parallel()
+	for _, filter := range []string{"port=99999999999", "port!=65536", "port>-1"} {
+		if _, _, err := buildDSLWhere(filter); err == nil || !strings.Contains(err.Error(), "port must be from 0 to 65535") {
+			t.Errorf("%s: error %v, want the port range", filter, err)
+		}
+	}
+	if _, _, err := buildDSLWhere("port<=65535"); err != nil {
+		t.Error(err)
 	}
 }
 

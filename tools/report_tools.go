@@ -35,6 +35,11 @@ func makeGenerateReport(store Store, taskID, explorationID int64) Tool {
 				return errResult(err.Error()), nil
 			}
 
+			coverage, err := store.CoverageForReport(ctx, taskID)
+			if err != nil {
+				return errResult(err.Error()), nil
+			}
+
 			var leadIDs []int64
 			for _, f := range findings {
 				if f.Status == FindingStatusLead {
@@ -97,6 +102,7 @@ func makeGenerateReport(store Store, taskID, explorationID int64) Tool {
 				GeneratedAt:      now,
 				AssetCounts:      assetCounts,
 				Findings:         reportFindings,
+				Coverage:         coverage,
 				TargetChanges:    reportChanges,
 				UnownedThreshold: UnownedChangeThreshold,
 				EndTime:          EndTime,

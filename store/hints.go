@@ -172,7 +172,7 @@ func (s *Store) updateHint(ctx context.Context, explorationID, nodeID int64, new
 	}
 	if _, err := tx.ExecContext(ctx,
 		`UPDATE exploration_nodes SET state = $2, payload = $3 WHERE id = $1`,
-		nodeID, newState, string(out)); err != nil {
+		nodeID, newState, string(jsonbVisibleNUL(out))); err != nil {
 		return fmt.Errorf("update hint %d: %w", nodeID, err)
 	}
 	return tx.Commit()

@@ -7,7 +7,7 @@ import { navGroups, type NavGroup } from '../lib/nav'
 import { preloadPage } from '../lib/pages'
 import { SOURCE_URL } from '../lib/source'
 import { connectionLabels, useConnectionState } from '../hooks/useConnectionState'
-import { useNavBadges, type NavBadge } from '../hooks/useNavBadges'
+import { badgeArrival, useNavBadges, type NavBadge } from '../hooks/useNavBadges'
 import { useSSEStatus } from '../hooks/useSSEStatus'
 import { useUnreadFindings, clearUnread } from '../hooks/useUnreadFindings'
 import { usePreferences } from '../stores/preferences'
@@ -146,6 +146,7 @@ function NavSection({ group, rail, open, onOpenChange, badges, unread, onNavigat
                       className={cn(
                         'absolute -top-1 -right-1.5 block size-2 rounded-full',
                         badge.urgent ? 'bg-destructive' : 'bg-muted-foreground',
+                        badge.arriving && badgeArrival,
                       )}
                     />
                   )}
@@ -159,6 +160,7 @@ function NavSection({ group, rail, open, onOpenChange, badges, unread, onNavigat
                     className={cn(
                       'ml-auto inline-flex items-center justify-center rounded-full px-1.5 py-0.5 text-xs font-semibold leading-none',
                       badge.urgent ? 'bg-destructive/15 text-destructive' : 'bg-muted text-muted-foreground',
+                      badge.arriving && badgeArrival,
                     )}
                   >
                     {badge.count}

@@ -153,7 +153,8 @@ func makeListAssets(store Store, taskID int64) Tool {
 		Name:     "list_assets",
 		Category: CategoryAssets,
 		Description: "Query this engagement's assets: search by DSL expression, or fetch directly by id/ids; supports pagination.\n" +
-			"DSL: field=value fuzzy (ILIKE) | field==value exact | field!=value exclusion | numeric fields support > >= < <= | a bare word = full-text fuzzy; combine with AND/OR (AND binds tighter), parentheses for grouping.\n" +
+			"DSL: field=value contains, ignoring case, with % and _ as plain characters | field==value exact | field!=value not equal | numeric fields support > >= < <= | a bare word = full-text fuzzy; combine with AND/OR (AND binds tighter), parentheses for grouping.\n" +
+			"For text fields != compares the whole value: url!=admin still returns https://a.example/admin. technology!=nginx is the opposite of technology=nginx and also leaves out nginx/1.18.0.\n" +
 			"A filter may have at most 200 terms (comparisons and bare words) and 8192 bytes; split a longer list over several calls.\n" +
 			"When neither id nor ids is passed, dsl must be non-empty.\n" +
 			"Available fields: domain, root_domain, ip, url, page_title, icp, service_name, app_name, method, service_type, record_type, technology, software (product, version and extra info), port, status_code, company_id.\n" +

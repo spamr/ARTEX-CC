@@ -4,6 +4,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestParseNmapXML(t *testing.T) {
@@ -660,6 +661,21 @@ func TestNucleiMatcherAndExtracted(t *testing.T) {
 	}
 	if !strings.Contains(f.Evidence, "extracted: AKIA1234567890ABCDEF, secret/path") {
 		t.Errorf("evidence should contain extracted results, got: %s", f.Evidence)
+	}
+}
+
+func TestNucleiLongSummaryIsCutBetweenCharacters(t *testing.T) {
+	t.Parallel()
+	for pad := range 3 {
+		name := strings.Repeat("a", pad) + strings.Repeat("漏", 200)
+		r, err := ParseNuclei(`{"template-id":"x","info":{"name":"` + name + `","severity":"high"},"host":"http://t"}`)
+		if err != nil || len(r.Findings) != 1 {
+			t.Fatalf("ParseNuclei: %v, %+v", err, r)
+		}
+		got, cut := strings.CutSuffix(r.Findings[0].Summary, "...")
+		if !cut || !utf8.ValidString(got) || !strings.HasPrefix(name, got) || len(got) < 495 {
+			t.Errorf("summary = %q", r.Findings[0].Summary)
+		}
 	}
 }
 

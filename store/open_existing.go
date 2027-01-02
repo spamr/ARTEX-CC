@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/stdlib"
 )
@@ -28,12 +27,9 @@ const ExistingConnectTimeout = 3 * time.Second
 // throughout. It returns ErrSchemaMismatch unless the base schema and the
 // latest migration match this binary's.
 func OpenExisting(ctx context.Context, dsn string) (*Store, error) {
-	cfg, err := pgx.ParseConfig(dsn)
+	cfg, err := connConfig(dsn, ExistingConnectTimeout)
 	if err != nil {
 		return nil, err
-	}
-	if cfg.ConnectTimeout == 0 {
-		cfg.ConnectTimeout = ExistingConnectTimeout
 	}
 	db := stdlib.OpenDB(*cfg)
 	db.SetMaxOpenConns(2)

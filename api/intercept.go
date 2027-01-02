@@ -72,6 +72,7 @@ func (a *API) registerInterceptRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("PATCH /api/intercept/rules/{id}", a.handleUpdateRule)
 	mux.HandleFunc("DELETE /api/intercept/rules/{id}", a.handleDeleteRule)
 	mux.HandleFunc("GET /api/approvals", a.handleListApprovals)
+	mux.HandleFunc("GET /api/approvals/count", a.handleCountApprovals)
 	mux.HandleFunc("GET /api/approvals/{id}/files", a.handleApprovalFiles)
 	mux.HandleFunc("POST /api/approvals/{id}/decide", a.handleDecideApproval)
 }
@@ -418,6 +419,10 @@ func (a *API) handleListApprovals(w http.ResponseWriter, r *http.Request) {
 		list = filtered
 	}
 	writeJSON(w, http.StatusOK, list)
+}
+
+func (a *API) handleCountApprovals(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]int{"pending": a.approvals.count()})
 }
 
 func (a *API) handleDecideApproval(w http.ResponseWriter, r *http.Request) {

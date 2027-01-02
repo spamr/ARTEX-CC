@@ -11,6 +11,7 @@ import { pageLoaders, usePagePending } from './lib/pages'
 import { cn } from './lib/utils'
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts'
 import { useDocumentTitle } from './hooks/useDocumentTitle'
+import { APPROVAL_TOASTER } from './hooks/useApprovalToast'
 import { useSSERefresh } from './hooks/useSSERefresh'
 import { AUTH_REQUIRED_EVENT, checkAuthStatus } from './lib/auth'
 import { Dashboard } from './pages/Dashboard'
@@ -72,7 +73,6 @@ function PagePendingBar() {
 }
 
 function MainLayout() {
-  useSSERefresh()
   useKeyboardShortcuts()
   useDocumentTitle()
 
@@ -82,6 +82,12 @@ function MainLayout() {
   const [showPalette, setShowPalette] = useState(false)
   const toggleHelp = useCallback(() => setShowHelp(v => !v), [])
   const togglePalette = useCallback(() => setShowPalette(v => !v), [])
+  const closeOverlays = useCallback(() => {
+    setMobileMenuOpen(false)
+    setShowHelp(false)
+    setShowPalette(false)
+  }, [])
+  useSSERefresh(closeOverlays)
   const { sidebar_collapsed, setSidebarCollapsed, content_layout } = usePreferences()
   const mainRef = useRef<HTMLElement>(null)
 
@@ -165,6 +171,7 @@ function MainLayout() {
       </div>
       <ShortcutsHelp open={showHelp} onClose={() => setShowHelp(false)} />
       <CommandPalette open={showPalette} onClose={() => setShowPalette(false)} />
+      <Toaster id={APPROVAL_TOASTER} className="approval-toaster" customAriaLabel="Waiting approval" hotkey={[]} />
       <Toaster />
     </div>
   )

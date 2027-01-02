@@ -24,8 +24,8 @@ func (s *Store) LogActivity(ctx context.Context, explorationID int64, entry tool
 		entry.Kind,
 		entry.Tool,
 		entry.IsError,
-		entry.Summary,
-		entry.Detail,
+		visibleNUL(entry.Summary),
+		visibleNUL(entry.Detail),
 	).Scan(&id)
 	if err == sql.ErrNoRows {
 		return 0, fmt.Errorf("node_id %d: %w", entry.NodeID, tools.ErrNodeNotFound)
@@ -42,7 +42,7 @@ func (s *Store) LogTaskActivity(ctx context.Context, taskID int64, entry tools.A
 		SELECT e.id, $2, $3, $4, $5::boolean, $6, $7
 		FROM tasks t JOIN explorations e ON e.id = t.exploration_id
 		WHERE t.id = $1 FOR KEY SHARE OF e`,
-		taskID, entry.Worker, entry.Kind, entry.Tool, entry.IsError, entry.Summary, entry.Detail)
+		taskID, entry.Worker, entry.Kind, entry.Tool, entry.IsError, visibleNUL(entry.Summary), visibleNUL(entry.Detail))
 	return err
 }
 

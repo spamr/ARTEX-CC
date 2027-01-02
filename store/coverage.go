@@ -10,6 +10,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/SREsAreHumanToo/ARTEX-CC/report"
 	"github.com/SREsAreHumanToo/ARTEX-CC/tools"
 )
 
@@ -59,6 +60,7 @@ func ValidCoverageOutcome(o string) bool {
 }
 
 func normalizeCoverageField(s string) string {
+	s = visibleNUL(s)
 	s = strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) || r == ' ' || r == ' ' {
 			return ' '
@@ -101,6 +103,12 @@ func (s *Store) RecordCoverage(ctx context.Context, taskID int64, entry tools.Co
 		if utf8.RuneCountInString(f.v) > f.max {
 			return fmt.Errorf("%s too long (max %d)", f.name, f.max)
 		}
+	}
+	switch {
+	case e.Outcome == OutcomeNoIssueFound && e.Evidence == "":
+		return fmt.Errorf("no_issue_found needs evidence that shows the test; record needs_follow_up when there is none")
+	case (e.Outcome == OutcomeRuledOut || e.Outcome == OutcomeNotApplicable) && e.Reason == "":
+		return fmt.Errorf("%s needs a reason", e.Outcome)
 	}
 
 	tx, err := s.BeginTx(ctx, nil)
@@ -218,6 +226,21 @@ func (s *Store) CoverageStats(taskID int64) (*CoverageStats, error) {
 	stats.Gaps = append(unrecorded, stats.Gaps...)
 
 	return stats, nil
+}
+
+func (s *Store) CoverageForReport(_ context.Context, taskID int64) (*report.CoverageLedger, error) {
+	stats, err := s.CoverageStats(taskID)
+	if err != nil {
+		return nil, err
+	}
+	ledger := &report.CoverageLedger{}
+	for _, e := range stats.Entries {
+		ledger.Entries = append(ledger.Entries, report.CoverageEntry{Surface: e.Surface, RiskArea: e.RiskArea, Outcome: e.Outcome})
+	}
+	for _, g := range stats.Gaps {
+		ledger.Gaps = append(ledger.Gaps, report.CoverageGap(g))
+	}
+	return ledger, nil
 }
 
 func (s *Store) ListCoverageGaps(ctx context.Context, taskID int64, explorationID int64) (*tools.CoverageGaps, error) {

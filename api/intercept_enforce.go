@@ -1374,6 +1374,12 @@ func (w *approvalWaiters) call(id string) *waitingCall {
 	return w.calls[id]
 }
 
+func (w *approvalWaiters) count() int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return len(w.ch)
+}
+
 func (w *approvalWaiters) waiting(id string) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -1858,7 +1864,10 @@ func (a *API) awaitApproval(ctx context.Context, runner *Runner, call toolCall, 
 		return deny(fmt.Sprintf("Not run: this call needs the operator's approval, and %v. Wait until the operator has decided some of them, then make the call again.", err)), nil
 	}
 	a.approvals.hold(ap.ID, held.files)
-	defer a.approvals.remove(ap.ID)
+	defer func() {
+		a.approvals.remove(ap.ID)
+		a.Broadcast("approval_closed", map[string]string{"id": ap.ID})
+	}()
 	interceptMu.Lock()
 	list, err := a.loadApprovals()
 	if err == nil {

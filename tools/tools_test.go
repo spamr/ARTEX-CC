@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/SREsAreHumanToo/ARTEX-CC/report"
 )
 
 type mockStore struct{}
@@ -288,6 +290,10 @@ func (m *mockStore) GetEngagement(_ context.Context, _ int64) (*EngagementDetail
 
 func (m *mockStore) ListFindingsForReport(_ context.Context, _ int64) ([]ReportFinding, error) {
 	return nil, nil
+}
+
+func (m *mockStore) CoverageForReport(_ context.Context, _ int64) (*report.CoverageLedger, error) {
+	return &report.CoverageLedger{}, nil
 }
 
 func (m *mockStore) BindFindingTraffic(_ context.Context, _, _ int64, _, _, _ string, _ int) error {

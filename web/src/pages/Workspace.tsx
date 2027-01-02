@@ -4,6 +4,7 @@ import { useSearchParams } from 'react-router-dom'
 import { Download, FilePlus, FileText, FolderIcon, FolderPlus, Pencil, RefreshCw, Trash2, Upload } from 'lucide-react'
 import { toast } from 'sonner'
 import {
+  createWorkspaceFile,
   deleteWorkspacePath,
   fileUrl,
   joinPath,
@@ -198,7 +199,7 @@ export default function Workspace() {
     mutationFn: async ({ kind, name }: { kind: 'file' | 'folder'; name: string }) => {
       const path = joinPath(dir, name)
       if (kind === 'folder') await makeWorkspaceDir(path)
-      else await writeWorkspaceFile(path, '')
+      else await createWorkspaceFile(path)
       return { kind, path }
     },
     onSuccess: ({ kind, path }) => {

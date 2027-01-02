@@ -27,7 +27,7 @@ export interface NavItem {
   to: string
   icon: LucideIcon
   label: string
-  badgeKey?: 'findings' | 'assets' | 'scope'
+  badgeKey?: 'findings' | 'assets' | 'scope' | 'intercept'
 }
 
 export interface NavGroup {
@@ -67,7 +67,7 @@ export const navGroups: NavGroup[] = [
       { to: '/agents', icon: Bot, label: 'Agents' },
       { to: '/mcp-servers', icon: Plug, label: 'MCP' },
       { to: '/tools', icon: Wrench, label: 'Tools' },
-      { to: '/intercept', icon: Radio, label: 'Intercept' },
+      { to: '/intercept', icon: Radio, label: 'Intercept', badgeKey: 'intercept' },
       { to: '/logs', icon: ScrollText, label: 'Logs' },
       { to: '/settings', icon: SettingsIcon, label: 'Settings' },
     ],

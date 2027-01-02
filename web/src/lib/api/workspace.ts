@@ -43,6 +43,10 @@ export async function writeWorkspaceFile(path: string, content: BodyInit) {
   await check(await fetch(`${BASE}/file${q(path)}`, { method: 'PUT', body: content }))
 }
 
+export async function createWorkspaceFile(path: string) {
+  await check(await fetch(`${BASE}/file${q(path)}&create=1`, { method: 'PUT' }))
+}
+
 export async function deleteWorkspacePath(path: string) {
   await check(await fetch(`${BASE}/file${q(path)}`, { method: 'DELETE' }))
 }

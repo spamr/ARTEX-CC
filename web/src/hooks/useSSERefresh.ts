@@ -1,6 +1,7 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { useCallback, useEffect, useRef } from 'react'
 import { useNavigate } from 'react-router-dom'
+import { useApprovalToast } from './useApprovalToast'
 import { useSSE, type SSEEvent } from './useSSE'
 import { toast } from 'sonner'
 import { incrementUnread } from './useUnreadFindings'
@@ -52,6 +53,7 @@ export const invalidations: Record<string, readonly string[]> = {
   claims_released: graphKeys,
   change_unowned_over_threshold: ['engagement'],
   approval_requested: ['approvals'],
+  approval_closed: ['approvals'],
 }
 
 const releaseReasons: Record<string, string> = {
@@ -83,9 +85,10 @@ function changeUnownedToast(a: ChangeUnownedAlert) {
   }
 }
 
-export function useSSERefresh() {
+export function useSSERefresh(closeOverlays: () => void) {
   const queryClient = useQueryClient()
   const navigate = useNavigate()
+  const showApprovalAgain = useApprovalToast(closeOverlays)
   const unownedToasts = useRef(new Set<number>())
 
   useEffect(
@@ -122,6 +125,9 @@ export function useSSERefresh() {
         case 'node_added':
           toast.info(label ? `Graph updated: ${label}` : 'Graph updated')
           break
+        case 'approval_requested':
+          showApprovalAgain()
+          break
         case 'claims_released': {
           const t = claimsReleasedToast(event.data as ClaimsReleasedAlert)
           toast.warning(t.title, {
@@ -144,7 +150,7 @@ export function useSSERefresh() {
         }
       }
     },
-    [queryClient, navigate],
+    [queryClient, navigate, showApprovalAgain],
   )
 
   useSSE('/api/events', handleEvent)

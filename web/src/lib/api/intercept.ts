@@ -101,6 +101,10 @@ export async function getApprovals(status?: ApprovalStatus) {
   return list.map(a => (a.expires_in_ms === undefined ? a : { ...a, deadline: now + a.expires_in_ms }))
 }
 
+export async function getApprovalCount() {
+  return (await request<{ pending: number }>('/api/approvals/count')).pending
+}
+
 // Polls every `every` ms, or sooner to ask for the outcome as soon as a wait ends.
 export function approvalPollInterval(list: Approval[] | undefined, every: number) {
   const now = Date.now()

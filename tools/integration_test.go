@@ -500,8 +500,9 @@ func TestIntegrationCoverageWorkflow(t *testing.T) {
 		t.Fatal("expected 2 assets")
 	}
 
+	iRunToolOK(t, reg, "record_fact", `{"facts":[{"summary":"api rejects quotes"}]}`)
 	r = iRunToolOK(t, reg, "record_coverage",
-		`{"surface":"target.com","risk_area":"sqli","outcome":"no_issue_found","evidence":"fact:1"}`)
+		`{"surface":"target.com","risk_area":"sqli","outcome":"no_issue_found","evidence":"fact:10"}`)
 	if r.Content != "recorded" {
 		t.Fatalf("expected 'recorded', got %q", r.Content)
 	}

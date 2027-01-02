@@ -125,6 +125,9 @@ func (s *Store) RecordTargetChange(ctx context.Context, explorationID int64, in 
 	if err := lockExploration(ctx, tx, explorationID); err != nil {
 		return nil, err
 	}
+	for _, p := range []*string{&in.Target, &in.Resource, &in.Backup, &in.Note} {
+		*p = visibleNUL(*p)
+	}
 
 	var intentID any
 	if in.IntentID != 0 {

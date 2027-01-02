@@ -60,4 +60,21 @@ describe('Dashboard', () => {
     renderDashboard()
     expect(await screen.findByText('No coverage data yet')).toBeInTheDocument()
   })
+
+  it('leaves risk classes without an entry out of the coverage ring', async () => {
+    mockEngagement.value = {
+      task_id: 1,
+      exploration_id: 2,
+      description: '',
+      goal: '',
+      done_intents_total: 0,
+      frontier_open: 0,
+      findings_total: 0,
+      facts: 0,
+      coverage: { entries: 5, gaps: 4, unexamined: 3 },
+    }
+    renderDashboard()
+    expect(await screen.findByText('Tested: 4')).toBeInTheDocument()
+    expect(screen.getByText('Needs follow-up: 1')).toBeInTheDocument()
+  })
 })

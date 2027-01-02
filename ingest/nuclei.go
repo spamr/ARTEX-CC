@@ -72,7 +72,7 @@ func ParseNuclei(data string) (*Result, error) {
 			summary += ": " + nr.Info.Description
 		}
 		if len(summary) > 500 {
-			summary = summary[:497] + "..."
+			summary = strings.ToValidUTF8(summary[:497], "") + "..."
 		}
 
 		evidence := fmt.Sprintf("template: %s, host: %s", nr.TemplateID, host)

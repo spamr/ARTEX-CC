@@ -113,3 +113,18 @@ func TestSkillPutUpdate(t *testing.T) {
 		t.Fatalf("update: code=%d %+v", code, s)
 	}
 }
+
+func TestSkillCreateRefusesTakenName(t *testing.T) {
+	srv := newSkillsTestServer(t)
+	if code, body := agentsDo(t, srv, "PUT", "/api/skills/my-skill?create=1", `{"description":"v1","content":"c1"}`); code != 200 {
+		t.Fatalf("create: code=%d body=%s", code, body)
+	}
+	if code, body := agentsDo(t, srv, "PUT", "/api/skills/my-skill?create=1", `{"description":"v2","content":"c2"}`); code != 409 {
+		t.Errorf("create with a taken name: code=%d body=%s, want 409", code, body)
+	}
+	_, body := agentsDo(t, srv, "GET", "/api/skills", "")
+	var list []Skill
+	if err := json.Unmarshal(body, &list); err != nil || len(list) != 1 || list[0].Content != "c1" {
+		t.Errorf("skills after the refusal: %v %s", err, body)
+	}
+}

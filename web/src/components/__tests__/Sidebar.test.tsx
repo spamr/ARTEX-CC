@@ -8,11 +8,13 @@ import type { EngagementData } from '../../lib/types'
 
 const getScope = vi.hoisted(() => vi.fn<() => Promise<ScopeEntry[]>>())
 const getEngagement = vi.hoisted(() => vi.fn<() => Promise<EngagementData | undefined>>())
+const getApprovalCount = vi.hoisted(() => vi.fn<() => Promise<number>>())
 const onMobileClose = vi.fn()
 const usePreferences = vi.hoisted(() => vi.fn(() => ({ sidebar_collapsed: false, setSidebarCollapsed: vi.fn() })))
 
 vi.mock('../../lib/api', () => ({ getEngagement }))
 vi.mock('../../lib/api/scope', () => ({ getScope }))
+vi.mock('../../lib/api/intercept', () => ({ getApprovalCount }))
 vi.mock('../../stores/preferences', () => ({ usePreferences }))
 
 const { Sidebar } = await import('../Sidebar')
@@ -55,6 +57,7 @@ beforeEach(() => {
   onMobileClose.mockClear()
   getScope.mockResolvedValue([])
   getEngagement.mockResolvedValue(undefined)
+  getApprovalCount.mockResolvedValue(0)
   collapse(false)
 })
 
@@ -81,6 +84,7 @@ describe('Sidebar link names', () => {
   it('names links after their label, with what the badge counts', async () => {
     collapse(true)
     getScope.mockResolvedValue([entry(1, 'task', true)])
+    getApprovalCount.mockResolvedValue(2)
     getEngagement.mockResolvedValue({
       findings_total: 2,
       finding_list: [{ severity: 'high' }, { severity: 'low' }],
@@ -89,6 +93,7 @@ describe('Sidebar link names', () => {
 
     expect(await screen.findByRole('link', { name: 'Scope, 1 awaiting approval' })).toBeInTheDocument()
     expect(await screen.findByRole('link', { name: 'Findings, 2 recorded, some critical or high' })).toBeInTheDocument()
+    expect(await screen.findByRole('link', { name: 'Intercept, 2 awaiting approval' })).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Dashboard' })).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Source (AGPL-3.0)' })).toBeInTheDocument()
   })
@@ -114,6 +119,26 @@ describe('Sidebar link names', () => {
     expect(await screen.findByRole('tooltip')).toBeInTheDocument()
     act(() => link.click())
     await waitFor(() => expect(screen.queryByRole('tooltip')).not.toBeInTheDocument())
+  })
+})
+
+describe('Sidebar approval badge', () => {
+  it.each([false, true])('moves once when a call arrives, not on load: collapsed %s', async collapsed => {
+    collapse(collapsed)
+    getApprovalCount.mockResolvedValue(1)
+    const { client } = renderSidebar()
+    const link = await screen.findByRole('link', { name: 'Intercept, 1 awaiting approval' })
+    expect(link.querySelector('.animate-in')).toBeNull()
+
+    getApprovalCount.mockResolvedValue(2)
+    await act(() => client.refetchQueries({ queryKey: ['approvals', 'count'] }))
+    await waitFor(() => expect(link.querySelector('.animate-in')).not.toBeNull())
+    await waitFor(() => expect(link.querySelector('.animate-in')).toBeNull())
+
+    getApprovalCount.mockResolvedValue(1)
+    await act(() => client.refetchQueries({ queryKey: ['approvals', 'count'] }))
+    await waitFor(() => expect(link).toHaveAccessibleName('Intercept, 1 awaiting approval'))
+    expect(link.querySelector('.animate-in')).toBeNull()
   })
 })
 

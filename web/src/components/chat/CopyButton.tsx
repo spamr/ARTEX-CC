@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Check, Copy } from 'lucide-react'
-import { toast } from 'sonner'
+import { copyText } from '../../lib/clipboard'
 import { cn } from '../../lib/utils'
 import { Button } from '../ui/button'
 
@@ -13,14 +13,7 @@ export function CopyButton({ text, label, className }: { text: string; label: st
   }, [copied])
 
   async function copy() {
-    try {
-      await navigator.clipboard.writeText(text)
-      setCopied(true)
-    } catch {
-      toast.error('Could not copy', {
-        description: 'The browser only allows copying over HTTPS or on localhost. Select the text and copy it by hand.',
-      })
-    }
+    if (await copyText(text)) setCopied(true)
   }
 
   return (

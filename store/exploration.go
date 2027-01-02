@@ -165,7 +165,7 @@ func addNodeTx(ctx context.Context, tx *sql.Tx, explorationID int64, kind string
 	if err := tx.QueryRowContext(ctx,
 		`INSERT INTO exploration_nodes(exploration_id, kind, payload, priority, state, origin)
 		 VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
-		explorationID, kind, string(raw), priority, state, origin,
+		explorationID, kind, string(jsonbVisibleNUL(raw)), priority, state, origin,
 	).Scan(&id); err != nil {
 		return 0, err
 	}
@@ -385,7 +385,7 @@ func (s *Store) UpdateNodeFields(ctx context.Context, explorationID, nodeID int6
 		if err != nil {
 			return err
 		}
-		args = append(args, string(merge))
+		args = append(args, string(jsonbVisibleNUL(merge)))
 		expr := fmt.Sprintf("payload || $%d::jsonb", len(args))
 		if len(removed) > 0 {
 			args = append(args, removed)
@@ -781,31 +781,40 @@ func (s *Store) GraphOverview(ctx context.Context, explorationID int64) (*tools.
 	}
 
 	var taskID int64
-	if err := s.QueryRowContext(ctx,
-		`SELECT id FROM tasks WHERE exploration_id = $1 LIMIT 1`, explorationID).Scan(&taskID); err == nil {
+	err = s.QueryRowContext(ctx,
+		`SELECT id FROM tasks WHERE exploration_id = $1 LIMIT 1`, explorationID).Scan(&taskID)
+	if err != nil && err != sql.ErrNoRows {
+		return nil, err
+	}
+	if err == nil {
 		credRows, err := s.QueryContext(ctx,
 			`SELECT id, domain, username, password, source, note FROM task_credentials WHERE task_id = $1 ORDER BY id`, taskID)
-		if err == nil {
-			defer credRows.Close()
-			for credRows.Next() {
-				var id int64
-				var domain, username, password, source, note string
-				if err := credRows.Scan(&id, &domain, &username, &password, &source, &note); err == nil {
-					ov.Credentials = append(ov.Credentials, map[string]any{
-						"id": id, "domain": domain, "username": username,
-						"source": source, "note": note,
-					})
-				}
+		if err != nil {
+			return nil, fmt.Errorf("read credentials: %w", err)
+		}
+		defer credRows.Close()
+		for credRows.Next() {
+			var id int64
+			var domain, username, password, source, note string
+			if err := credRows.Scan(&id, &domain, &username, &password, &source, &note); err != nil {
+				return nil, fmt.Errorf("read credentials: %w", err)
 			}
+			ov.Credentials = append(ov.Credentials, map[string]any{
+				"id": id, "domain": domain, "username": username,
+				"source": source, "note": note,
+			})
+		}
+		if err := credRows.Err(); err != nil {
+			return nil, fmt.Errorf("read credentials: %w", err)
 		}
 
-		var covEntries, covGaps int
-		_ = s.QueryRowContext(ctx,
-			`SELECT COUNT(*) FROM coverage_ledger WHERE task_id = $1`, taskID).Scan(&covEntries)
-		_ = s.QueryRowContext(ctx,
-			`SELECT COUNT(*) FROM coverage_ledger WHERE task_id = $1 AND outcome = 'needs_follow_up'`, taskID).Scan(&covGaps)
-		ov.Coverage["entries"] = covEntries
-		ov.Coverage["gaps"] = covGaps
+		stats, err := s.CoverageStats(taskID)
+		if err != nil {
+			return nil, fmt.Errorf("read coverage: %w", err)
+		}
+		ov.Coverage["entries"] = len(stats.Entries)
+		ov.Coverage["gaps"] = len(stats.Gaps)
+		ov.Coverage["unexamined"] = len(stats.Unexamined)
 	}
 
 	unrestored, err := s.ListTargetChanges(ctx, explorationID, true)
@@ -963,7 +972,14 @@ func utf8Clean(s string) string {
 	return strings.ToValidUTF8(s, "�")
 }
 
-func jsonbClean(b []byte) []byte {
+// visibleNUL writes each NUL byte of text to store as \x00, since PostgreSQL
+// refuses it and it can be the evidence itself, and replaces invalid UTF-8.
+func visibleNUL(s string) string {
+	return strings.ToValidUTF8(strings.ReplaceAll(s, "\x00", `\x00`), "\uFFFD")
+}
+
+// jsonbVisibleNUL is visibleNUL for encoded JSON.
+func jsonbVisibleNUL(b []byte) []byte {
 	if !bytes.Contains(b, []byte(`\u0000`)) {
 		return b
 	}
@@ -972,6 +988,7 @@ func jsonbClean(b []byte) []byte {
 	for i := 0; i < len(b); i++ {
 		if b[i] == '\\' && bs%2 == 0 && i+5 < len(b) &&
 			b[i+1] == 'u' && b[i+2] == '0' && b[i+3] == '0' && b[i+4] == '0' && b[i+5] == '0' {
+			out = append(out, `\\x00`...)
 			i += 5
 			bs = 0
 			continue
@@ -1054,6 +1071,7 @@ func (s *Store) AddGoals(ctx context.Context, explorationID int64, goals []tools
 	}
 
 	for _, g := range goals {
+		g.Text, g.VulnClass = visibleNUL(g.Text), visibleNUL(g.VulnClass)
 		key := tools.NormalizeGoalText(g.Text)
 		if id, dup := seen[key]; dup {
 			res.Skipped = append(res.Skipped, tools.SkippedGoal{Text: g.Text, Reason: tools.GoalSkipDuplicate, ExistingID: id})
@@ -1187,6 +1205,7 @@ items:
 				continue items
 			}
 		}
+		it.Summary = visibleNUL(it.Summary)
 		key := tools.IntentKey(it.Summary, it.AssetIDs)
 		if e, dup := seen[key]; dup {
 			res.Skipped = append(res.Skipped, tools.SkippedIntent{Index: i, Summary: it.Summary, ExistingID: e.ref.ID, State: e.state})

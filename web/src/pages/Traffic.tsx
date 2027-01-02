@@ -20,6 +20,7 @@ import { freshRow, useFreshIds } from '../hooks/useFreshIds'
 import { useParamSync } from '../hooks/useParamSync'
 import { type TrafficFilters, useTraffic, useTrafficDetail } from '../hooks/useTraffic'
 import { toast } from 'sonner'
+import { copyText } from '../lib/clipboard'
 import { buildCurl } from '../lib/curl'
 import { exportTrafficCSV } from '../lib/export'
 import { indentedJson } from '../lib/json-text'
@@ -437,25 +438,23 @@ function HttpPanel({ label, content, url, className }: { label: string; content:
   const [copiedCurl, setCopiedCurl] = useState(false)
   const { shown, note } = useMemo(() => formatHttp(content), [content])
 
-  const copy = useCallback(() => {
-    navigator.clipboard.writeText(content).then(() => {
-      setCopied(true)
-      setTimeout(() => setCopied(false), 1500)
-      toast.success('Copied to clipboard')
-    })
+  const copy = useCallback(async () => {
+    if (!(await copyText(content))) return
+    setCopied(true)
+    setTimeout(() => setCopied(false), 1500)
+    toast.success('Copied to clipboard')
   }, [content])
 
-  const copyCurl = useCallback(() => {
+  const copyCurl = useCallback(async () => {
     const curl = buildCurl({ url: url ?? '', request: content })
     if ('error' in curl) {
       toast.error(`No curl command for this request: ${curl.error}`)
       return
     }
-    navigator.clipboard.writeText(curl.command).then(() => {
-      setCopiedCurl(true)
-      setTimeout(() => setCopiedCurl(false), 1500)
-      toast.success('Copied curl command for bash, zsh or sh')
-    })
+    if (!(await copyText(curl.command))) return
+    setCopiedCurl(true)
+    setTimeout(() => setCopiedCurl(false), 1500)
+    toast.success('Copied curl command for bash, zsh or sh')
   }, [content, url])
 
   return (

@@ -191,6 +191,9 @@ func (s *Store) InsertAsset(ctx context.Context, taskID int64, item tools.AssetI
 		AppName:      item.AppName,
 		Technologies: []string{},
 	}
+	for _, p := range []*string{&internal.Domain, &internal.RecordType, &internal.IP, &internal.URL, &internal.ServiceName, &internal.Method, &internal.BundleID, &internal.AppName} {
+		*p = visibleNUL(*p)
+	}
 	if item.Port > 0 {
 		p := item.Port
 		internal.Port = &p
@@ -225,8 +228,8 @@ func (s *Store) InsertAsset(ctx context.Context, taskID int64, item tools.AssetI
 	if item.AppICP != "" {
 		extra["app_icp"] = item.AppICP
 	}
-	if len(item.Technologies) > 0 {
-		internal.Technologies = item.Technologies
+	for _, t := range item.Technologies {
+		internal.Technologies = append(internal.Technologies, visibleNUL(t))
 	}
 	if item.StatusCode != nil {
 		extra["status_code"] = *item.StatusCode
@@ -321,7 +324,7 @@ func (s *Store) insertAssetReturningID(tx *sql.Tx, taskID int64, item AssetInput
 	if err != nil {
 		return 0, err
 	}
-	item.Extra = extra
+	item.Extra = jsonbVisibleNUL(extra)
 	id, err := upsertAsset(tx, taskID, item, fillMissing)
 	if err != nil {
 		return 0, err

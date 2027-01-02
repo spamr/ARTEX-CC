@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import { getApprovals } from '../../lib/api/intercept'
+import { getApprovalCount, getApprovals } from '../../lib/api/intercept'
 import { installDemoTransport } from '../transport'
 
 const realFetch = window.fetch
@@ -20,6 +20,7 @@ it('always has a pending approval with time left, however long the demo stays op
     vi.setSystemTime(now)
     const [approval] = await getApprovals()
     expect(approval.status).toBe('pending')
+    expect(await getApprovalCount()).toBe(1)
     expect(Date.parse(approval.created_at)).toBeLessThanOrEqual(now)
     expect(approval.expires_in_ms).toBeGreaterThan(0)
     expect(approval.expires_in_ms).toBeLessThanOrEqual(3_600_000)

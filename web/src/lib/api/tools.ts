@@ -72,8 +72,8 @@ export async function getSkills() {
   return (await request<Skill[] | null>('/api/skills')) ?? []
 }
 
-export function saveSkill(name: string, input: { description: string; content: string }) {
-  return request<Skill>(`/api/skills/${encodeURIComponent(name)}`, jsonInit('PUT', input))
+export function saveSkill(name: string, input: { description: string; content: string }, create: boolean) {
+  return request<Skill>(`/api/skills/${encodeURIComponent(name)}${create ? '?create=1' : ''}`, jsonInit('PUT', input))
 }
 
 export function deleteSkill(name: string) {

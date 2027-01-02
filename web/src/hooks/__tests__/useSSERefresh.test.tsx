@@ -19,6 +19,8 @@ const { toast } = await import('sonner')
 const { useSSERefresh } = await import('../useSSERefresh')
 const { useUnreadFindings, clearUnread } = await import('../useUnreadFindings')
 
+const closeOverlays = () => {}
+
 function setup() {
   const client = new QueryClient()
   const spy = vi.spyOn(client, 'invalidateQueries')
@@ -29,7 +31,7 @@ function setup() {
   )
   const hook = renderHook(
     () => {
-      useSSERefresh()
+      useSSERefresh(closeOverlays)
       return useLocation()
     },
     { wrapper },

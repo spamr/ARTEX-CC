@@ -41,7 +41,7 @@ export default function Skills() {
     setDraft({ name: s.name, description: s.description, content: s.content, isNew: false })
 
   const save = useMutation({
-    mutationFn: (d: Draft) => saveSkill(d.name.trim(), { description: d.description, content: d.content }),
+    mutationFn: (d: Draft) => saveSkill(d.name.trim(), { description: d.description, content: d.content }, d.isNew),
     onSuccess: s => {
       queryClient.invalidateQueries({ queryKey: ['skills'] })
       toast.success('Skill saved')

@@ -34,10 +34,12 @@ import {
 
 function parseEnv(text: string) {
   const env: Record<string, string> = {}
-  for (const line of text.split('\n')) {
+  for (const [n, line] of text.split('\n').entries()) {
+    if (!line.trim()) continue
     const i = line.indexOf('=')
-    if (i <= 0) continue
-    env[line.slice(0, i).trim()] = line.slice(i + 1).trim()
+    const key = line.slice(0, Math.max(i, 0)).trim()
+    if (!key || /\s/.test(key)) throw new Error(`Environment variables, line ${n + 1}: expected KEY=value`)
+    env[key] = line.slice(i + 1).trim()
   }
   return env
 }
@@ -57,7 +59,7 @@ function AddServerDialog({ open, onOpenChange }: { open: boolean; onOpenChange: 
         name: name.trim(),
         type,
         ...(type === 'stdio'
-          ? { command: command.trim(), args: args.split(/\s+/).filter(Boolean) }
+          ? { command: command.trim(), args: args.split('\n').map(a => a.trim()).filter(Boolean) }
           : { url: url.trim() }),
         env: parseEnv(env),
       }),
@@ -113,7 +115,15 @@ function AddServerDialog({ open, onOpenChange }: { open: boolean; onOpenChange: 
               </div>
               <div className="space-y-1.5">
                 <Label htmlFor="mcp-args">Arguments</Label>
-                <Input id="mcp-args" value={args} onChange={e => setArgs(e.target.value)} className="font-mono" placeholder="space separated" />
+                <Textarea
+                  id="mcp-args"
+                  value={args}
+                  onChange={e => setArgs(e.target.value)}
+                  rows={3}
+                  className="font-mono text-xs"
+                  aria-describedby="mcp-args-help"
+                />
+                <p id="mcp-args-help" className="text-xs text-muted-foreground">One per line, without quotes: a line may contain spaces.</p>
               </div>
             </>
           ) : (

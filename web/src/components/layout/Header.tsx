@@ -5,9 +5,10 @@ import { Kbd } from '../ui/kbd'
 import { ConnectionStatus } from '../ConnectionStatus'
 import { IconTooltip } from './IconTooltip'
 import { LogoutButton } from './LogoutButton'
-import { useNavBadges } from '../../hooks/useNavBadges'
+import { badgeArrival, useNavBadges } from '../../hooks/useNavBadges'
 import { useUnreadFindings } from '../../hooks/useUnreadFindings'
 import { usePreferences, type ThemeMode } from '../../stores/preferences'
+import { cn } from '../../lib/utils'
 
 const nextTheme: Record<ThemeMode, ThemeMode> = { light: 'dark', dark: 'system', system: 'light' }
 const themeIcon = { light: Sun, dark: Moon, system: Monitor }
@@ -19,7 +20,7 @@ interface HeaderProps {
 
 export function Header({ onToggleSidebar, onOpenPalette }: HeaderProps) {
   const { theme_mode, setThemeMode } = usePreferences()
-  const { scope } = useNavBadges()
+  const { scope, intercept } = useNavBadges()
   const unread = useUnreadFindings()
   const ThemeIcon = themeIcon[theme_mode]
   const themeLabel = `Theme: ${theme_mode}. Switch to ${nextTheme[theme_mode]}`
@@ -36,8 +37,10 @@ export function Header({ onToggleSidebar, onOpenPalette }: HeaderProps) {
           className="relative max-md:size-10"
         >
           <Menu className="size-4" />
-          {(scope || unread > 0) && (
-            <span className="absolute top-2 right-2 size-2 rounded-full bg-destructive md:hidden" />
+          {(scope || intercept || unread > 0) && (
+            <span
+              className={cn('absolute top-2 right-2 size-2 rounded-full bg-destructive md:hidden', intercept?.arriving && badgeArrival)}
+            />
           )}
         </Button>
         <Separator orientation="vertical" className="mx-2 data-vertical:h-4 data-vertical:self-center" />

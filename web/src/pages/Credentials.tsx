@@ -2,6 +2,7 @@ import { useState, useMemo } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Eye, EyeOff, Copy, Key, SearchX, Download } from 'lucide-react'
 import { getCredentials } from '../lib/api'
+import { copyText } from '../lib/clipboard'
 import { exportCredentialsCSV } from '../lib/export'
 import { cn } from '../lib/utils'
 import { EmptyState, ErrorNotice } from '../components/DataStates'
@@ -66,9 +67,8 @@ export default function Credentials() {
     })
   }
 
-  function copyPassword(password: string) {
-    navigator.clipboard.writeText(password)
-    toast.success('Password copied')
+  async function copyPassword(password: string) {
+    if (await copyText(password)) toast.success('Password copied')
   }
 
   return (

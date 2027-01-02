@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 	"unicode"
+
+	"github.com/SREsAreHumanToo/ARTEX-CC/report"
 )
 
 // Store is the interface tools use to access the data layer.
@@ -177,6 +179,7 @@ type Store interface {
 
 	// Report
 	ListFindingsForReport(ctx context.Context, explorationID int64) ([]ReportFinding, error)
+	CoverageForReport(ctx context.Context, taskID int64) (*report.CoverageLedger, error)
 
 	// Intent lifecycle
 	UpdateNodeFields(ctx context.Context, explorationID, nodeID int64, state string, payloadMerge map[string]any) error

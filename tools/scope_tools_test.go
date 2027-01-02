@@ -246,11 +246,6 @@ func TestRecordCoverageDiscoveryChecklist(t *testing.T) {
 			recorded: true,
 		},
 		{
-			name:     "complete without evidence keeps evidence empty",
-			in:       `{"surface":"https://t.example","risk_area":"content_discovery","outcome":"no_issue_found","discovery_checklist":` + complete + `}`,
-			recorded: true,
-		},
-		{
 			name:     "complete ruled out",
 			in:       `{"surface":"https://t.example","risk_area":"route_discovery","outcome":"ruled_out","reason":"done","discovery_checklist":` + complete + `}`,
 			recorded: true,

@@ -319,7 +319,7 @@ func (g *Governor) backoff(h http.Header, attempt int) (d time.Duration, ok bool
 			maxSec = 0
 		}
 		if n > maxSec {
-			return 0, false
+			return g.p.MaxDelay, false
 		}
 		return time.Duration(n) * time.Second, true
 	}

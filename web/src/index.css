@@ -164,6 +164,33 @@ body {
   animation: page-enter 150ms ease-out;
 }
 
+/* Sonner's own 400ms would be cut off: it removes a leaving toast after 200ms. */
+.approval-toast[data-sonner-toast] {
+  transition: transform 200ms ease-out, opacity 200ms ease-out;
+  /* An open dialog turns them off for the rest of the page. */
+  pointer-events: auto;
+}
+
+.approval-toast[data-sonner-toast]:not([data-mounted="true"]) {
+  --y: translateY(-0.75rem);
+}
+
+.approval-toast[data-sonner-toast][data-removed="true"][data-front="true"][data-swipe-out="false"] {
+  --y: translateY(-0.75rem);
+  transition-duration: 150ms;
+  pointer-events: none;
+}
+
+.approval-toast[data-sonner-toast]:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+[data-sonner-toaster]:not(.approval-toaster) {
+  translate: 0 calc(var(--approval-toast-height, -14px) + 14px);
+  transition: transform 400ms ease, translate 200ms ease-out;
+}
+
 .theme-switching,
 .theme-switching *,
 .theme-switching ::before,

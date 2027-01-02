@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -62,6 +63,10 @@ type RiskScorer func(cmd string) (score int, level string, reasons []string)
 // runs the command as the server user. risk, when non-nil, scores each
 // captured command and includes the result in the response.
 func RegisterEvidenceTools(reg *Registry, evidenceStore *evidence.Store, store Store, taskID, explorationID int64, exec ExecConfig, risk RiskScorer) {
+	reg.evidenceSaved = func(ctx context.Context, id string) (bool, error) {
+		saved, err := evidenceStore.List(ctx, taskID, nil)
+		return slices.ContainsFunc(saved, func(ev evidence.Evidence) bool { return ev.ID == id }), err
+	}
 	reg.Register(makeSaveEvidence(evidenceStore, store, taskID))
 	reg.Register(makeListEvidence(evidenceStore, taskID))
 	reg.Register(makeGetEvidence(evidenceStore))

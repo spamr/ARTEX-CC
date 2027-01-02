@@ -114,7 +114,7 @@ func (s *Store) CompleteEngagement(ctx context.Context, taskID int64, summary st
 		_, _ = s.ExecContext(ctx, `
 			INSERT INTO activity (exploration_id, kind, summary)
 			VALUES ($1, 'engagement_complete', $2)`,
-			t.ExplorationID, summary)
+			t.ExplorationID, visibleNUL(summary))
 	}
 
 	return nil
