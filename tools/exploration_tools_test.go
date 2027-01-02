@@ -1090,6 +1090,59 @@ func TestProveGoalDeadEvidence(t *testing.T) {
 	}
 }
 
+func TestProveGoalSupersededEvidence(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		err  SupersededEvidenceError
+		want string
+	}{
+		{SupersededEvidenceError{IntentID: 6}, "node 2 was superseded when intent 6 was reopened"},
+		{SupersededEvidenceError{}, "node 2 was superseded when its intent was reopened"},
+	} {
+		ms := newExplorationMockStore()
+		ms.nodeMap[1] = &Node{ID: 1, Kind: KindGoal, State: "open"}
+		ms.nodeMap[2] = &Node{ID: 2, Kind: KindFinding, State: "confirmed"}
+		ms.proveErr = tc.err
+		reg := NewRegistry()
+		RegisterExplorationTools(reg, ms, 1)
+
+		r := runProveGoal(t, reg)
+		want := "prove_goal refused: " + tc.want +
+			"; record what redoing it shows as a new fact or finding, not merged into a superseded one, and prove the goal with that"
+		if !r.IsError || r.Content != want {
+			t.Errorf("result = %q, want %q", r.Content, want)
+		}
+	}
+}
+
+// Evidence that also lacks a binding must not be sent off to get one first.
+func TestProveGoalSupersededBeforeUnverified(t *testing.T) {
+	t.Parallel()
+	for name, node := range map[string]*Node{
+		"unverified fact":      {ID: 2, Kind: KindFact, Payload: map[string]any{"confidence": "observed"}},
+		"unbacked lead":        {ID: 2, Kind: KindFinding, Payload: map[string]any{"status": FindingStatusLead, "finding_id": float64(9)}},
+		"fact of a null mark":  {ID: 2, Kind: KindFact, Payload: map[string]any{"confidence": "observed"}},
+		"fact that is a guess": {ID: 2, Kind: KindFact, Payload: map[string]any{"confidence": "inferred"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ms := newExplorationMockStore()
+			ms.nodeMap[1] = &Node{ID: 1, Kind: KindGoal, State: "open"}
+			ms.nodeMap[2] = node
+			node.Payload["superseded_by_reopen"] = float64(6)
+			want := "superseded when intent 6 was reopened"
+			if name == "fact of a null mark" {
+				node.Payload["superseded_by_reopen"] = nil
+				want = "fact 2 is unverified"
+			}
+			reg := NewRegistry()
+			RegisterExplorationTools(reg, ms, 1)
+			if r := runProveGoal(t, reg); !r.IsError || !strings.Contains(r.Content, want) {
+				t.Errorf("result = %q, want it to say %q", r.Content, want)
+			}
+		})
+	}
+}
+
 func TestGraphOverviewStoreError(t *testing.T) {
 	t.Parallel()
 	ms := newExplorationMockStore()

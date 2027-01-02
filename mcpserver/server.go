@@ -695,13 +695,14 @@ never invented.
 - Bind the traffic that proves it: traffic_search for the host, traffic_get
   to read each candidate, then bind_finding_traffic with the ids that show
   the issue. Role proof for the exchange that demonstrates it, verification
-  for a repeat (traffic_replay records one), baseline for the normal
-  behavior it differs from, supporting for context. bind_finding_traffic
-  refuses an id that was never recorded, but whether the exchange shows the
-  issue is yours to check. A session sent through the SOCKS5 listener
-  (serve --socks5) is bound the same way: traffic_search with kind tcp once
-  the connection has closed, then traffic_get. A stream the target sent
-  nothing in is refused as proof or verification.
+  for a repeat (traffic_replay records one and returns its id), baseline
+  for the normal behavior it differs from, supporting for context.
+  bind_finding_traffic refuses an id that was never recorded, but whether
+  the exchange shows the issue is yours to check. A session sent through
+  the SOCKS5 listener (serve --socks5) is bound the same way:
+  traffic_search with kind tcp once the connection has closed, then
+  traffic_get. A stream the target sent nothing in is refused as proof or
+  verification.
 - Other proof that is not HTTP, such as a shell or a query result: run it
   with capture_command_output on the finding, which saves the real output, or
   save_evidence for a screenshot or file. For a finding, bind that capture
@@ -711,6 +712,10 @@ never invented.
   records that the output was captured and bound, not that it shows the
   issue, and one capture backs one finding. For a fact, capture with no
   finding and verify it with bind_fact_evidence.
+- For access control, record the request as the account that owns the data and
+  again as another account or without a login, then call traffic_diff with both
+  ids. It says whether only the credentials differ and whether the answers do.
+  Equal answers are a flaw only when the data is not meant for both accounts.
 - A blind issue, where serve runs with --oob: plant an oob_url name, find its
   callback with oob_interactions and bind it with bind_finding_oob. It shows
   only that something reached the listener, so bind the request that planted

@@ -97,6 +97,7 @@ func (s *sink) SSEStart(f *mproxy.Flow) {
 	st.tap, st.parser = newSSETap(&s.t.recorders), newSSEParser(maxStreamPayload, false)
 	if !s.t.goRecord(f, st.tap, func() { cutClient(f) }, func() { s.recordSSE(f, st, start) }, func() { s.abandonStream(f) }) {
 		s.takeStream(f)
+		replayOf(f).recorded("")
 		cutClient(f)
 	}
 }
@@ -141,6 +142,7 @@ func (s *sink) WebSocketEnd(f *mproxy.Flow) {
 }
 
 func (s *sink) recordSSE(f *mproxy.Flow, st *streamState, start func()) {
+	defer replayOf(f).finished()
 	start()
 	keep := func(events []sseEvent, size int) {
 		st.mu.Lock()
@@ -207,9 +209,14 @@ func (s *sink) prepareStream(f *mproxy.Flow, kind string) (st *streamState, star
 	rq.attr = s.t.attributionOf(f)
 	rq.egress = egressOf(f)
 	s.applyStreamResponse(f, res)
+	flight := replayOf(f)
+	if flight != nil {
+		flight.stream.Store(true)
+	}
 	return st, func() {
 		st.mu.Lock()
 		defer st.mu.Unlock()
+		defer func() { flight.recorded(st.id) }()
 		id, err := s.t.recordStreamStart(rq, rs, kind, lines)
 		if err != nil {
 			var re *recordError
@@ -348,7 +355,6 @@ func streamDisplayURL(reqMethod string, reqURL *url.URL, kind string) (method, d
 // target sent, whatever the rules changed.
 func (t *Traffic) recordStreamStart(rq requestView, rs responseView, kind string, lines []rewrite.TraceLine) (string, error) {
 	now := time.Now()
-	id := t.newExchangeID(now)
 	method, display, tmpl, host, target := rq.method, "", "", "", ""
 	if rq.url != nil {
 		method, display, tmpl = streamDisplayURL(rq.method, rq.url, kind)
@@ -375,22 +381,13 @@ func (t *Traffic) recordStreamStart(rq requestView, rs responseView, kind string
 		return "", &recordError{"beginning transaction", err}
 	}
 	defer tx.Rollback() //nolint:errcheck // no-op once committed
-	// An id can repeat (seconds plus a rolling counter); the trace of the
-	// exchange it replaces must not stay attached to this one.
-	if _, err := tx.Exec(`DELETE FROM exchange_rewrites WHERE exchange_id=?`, id); err != nil {
-		return "", &recordError{"clearing rewrite trace", err}
-	}
 	who, tagValid, client := attributionArgs(rq.attr)
-	res, err := tx.Exec(`INSERT OR REPLACE INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path,identity,tag_valid,client_addr)
-VALUES(?,?,?,?,?,?,?,?,?,?,'',?,?,?)`, id, now.Unix(), host, method, tmpl, display, status, storedField(ct), len(rq.body), 0, who, tagValid, client)
+	id, rowid, err := insertNew(tx, t.newExchangeID, now, `INSERT INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path,identity,tag_valid,client_addr)
+VALUES(?,?,?,?,?,?,?,?,?,?,'',?,?,?)`, now.Unix(), host, method, tmpl, display, status, storedField(ct), len(rq.body), 0, who, tagValid, client)
 	if err != nil {
 		return "", &recordError{"writing index", err}
 	}
-	rowid, err := res.LastInsertId()
-	if err != nil {
-		return "", &recordError{"fetching rowid", err}
-	}
-	if _, err := tx.Exec(`INSERT OR REPLACE INTO exchange_bodies(id,req_head,req_body,req_blob,resp_head,resp_body,resp_blob)
+	if _, err := tx.Exec(`INSERT INTO exchange_bodies(id,req_head,req_body,req_blob,resp_head,resp_body,resp_blob)
 VALUES(?,?,?,?,?,NULL,NULL)`, id, reqHead, reqB.inline, nullIfEmpty(reqB.hash), respHead); err != nil {
 		return "", &recordError{"writing body", err}
 	}

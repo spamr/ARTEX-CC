@@ -993,7 +993,6 @@ type sink struct {
 	sockets sync.Map // *mproxy.Flow of an open WebSocket -> *webSocket
 	// unfinished counts the messages of all WebSockets (conn_limits.go).
 	unfinished messageMeters
-	bypass     sync.Map   // flowKey of a replay flow bypassing rewrite rules -> struct{}
 	clientMu   sync.Mutex // guards the clients of upstream connections (failed_answer.go)
 	// connHeader holds an Anthropic request's Connection values while
 	// upstream gets it without close (anthropic_tls.go): *mproxy.Flow -> []string.
@@ -1008,7 +1007,7 @@ func (t *Traffic) record(f *mproxy.Flow) {
 	rq.start = f.StartTime
 	rq.attr = t.attributionOf(f)
 	rq.egress = egressOf(f)
-	t.recordViews(rq, flowResponseView(f.Response), nil)
+	replayOf(f).recorded(t.recordViews(rq, flowResponseView(f.Response), nil))
 }
 
 // requestView is the request an exchange records: what the client sent, which
@@ -1057,14 +1056,15 @@ const unavailableMarker = "[original request unavailable]\n"
 // in one transaction: the exchange row, its bodies, blob references, the trace
 // and the full-text text of the views only, which waits in ex_fts_pending for
 // the background indexer (fts_queue.go). A failure rolls everything back, so
-// there is never a rewritten exchange without its trace.
-func (t *Traffic) recordViews(rq requestView, rs responseView, lines []rewrite.TraceLine) {
+// there is never a rewritten exchange without its trace. It returns the id of
+// the exchange, "" when it failed.
+func (t *Traffic) recordViews(rq requestView, rs responseView, lines []rewrite.TraceLine) string {
 	id, job := t.writeViews(rq, rs, lines)
 	if job != nil {
 		t.ftsq.add(*job)
 	}
 	if id == "" {
-		return
+		return ""
 	}
 	reqSize := len(rq.body)
 	if rq.unavailable {
@@ -1072,6 +1072,7 @@ func (t *Traffic) recordViews(rq requestView, rs responseView, lines []rewrite.T
 	}
 	t.emitHTTP(exchangeEvent{id: id, method: rq.method, url: rq.url, header: rq.header, reqSize: reqSize,
 		status: rs.status, respSize: len(rs.body), start: rq.start, attr: rq.attr, egress: rq.egress})
+	return id
 }
 
 // writeViews returns the id of the exchange written, "" when it failed.
@@ -1092,7 +1093,6 @@ func (t *Traffic) writeViews(rq requestView, rs responseView, lines []rewrite.Tr
 	}
 	method := rq.method
 	now := time.Now()
-	id := t.newExchangeID(now)
 
 	ct := rs.header.Get("Content-Type")
 	reqHead := requestHead(rq, uri)
@@ -1127,30 +1127,19 @@ func (t *Traffic) writeViews(rq requestView, rs responseView, lines []rewrite.Tr
 	}
 	defer tx.Rollback() //nolint:errcheck // no-op once committed
 
-	// An id can repeat (seconds plus a rolling counter); the trace of the
-	// exchange it replaces must not stay attached to this one.
-	if _, err := tx.Exec(`DELETE FROM exchange_rewrites WHERE exchange_id=?`, id); err != nil {
-		fail("clearing rewrite trace", err)
-		return "", nil
-	}
 	// path stays empty for db-resident exchanges; a non-empty path marks a legacy
 	// row whose bodies still live in the old on-disk tree (see Get).
 	who, tagValid, client := attributionArgs(rq.attr)
-	res, err := tx.Exec(`INSERT OR REPLACE INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path,identity,tag_valid,client_addr)
+	id, rowid, err := insertNew(tx, t.newExchangeID, now, `INSERT INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path,identity,tag_valid,client_addr)
 VALUES(?,?,?,?,?,?,?,?,?,?,'',?,?,?)`,
-		id, now.Unix(), host, method, tmpl, url, rs.status, storedField(ct),
+		now.Unix(), host, method, tmpl, url, rs.status, storedField(ct),
 		len(rq.body), len(rs.body), who, tagValid, client)
 	if err != nil {
 		fail("writing index", err)
 		return "", nil
 	}
-	rowid, err := res.LastInsertId()
-	if err != nil {
-		fail("fetching rowid", err)
-		return "", nil
-	}
 
-	if _, err := tx.Exec(`INSERT OR REPLACE INTO exchange_bodies(id,req_head,req_body,req_blob,resp_head,resp_body,resp_blob)
+	if _, err := tx.Exec(`INSERT INTO exchange_bodies(id,req_head,req_body,req_blob,resp_head,resp_body,resp_blob)
 VALUES(?,?,?,?,?,?,?)`,
 		id, reqHead, reqB.inline, nullIfEmpty(reqB.hash), respHead, respB.inline, nullIfEmpty(respB.hash)); err != nil {
 		fail("writing body", err)
@@ -1242,9 +1231,44 @@ func appliedRules(lines []rewrite.TraceLine) (bool, []int64) {
 }
 
 // newExchangeID names a recorded exchange: unix seconds plus a rolling sequence.
+// Another process on the same directory, or the one before a quick restart, may
+// have given out the same id, so use it through insertNew.
 func (t *Traffic) newExchangeID(now time.Time) string {
 	n := t.seq.Add(1)
-	return fmt.Sprintf("%d-%04d", now.Unix(), n%10000)
+	return fmt.Sprintf("%d-%04d", now.Unix(), n%rollingIDs)
+}
+
+// rollingIDs is how many ids newExchangeID has for one second, and
+// newRawTCPStreamID for one millisecond.
+const rollingIDs = 10000
+
+var errNoFreeID = errors.New("every id for this moment is taken")
+
+// insertNew runs insert, whose first value is the id, with the first id from
+// newID that no row has, and returns that id and the rowid. It never replaces a
+// row. The caller holds wmu, so that newID does not skip any id, and makes it the
+// first statement of tx: a write takes SQLite's write lock before it looks for
+// the id, and keeps it even when it inserts nothing, so no other process can
+// take an id in between.
+func insertNew(tx *sql.Tx, newID func(time.Time) string, at time.Time, insert string, args ...any) (id string, rowid int64, err error) {
+	args = append([]any{nil}, args...)
+	for range rollingIDs {
+		id = newID(at)
+		args[0] = id
+		res, err := tx.Exec(insert+` ON CONFLICT(id) DO NOTHING`, args...)
+		if err != nil {
+			return "", 0, err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return "", 0, err
+		}
+		if n > 0 {
+			rowid, err = res.LastInsertId()
+			return id, rowid, err
+		}
+	}
+	return "", 0, errNoFreeID
 }
 
 // storedBody is one body after the inline/spill decision: inline is what goes in
@@ -2122,7 +2146,8 @@ func (t *Traffic) DeleteAll() (deleted int64, reclaimed int64, err error) {
 	if _, err := deleteRawTCPWhere(tx, `1=1`); err != nil {
 		return 0, 0, err
 	}
-	// deleteWhere misses pending text whose exchange was replaced under a reused id.
+	// deleteWhere misses pending text without an exchange, which versions that
+	// replaced an exchange with a later one of the same id left behind.
 	if t.fts {
 		if _, err := tx.Exec(`DELETE FROM ex_fts_pending`); err != nil {
 			return 0, 0, fmt.Errorf("delete pending full-text entries: %w", err)

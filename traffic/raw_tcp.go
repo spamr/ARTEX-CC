@@ -98,7 +98,7 @@ func (f RawTCPFilter) where() (string, []any, error) {
 
 func (t *Traffic) newRawTCPStreamID(started time.Time) string {
 	n := t.seq.Add(1)
-	return fmt.Sprintf(RawTCPIDPrefix+"%d-%04d", started.UnixMilli(), n%10000)
+	return fmt.Sprintf(RawTCPIDPrefix+"%d-%04d", started.UnixMilli(), n%rollingIDs)
 }
 
 // spillRawDir stores one direction's captured bytes: up to previewCap stays
@@ -195,7 +195,6 @@ func (t *Traffic) recordRawTCP(rec *RawTCPCapture, previewBytes int) (string, er
 	c2sPrev, c2sBlob := t.spillRawDir(rec.C2SData, previewBytes)
 	s2cPrev, s2cBlob := t.spillRawDir(rec.S2CData, previewBytes)
 
-	id := t.newRawTCPStreamID(started)
 	trunc := 0
 	if rec.Truncated || (c2sBlob == "" && len(c2sPrev) < len(rec.C2SData)) || (s2cBlob == "" && len(s2cPrev) < len(rec.S2CData)) {
 		rec.Truncated = true
@@ -209,18 +208,19 @@ func (t *Traffic) recordRawTCP(rec *RawTCPCapture, previewBytes int) (string, er
 	defer tx.Rollback() //nolint:errcheck
 
 	identity, tagValid, client := attributionArgs(rec.Attribution)
-	if _, err := tx.Exec(`
+	id, _, err := insertNew(tx, t.newRawTCPStreamID, started, `
 INSERT INTO raw_tcp_streams(
   id, protocol, host, port, started_at, ended_at, duration_ms,
   c2s_bytes, s2c_bytes, truncated, c2s_preview, c2s_blob, s2c_preview, s2c_blob,
   identity, tag_valid, client_addr
 ) VALUES(?, 'tcp', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		id, strings.ToLower(strings.TrimSpace(rec.Host)), rec.Port,
+		strings.ToLower(strings.TrimSpace(rec.Host)), rec.Port,
 		started.UnixMilli(), ended.UnixMilli(), durMs,
 		rec.C2SBytes, rec.S2CBytes, trunc,
 		c2sPrev, nullIfEmpty(c2sBlob), s2cPrev, nullIfEmpty(s2cBlob),
 		identity, tagValid, client,
-	); err != nil {
+	)
+	if err != nil {
 		return "", fmt.Errorf("insert raw_tcp_streams: %w", err)
 	}
 

@@ -30,6 +30,7 @@ func (s *sink) Requestheaders(f *mproxy.Flow) {
 		s.t.attribute(f)
 	}
 	f.Request.Header.Del("Proxy-Authorization")
+	markReplay(f)
 	if f.Request.URL == nil {
 		return
 	}

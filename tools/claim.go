@@ -102,6 +102,20 @@ var ErrFilterTooLarge = errors.New("asset filter too large")
 // to it as proof or verification.
 var ErrUnbackedLead = errors.New("evidence is a scanner lead with nothing bound as proof or verification")
 
+// SupersededEvidenceError means prove_goal was given a fact or finding whose
+// intent was reopened since. IntentID is 0 when the node's mark does not name
+// the intent.
+type SupersededEvidenceError struct {
+	IntentID int64
+}
+
+func (e SupersededEvidenceError) Error() string {
+	if e.IntentID == 0 {
+		return "superseded when its intent was reopened"
+	}
+	return fmt.Sprintf("superseded when intent %d was reopened", e.IntentID)
+}
+
 type sessionIDKey struct{}
 
 // WithSessionID returns a context carrying the calling MCP session ID.
