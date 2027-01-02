@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -63,7 +64,7 @@ func TestListenersLimitClients(t *testing.T) {
 				network, addr, listen = "unix", filepath.Join(dir, api.ClaudeLoginSocketFile), ""
 			}
 			cmd := listenerCommand(env, args+listen+" --data "+dir)
-			var stderr bytes.Buffer
+			var stderr syncBuffer
 			cmd.Stderr = &stderr
 			if err := cmd.Start(); err != nil {
 				t.Fatal(err)
@@ -75,13 +76,24 @@ func TestListenersLimitClients(t *testing.T) {
 					t.Log(stderr.String())
 				}
 			})
+			// Wait for the line each listener writes after net.Listen, not for
+			// anything that answers on the port, which can be a stray self-connect.
+			ready := "msg=serving addr=" + addr
+			if args == "claude-login-server" {
+				ready = "claude-login serving socket=" + addr
+			} else if !strings.Contains(args, "--web") {
+				ready = `msg="http listener started" addr=` + addr
+			}
 			var conn net.Conn
-			for begin := time.Now(); ; time.Sleep(50 * time.Millisecond) {
-				if conn, err = net.Dial(network, addr); err == nil {
-					break
+			for begin := time.Now(); ; time.Sleep(10 * time.Millisecond) {
+				out := stderr.String()
+				if strings.Contains(out, ready) {
+					if conn, err = net.Dial(network, addr); err == nil {
+						break
+					}
 				}
 				if time.Since(begin) > 30*time.Second {
-					t.Fatal(err)
+					t.Fatalf("listener did not log %q: %v\n%s", ready, err, out)
 				}
 			}
 			defer conn.Close()
@@ -113,4 +125,22 @@ func listenerCommand(env []string, args string) *exec.Cmd {
 	cmd := exec.Command(os.Args[0], "-test.run=^TestListenersLimitClients$")
 	cmd.Env = append(env, "ARTEX_TEST_LISTENER_ARGS="+args)
 	return cmd
+}
+
+// syncBuffer lets the test read the child's stderr while it is still writing.
+type syncBuffer struct {
+	mu sync.Mutex
+	bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.Buffer.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.Buffer.String()
 }

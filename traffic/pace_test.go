@@ -53,16 +53,63 @@ func sendThroughProxy(t *testing.T, client *http.Client, target string, n int) t
 	t.Helper()
 	start := time.Now()
 	for range n {
-		res, err := client.Get(target)
-		if err != nil {
-			t.Fatal(err)
-		}
-		res.Body.Close()
-		if res.StatusCode != http.StatusOK {
-			t.Fatalf("status %d through the proxy", res.StatusCode)
-		}
+		sendOne(t, client, target)
 	}
 	return time.Since(start)
+}
+
+func sendOne(t *testing.T, client *http.Client, target string) {
+	t.Helper()
+	res, err := client.Get(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("status %d through the proxy", res.StatusCode)
+	}
+}
+
+// sendPaced is sendThroughProxy, returning how many requests the host's
+// bucket counted. It reads the counter after each request, so a minute
+// report resetting it mid-test loses none.
+func sendPaced(t *testing.T, client *http.Client, target string, g *egress.Governor, n int) (time.Duration, int) {
+	t.Helper()
+	u, err := url.Parse(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	host := egress.HostKey(u)
+	start := time.Now()
+	total, prev := 0, 0
+	for range n {
+		sendOne(t, client, target)
+		snap := g.Snapshot()
+		var rpm int
+		found := false
+		for _, s := range snap {
+			if s.Host != host {
+				t.Fatalf("noise counters = %+v, want only %s", snap, host)
+			}
+			rpm, found = s.RPM, true
+		}
+		if !found {
+			t.Fatalf("noise counters = %+v, want %s", snap, host)
+		}
+		switch {
+		case rpm == prev+1:
+			prev = rpm
+		case rpm == 0: // the minute report reset it after this request counted
+			total += prev + 1
+			prev = 0
+		case rpm == 1: // it reset before this request counted
+			total += prev
+			prev = 1
+		default:
+			t.Fatalf("noise counter for %s went from %d to %d", host, prev, rpm)
+		}
+	}
+	return time.Since(start), total + prev
 }
 
 // Requests through the proxy are paced per host by the noise profile, and off
@@ -73,12 +120,12 @@ func TestProxyPacesRequestsPerHost(t *testing.T) {
 	u, _ := url.Parse(target)
 
 	g := egress.SetProfile(egress.Profile{Name: "test", RPS: 10, Burst: 1, MaxPerHost: 1, MaxGlobal: 4})
-	if took := sendThroughProxy(t, client, target, 4); took < 250*time.Millisecond {
+	took, got := sendPaced(t, client, target, g, 4)
+	if took < 250*time.Millisecond {
 		t.Errorf("4 requests at 10/s with a burst of 1 took %v, want about 300ms", took)
 	}
-	snap := g.Snapshot()
-	if len(snap) != 1 || snap[0].Host != egress.HostKey(u) || snap[0].RPM != 4 {
-		t.Errorf("noise counters = %+v, want 4 requests to %s", snap, egress.HostKey(u))
+	if got != 4 {
+		t.Errorf("noise counter for %s = %d, want 4 requests", egress.HostKey(u), got)
 	}
 
 	off := egress.SetProfile(egress.Profile{Name: "off"})
@@ -102,12 +149,12 @@ func TestProxyPacesTunnels(t *testing.T) {
 	t.Cleanup(client.CloseIdleConnections)
 
 	g := egress.SetProfile(egress.Profile{Name: "test", RPS: 10, Burst: 1, MaxPerHost: 1, MaxGlobal: 4})
-	if took := sendThroughProxy(t, client, target.URL, 4); took < 250*time.Millisecond {
+	took, got := sendPaced(t, client, target.URL, g, 4)
+	if took < 250*time.Millisecond {
 		t.Errorf("4 requests at 10/s with a burst of 1 took %v, want about 300ms", took)
 	}
-	snap := g.Snapshot()
-	if len(snap) != 1 || snap[0].Host != egress.HostKey(u) || snap[0].RPM != 4 {
-		t.Errorf("noise counters = %+v, want 4 requests to %s", snap, egress.HostKey(u))
+	if got != 4 {
+		t.Errorf("noise counter for %s = %d, want 4 requests", egress.HostKey(u), got)
 	}
 }
 

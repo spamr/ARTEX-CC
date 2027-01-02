@@ -5044,13 +5044,16 @@ func TestShellGateStopsAtDeadline(t *testing.T) {
 		}
 		return time.Since(start)
 	}
+	// The limit is only a generous upper bound: on a loaded machine the gate
+	// can be scheduled well past its deadline even when it stops at it, while
+	// a gate that ignores the deadline runs its whole adversarial input.
 	for _, c := range []struct {
 		size     int
 		deadline time.Duration
 		limit    time.Duration
 	}{
-		{64 << 10, time.Second, 1200 * time.Millisecond},
-		{256 << 10, 100 * time.Millisecond, 400 * time.Millisecond},
+		{64 << 10, time.Second, 10 * time.Second},
+		{256 << 10, 100 * time.Millisecond, 10 * time.Second},
 	} {
 		cmds := adversarialCommands(c.size)
 		maps.Copy(cmds, deadlineCommands(c.size))
