@@ -286,3 +286,18 @@ func TestServiceProtocolMigration(t *testing.T) {
 		t.Errorf("insert of an earlier version = %v, want it refused for its conflict target", err)
 	}
 }
+
+// A line break in an index expression changes when a tool rewrites the line ends
+// of a dump, and ON CONFLICT then no longer finds the restored index.
+func TestIndexesHaveNoLineBreaks(t *testing.T) {
+	t.Parallel()
+	s := testDB(t)
+	if got := queryStrings(t, s, `SELECT indexdef FROM pg_indexes
+		WHERE schemaname = current_schema() AND indexdef ~ '[\n\r]'`); len(got) > 0 {
+		t.Errorf("indexes with a line break: %q", got)
+	}
+	if got := queryStrings(t, s, `SELECT indexname FROM pg_indexes
+		WHERE schemaname = current_schema() AND indexname = 'uq_av2_service_other'`); len(got) != 1 {
+		t.Errorf("uq_av2_service_other in the schema = %q", got)
+	}
+}

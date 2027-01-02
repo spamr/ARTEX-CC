@@ -330,9 +330,10 @@ func lockService(tx *sql.Tx, taskID int64, item AssetInput) error {
 
 // serviceProto is an SQL expression for the protocol stored in extra: tcp, udp
 // or sctp, or empty for anything else. uq_av2_service_other has the same one.
+// The escapes stay in the pattern: real line breaks in the index would change
+// with the line ends of a dump, and ON CONFLICT would not find it after a restore.
 func serviceProto(extra string) string {
-	p := `lower(btrim(` + extra + `->>'proto', E' \t\n\r'))`
-	return `CASE WHEN ` + p + ` IN ('tcp','udp','sctp') THEN ` + p + ` ELSE '' END`
+	return `COALESCE(substring(lower(` + extra + `->>'proto') FROM '^[ \t\n\r]*(tcp|udp|sctp)[ \t\n\r]*$'), '')`
 }
 
 // insertAssetReturningID adds item, or updates the asset already stored for it:

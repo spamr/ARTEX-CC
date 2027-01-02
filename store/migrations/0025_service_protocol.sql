@@ -3,5 +3,5 @@
 DROP INDEX IF EXISTS uq_av2_service_other;
 CREATE UNIQUE INDEX uq_av2_service_other
     ON assets(task_id, COALESCE(domain,''), COALESCE(ip,''), port, service_name,
-        (CASE WHEN lower(btrim(extra->>'proto', E' \t\n\r')) IN ('tcp','udp','sctp') THEN lower(btrim(extra->>'proto', E' \t\n\r')) ELSE '' END))
+        COALESCE(substring(lower(extra->>'proto') FROM '^[ \t\n\r]*(tcp|udp|sctp)[ \t\n\r]*$'), ''))
     WHERE type = 'service' AND service_type = 'other';
