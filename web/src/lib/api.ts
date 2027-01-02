@@ -40,8 +40,11 @@ export function getGraph() {
   return fetchJSON<GraphData>(`${BASE}/graph`)
 }
 
-export async function reopenNode(id: number, reason: string): Promise<ReopenResult> {
-  const res = await fetch(`${BASE}/nodes/${id}/reopen`, {
+export const reopenNode = (id: number, reason: string) => postReason<ReopenResult>(`/nodes/${id}/reopen`, reason)
+export const waiveGoal = (id: number, reason: string) => postReason<{ id: number }>(`/nodes/${id}/waive`, reason)
+
+async function postReason<T>(path: string, reason: string): Promise<T> {
+  const res = await fetch(BASE + path, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ reason }),

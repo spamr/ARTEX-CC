@@ -3,7 +3,7 @@ import remarkParse from 'remark-parse'
 import { unified } from 'unified'
 import { describe, it, expect } from 'vitest'
 import { escapeInline, formatText, inlineCode, markdownToHtml } from '../markdown'
-import { compareSeverity, generateFullReport, generateReport, goalLabel, sortBySeverity } from '../report'
+import { compareSeverity, generateFullReport, generateReport, goalLabel, goalsMet, sortBySeverity } from '../report'
 import type { Nodes } from 'mdast'
 import type { Activity, Asset, EngagementData, Finding } from '../types'
 
@@ -45,15 +45,19 @@ describe('generateFullReport', () => {
         { id: 2, state: 'met', text: 'Domain admin', vulnclass: 'auth_bypass' },
         { id: 3, state: 'open', text: 'Read the HR share' },
         { id: 4, state: 'abandoned' },
+        { id: 5, state: 'abandoned', text: 'Typo', waive_reason: 'withdrawn | see\nmail <b>' },
       ],
       open_intents: [], running_intents: [], recent_done_intents: [], done_intents_total: 0,
       frontier_open: 0, findings_total: 0, findings_dismissed: 0, findings_merged: 0, facts: 0,
       finding_list: [], recent_facts: [], coverage: {}, task_credentials: [], hints: [],
     } as unknown as EngagementData
     const md = generateFullReport(engagement, [], [], [])
-    expect(md).toContain('| Goals met / total | 1 / 3 |')
+    expect(md).toContain('| Goals met / total | 1 / 4 (2 waived) |')
     expect(md).toContain('| Domain admin | met |')
-    expect(md).toContain('| Goal #4 | abandoned |')
+    expect(md).toContain('| Goal #4 | waived |')
+    expect(md).toContain('| Typo | waived |\n\n- Typo (waived: withdrawn \\| see mail &lt;b>)\n')
+    expect(md).not.toContain('Goal #4 (')
+    expect(goalsMet([{ id: 1, state: 'met' }, { id: 2, state: 'open' }])).toBe('1 / 2')
   })
 
   it('labels goal nodes from their payload text', () => {

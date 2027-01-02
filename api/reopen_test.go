@@ -105,3 +105,59 @@ func TestHandleReopenNode_Store(t *testing.T) {
 		t.Errorf("foreign goal state = %q, want met", goal.State)
 	}
 }
+
+func TestHandleWaiveGoal(t *testing.T) {
+	dsn := os.Getenv("ARTEX_TEST_PG")
+	if dsn == "" {
+		t.Skip("ARTEX_TEST_PG not set")
+	}
+	ctx := context.Background()
+	s, err := store.Open(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	taskID, expID, err := s.CreateEngagement(ctx, "api-waive goal", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	goal, err := s.AddNode(ctx, expID, tools.KindGoal, map[string]any{"text": "g"}, 0, "open", "system", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := New(s, nil, taskID, expID)
+	h := a.Handler()
+	events, done := a.hub.Subscribe(globalTopic)
+	defer done()
+	long := strings.Repeat("é", maxReopenReason)
+	for _, c := range []struct {
+		path, body, says string
+		code             int
+	}{
+		{fmt.Sprintf("/api/nodes/%d/waive", goal), `{"reason":" \n"}`, "reason is required", 400},
+		{fmt.Sprintf("/api/nodes/%d/waive", goal), `{"reason":"` + long + `e"}`, "longer than 2000", 400},
+		{fmt.Sprintf("/api/nodes/%d/waive", goal), `[]`, "invalid body", 400},
+		{"/api/nodes/x/waive", `{"reason":"r"}`, "invalid node id", 400},
+		{fmt.Sprintf("/api/nodes/%d/waive", int64(1)<<40), `{"reason":"r"}`, "node not found", 404},
+		{fmt.Sprintf("/api/nodes/%d/waive", goal), `{"reason":"  ` + long + ` "}`, "", 200},
+		{fmt.Sprintf("/api/nodes/%d/waive", goal), `{"reason":"r"}`, `is \"waived\": only open goals can be waived`, 409},
+		{fmt.Sprintf("/api/nodes/%d/reopen", goal), `{"reason":"r"}`, "", 200},
+	} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, c.path, strings.NewReader(c.body)))
+		if rec.Code != c.code || !strings.Contains(rec.Body.String(), c.says) {
+			t.Errorf("%s %.40s: got %d %s, want %d %s", c.path, c.body, rec.Code, rec.Body.String(), c.code, c.says)
+		}
+		if c.code == 200 {
+			select {
+			case <-events:
+			case <-time.After(5 * time.Second):
+				t.Errorf("%s: no event for open pages", c.path)
+			}
+		}
+	}
+	n, err := s.NodeDetail(ctx, goal)
+	if err != nil || !strings.Contains(fmt.Sprint(n.Payload["history"]), long) {
+		t.Errorf("node = %+v, %v, want the whole reason in its history", n, err)
+	}
+}

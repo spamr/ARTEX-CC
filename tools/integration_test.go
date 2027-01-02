@@ -151,6 +151,8 @@ func (m *statefulMock) UpdateNodeFields(_ context.Context, _, id int64, state st
 	return nil
 }
 
+func (m *statefulMock) WaiveGoal(context.Context, int64, int64, string, string) error { return nil }
+
 func (m *statefulMock) ReopenNode(_ context.Context, _, _ int64, _, _ string) (*ReopenResult, error) {
 	return nil, nil
 }

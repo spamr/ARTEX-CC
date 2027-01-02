@@ -7,6 +7,7 @@ import type { GraphNode } from '../../../lib/types'
 
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
 
+const { toast } = await import('sonner')
 const { DetailDrawer } = await import('../DetailDrawer')
 
 function renderDrawer(node: GraphNode) {
@@ -25,18 +26,20 @@ afterEach(() => {
 })
 
 describe('DetailDrawer reopen', () => {
-  it('offers reopen only for done or stopped intents and met goals', () => {
-    const cases: [GraphNode, boolean][] = [
+  it('offers reopen only for done or stopped intents and met or waived goals, and waive only for open goals', () => {
+    const cases: [GraphNode, boolean, boolean?][] = [
       [{ id: 1, kind: 'intent', state: 'done', payload: {} }, true],
       [{ id: 2, kind: 'intent', state: 'stopped', payload: {} }, true],
       [{ id: 3, kind: 'goal', state: 'met', payload: {} }, true],
       [{ id: 4, kind: 'intent', state: 'open', payload: {} }, false],
-      [{ id: 5, kind: 'goal', state: 'open', payload: {} }, false],
+      [{ id: 5, kind: 'goal', state: 'open', payload: {} }, false, true],
+      [{ id: 7, kind: 'goal', state: 'abandoned', payload: {} }, true],
       [{ id: 6, kind: 'fact', state: 'confirmed', payload: {} }, false],
     ]
-    for (const [node, shown] of cases) {
+    for (const [node, shown, waive = false] of cases) {
       const { unmount } = renderDrawer(node)
       expect(!!screen.queryByRole('button', { name: 'Reopen' }), `node ${node.id}`).toBe(shown)
+      expect(!!screen.queryByRole('button', { name: 'Waive' }), `node ${node.id}`).toBe(waive)
       unmount()
     }
   })
@@ -62,6 +65,40 @@ describe('DetailDrawer reopen', () => {
     expect(url).toBe('/api/nodes/7/reopen')
     expect(init.method).toBe('POST')
     expect(JSON.parse(init.body)).toEqual({ reason: 'missed the second form' })
+  })
+
+  it('waives an open goal, also when the page learns of it before the answer arrives', async () => {
+    let answer: (res: Response) => void = () => {}
+    const fetchMock = vi.fn(() => new Promise<Response>((resolve) => { answer = resolve }))
+    vi.stubGlobal('fetch', fetchMock)
+    const user = userEvent.setup()
+    const client = new QueryClient()
+    const drawer = (state: string) => {
+      const node: GraphNode = { id: 5, kind: 'goal', state, payload: {} }
+      return (
+        <QueryClientProvider client={client}>
+          <MemoryRouter>
+            <DetailDrawer node={node} edges={[]} allNodes={[node]} onClose={() => {}} onSelectNode={() => {}} />
+          </MemoryRouter>
+        </QueryClientProvider>
+      )
+    }
+    const { rerender } = render(drawer('open'))
+    await user.click(screen.getByRole('button', { name: 'Waive' }))
+    await user.type(within(await screen.findByRole('dialog')).getByLabelText('Reason'), ' withdrawn ')
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Waive' }))
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/api/nodes/5/waive', expect.objectContaining({ method: 'POST', body: '{"reason":"withdrawn"}' })))
+
+    rerender(drawer('abandoned'))
+    expect(screen.getByRole('dialog')).toHaveTextContent('Waive goal #5?')
+    answer(new Response('{"id":5}', { status: 200 }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(toast.success).toHaveBeenCalledWith('Goal #5 waived')
+    expect(screen.getByText('Waived')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Reopen' }))
+    expect(await screen.findByRole('dialog')).toHaveTextContent('Reopen goal #5?')
+    expect(screen.getByLabelText('Reason')).toHaveValue('')
   })
 
   it('does not carry an abandoned reason to another node', async () => {

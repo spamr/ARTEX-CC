@@ -11,7 +11,7 @@ Claude Code's `/loop` command re-runs a prompt on an interval. Pointed at ARTEX,
 
 Every five minutes Claude checks the graph, dispatches work for open intents, records results, and proves goals when the evidence is there. You can watch it run, steer it, or walk away and review the findings later.
 
-Set `ARTEX_AUTONOMOUS=1` in the environment of `serve` (the `env` block of the MCP server config for `--stdio`) for a run like this. `graph_overview` results then open with `operating_mode`, which tells Claude to keep working without asking for hints or to be stopped, and at a dead end to record what it ruled out and move on, until every goal is proven, every surface is tested or a wrap-up says to stop. Leave it off for sessions where you want Claude to ask what to focus on.
+Set `ARTEX_AUTONOMOUS=1` in the environment of `serve` (the `env` block of the MCP server config for `--stdio`) for a run like this. `graph_overview` results then open with `operating_mode`, which tells Claude to keep working without asking for hints or to be stopped, and at a dead end to record what it ruled out and move on, until every goal is proven or waived, every surface is tested or a wrap-up says to stop. Leave it off for sessions where you want Claude to ask what to focus on.
 
 ## Why it works
 

@@ -488,6 +488,9 @@ same engagement, coordinate through the graph:
   which start_intent also prints. Read it before redoing the work: the old
   result is in its history, and the facts and findings it yielded carry
   superseded_by_reopen.
+- A goal in state abandoned was waived by the operator; waive_reason says
+  why. Stop working toward it, cancel_intent what served only that goal, and
+  do not set it again in other words.
 - Claims belong to your identity when your client sends an X-Artex-Identity
   header, otherwise to your MCP session. In the web UI chat your identity is
   chat/<conversation id>, sent for you. An identity keeps its claims across
@@ -746,7 +749,7 @@ bind_fact_evidence has found it in the output of a capture_command_output run
 (for SSH, SMB, LDAP and other protocols the proxy does not see), so quote the
 response or output verbatim in record_fact. Output that repeats the command's
 own text, such as an echo or a heredoc, does not verify a fact; quote lines
-the target produced. When all goals are met, the
+the target produced. When all goals are met or waived, the
 engagement is complete. If all directions are exhausted without meeting goals,
 report what was tested and what remains unclear. goal_met completes the
 engagement either way and names the goals still open.

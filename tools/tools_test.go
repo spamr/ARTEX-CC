@@ -228,6 +228,8 @@ func (m *mockStore) UpdateNodeFields(_ context.Context, _, _ int64, _ string, _ 
 	return nil
 }
 
+func (m *mockStore) WaiveGoal(context.Context, int64, int64, string, string) error { return nil }
+
 func (m *mockStore) ReopenNode(_ context.Context, _, _ int64, _, _ string) (*ReopenResult, error) {
 	return nil, nil
 }

@@ -127,9 +127,7 @@ func (s *Store) ListEngagements(ctx context.Context) ([]tools.EngagementSummary,
 		       (SELECT COUNT(*) FROM exploration_nodes WHERE exploration_id = t.exploration_id),
 		       (SELECT COUNT(*) FROM findings WHERE task_id = t.id),
 		       (SELECT COUNT(*) FROM assets WHERE task_id = t.id),
-		       (SELECT CASE WHEN COUNT(*) = 0 THEN false
-		                    ELSE bool_and(state = 'met')
-		               END
+		       (SELECT COALESCE(bool_and(state = 'met') FILTER (WHERE state <> 'abandoned'), false)
 		        FROM exploration_nodes
 		        WHERE exploration_id = t.exploration_id AND kind = 'goal')
 		FROM tasks t JOIN explorations e ON e.id = t.exploration_id

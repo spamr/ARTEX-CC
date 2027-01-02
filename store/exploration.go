@@ -449,15 +449,18 @@ func (s *Store) ProveGoal(ctx context.Context, explorationID, goalID, evidenceID
 		goalID, evidenceID, KindGoal, explorationID); err != nil {
 		return fmt.Errorf("lock goal %d: %w", goalID, err)
 	}
-	var isGoal bool
+	var isGoal, waived bool
 	err = tx.QueryRowContext(ctx,
-		`SELECT kind = $3 FROM exploration_nodes WHERE id = $1 AND exploration_id = $2`, goalID, explorationID, KindGoal,
-	).Scan(&isGoal)
+		`SELECT kind = $3, state = $4 FROM exploration_nodes WHERE id = $1 AND exploration_id = $2`, goalID, explorationID, KindGoal, tools.StateGoalWaived,
+	).Scan(&isGoal, &waived)
 	if err == sql.ErrNoRows || (err == nil && !isGoal) {
 		return fmt.Errorf("goal_id %d is not a goal in this engagement", goalID)
 	}
 	if err != nil {
 		return fmt.Errorf("goal %d: %w", goalID, err)
+	}
+	if waived {
+		return tools.ErrGoalWaived
 	}
 	var state string
 	var superseded []byte

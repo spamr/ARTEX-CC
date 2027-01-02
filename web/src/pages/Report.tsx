@@ -12,6 +12,8 @@ import { getEngagement, getFindings, getAssets, getActivity, getHints } from '..
 import {
   generateFullReport,
   goalLabel,
+  goalStatus,
+  goalsMet,
   hintLabel,
   hintStatus,
   sortBySeverity,
@@ -64,13 +66,12 @@ function SeverityTable({ findings }: { findings: Finding[] }) {
 }
 
 function StatsTable({ engagement, assets, findings }: { engagement: EngagementData; assets: Asset[]; findings: Finding[] }) {
-  const goalsMet = engagement.goals.filter(g => g.state === 'met').length
   const intentsTotal = engagement.done_intents_total + engagement.open_intents.length + engagement.running_intents.length
 
   const rows = [
     ['Assets discovered', String(assets.length)],
     ['Findings dismissed or merged', String(findings.filter(f => f.dismissed || f.merged_into).length)],
-    ['Goals met / total', `${goalsMet} / ${engagement.goals.length}`],
+    ['Goals met / total', goalsMet(engagement.goals)],
     ['Intents completed / total', `${engagement.done_intents_total} / ${intentsTotal}`],
     ['Open intents', String(engagement.open_intents.length)],
     ['Running intents', String(engagement.running_intents.length)],
@@ -246,9 +247,14 @@ function GoalsTable({ engagement }: { engagement: EngagementData }) {
               const label = goalLabel(g)
               return (
                 <TableRow key={g.id}>
-                  <TableCell className="whitespace-normal text-foreground">{label}</TableCell>
+                  <TableCell className="whitespace-normal text-foreground">
+                    {label}
+                    {g.state === 'abandoned' && g.waive_reason && (
+                      <p className="whitespace-pre-line wrap-anywhere text-muted-foreground">{g.waive_reason}</p>
+                    )}
+                  </TableCell>
                   <TableCell>
-                    <Badge variant={g.state === 'met' ? 'get' : 'default'}>{g.state}</Badge>
+                    <Badge variant={g.state === 'met' ? 'get' : 'default'}>{goalStatus(g)}</Badge>
                   </TableCell>
                 </TableRow>
               )

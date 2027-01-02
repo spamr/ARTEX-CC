@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { X, ExternalLink, RotateCcw } from 'lucide-react'
+import { Ban, X, ExternalLink, RotateCcw } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
@@ -8,9 +8,9 @@ import { StatusBadge } from '../StatusBadge'
 import { Button } from '../ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '../ui/dialog'
 import { Textarea } from '../ui/textarea'
-import { reopenNode } from '../../lib/api'
+import { reopenNode, waiveGoal } from '../../lib/api'
 import { formatLocation } from '../../lib/format'
-import type { FindingLocation, GraphNode, GraphEdge } from '../../lib/types'
+import type { FindingLocation, GraphNode, GraphEdge, ReopenResult } from '../../lib/types'
 import { jsonText } from '../../lib/json-text'
 import { KINDS, badgeOf, nodeText, toneOf } from './kinds'
 import { ancestorsOf } from './lineage'
@@ -46,26 +46,30 @@ function PayloadField({ label, value }: { label: string; value: unknown }) {
 
 function canReopen(node: GraphNode): boolean {
   return (node.kind === 'intent' && (node.state === 'done' || node.state === 'stopped')) ||
-    (node.kind === 'goal' && node.state === 'met')
+    (node.kind === 'goal' && (node.state === 'met' || node.state === 'abandoned'))
 }
 
-function ReopenDialog({ node, open, onOpenChange }: { node: GraphNode; open: boolean; onOpenChange: (open: boolean) => void }) {
+function canWaive(node: GraphNode): boolean {
+  return node.kind === 'goal' && node.state === 'open'
+}
+
+function ReasonDialog({ node, waive, open, onOpenChange }: { node: GraphNode; waive: boolean; open: boolean; onOpenChange: (open: boolean) => void }) {
   const qc = useQueryClient()
   const [reason, setReason] = useState('')
-  const reopen = useMutation({
-    mutationFn: (r: string) => reopenNode(node.id, r),
+  const send = useMutation({
+    mutationFn: async (r: string): Promise<Partial<ReopenResult>> => waive ? waiveGoal(node.id, r) : reopenNode(node.id, r),
     onSuccess: (res) => {
       for (const key of ['graph', 'engagement', 'findings']) qc.invalidateQueries({ queryKey: [key] })
       const goals = res.reopened_goals ?? []
       toast.success(
         goals.length > 0
           ? `${node.kind === 'goal' ? 'Goal' : 'Intent'} #${node.id} reopened, along with goal ${goals.map((g) => `#${g}`).join(', ')}`
-          : `${node.kind === 'goal' ? 'Goal' : 'Intent'} #${node.id} reopened`,
+          : `${node.kind === 'goal' ? 'Goal' : 'Intent'} #${node.id} ${waive ? 'waived' : 'reopened'}`,
       )
       setReason('')
       onOpenChange(false)
     },
-    onError: (err: Error) => toast.error(`Failed to reopen: ${err.message}`),
+    onError: (err: Error) => toast.error(`Failed to ${waive ? 'waive' : 'reopen'}: ${err.message}`),
   })
 
   return (
@@ -76,27 +80,32 @@ function ReopenDialog({ node, open, onOpenChange }: { node: GraphNode; open: boo
           onSubmit={(e) => {
             e.preventDefault()
             const r = reason.trim()
-            if (r) reopen.mutate(r)
+            if (r) send.mutate(r)
           }}
         >
           <DialogHeader>
-            <DialogTitle>Reopen {node.kind} #{node.id}?</DialogTitle>
+            <DialogTitle>{waive ? 'Waive' : 'Reopen'} {node.kind} #{node.id}?</DialogTitle>
             <DialogDescription>
-              {node.kind === 'intent'
+              {waive
+                ? 'Agents stop working toward the goal, and the Report page shows it as waived with your reason. Open intents stay, and you can reopen the goal later.'
+                : node.state === 'abandoned'
+                ? 'The goal goes back to open so agents work toward it again. The waiver moves into its history.'
+                : node.kind === 'intent'
                 ? 'The intent goes back to open so an agent redoes it. Its result moves into its history, and the facts and findings it yielded are kept but marked superseded. A goal only this intent proved reopens too.'
                 : 'The goal goes back to open so agents prove it again. Its proofs are kept.'}
             </DialogDescription>
           </DialogHeader>
           <Textarea
             autoFocus
+            className="wrap-anywhere"
             value={reason}
             onChange={(e) => setReason(e.target.value)}
-            placeholder="What was wrong, so the next agent knows what to redo"
+            placeholder={waive ? 'Why it is no longer a goal, for the report' : 'What was wrong, so the next agent knows what to redo'}
             aria-label="Reason"
           />
           <DialogFooter>
-            <Button type="submit" disabled={!reason.trim() || reopen.isPending}>
-              Reopen
+            <Button type="submit" disabled={!reason.trim() || send.isPending}>
+              {waive ? 'Waive' : 'Reopen'}
             </Button>
           </DialogFooter>
         </form>
@@ -124,7 +133,9 @@ function NodeLink({ node, onSelect }: { node: GraphNode; onSelect: (id: number) 
 const pillClass = 'inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-xs text-foreground transition-colors hover:bg-accent'
 
 export function DetailDrawer({ node, edges, allNodes, open = true, takeFocus = false, onClose, onSelectNode }: Props) {
-  const [reopening, setReopening] = useState(false)
+  const [asking, setAsking] = useState(false)
+  // Set on click, since the node changes state while the dialog is still open.
+  const [waiving, setWaiving] = useState(false)
   const panel = useRef<HTMLElement>(null)
   const body = useRef<HTMLDivElement>(null)
   const payload = node.payload
@@ -200,12 +211,12 @@ export function DetailDrawer({ node, edges, allNodes, open = true, takeFocus = f
           ))}
         </dl>
 
-        {(canReopen(node) || findingId !== null || assetIds.length > 0) && (
+        {(canReopen(node) || canWaive(node) || findingId !== null || assetIds.length > 0) && (
           <div className="mt-3 flex flex-wrap items-center gap-1.5">
-            {canReopen(node) && (
-              <Button variant="outline" size="sm" onClick={() => setReopening(true)}>
-                <RotateCcw />
-                Reopen
+            {(canReopen(node) || canWaive(node)) && (
+              <Button variant="outline" size="sm" onClick={() => { setWaiving(canWaive(node)); setAsking(true) }}>
+                {canWaive(node) ? <Ban /> : <RotateCcw />}
+                {canWaive(node) ? 'Waive' : 'Reopen'}
               </Button>
             )}
             {findingId !== null && (
@@ -240,7 +251,7 @@ export function DetailDrawer({ node, edges, allNodes, open = true, takeFocus = f
           </section>
         ))}
       </div>
-      <ReopenDialog key={node.id} node={node} open={reopening} onOpenChange={setReopening} />
+      <ReasonDialog key={node.id} node={node} waive={waiving} open={asking} onOpenChange={setAsking} />
     </aside>
   )
 }

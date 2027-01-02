@@ -12,7 +12,7 @@ import (
 	"github.com/SREsAreHumanToo/ARTEX-CC/tools"
 )
 
-var reopenOutcomeKeys = []string{"result", "completed_by", "cancelled_by", "cancel_reason"}
+var reopenOutcomeKeys = []string{"result", "completed_by", "cancelled_by", "cancel_reason", "waived_by", "waive_reason", "waived_at"}
 
 const historyFieldLimit = 2000
 
@@ -30,7 +30,7 @@ const unbackedLead = `(f.status = 'lead'
 	AND NOT EXISTS (SELECT 1 FROM finding_traffic_bindings WHERE finding_id = f.id AND role IN ('proof', 'verification'))
 	AND NOT EXISTS (SELECT 1 FROM finding_evidence_bindings WHERE finding_id = f.id AND role IN ('proof', 'verification')))`
 
-// ReopenNode moves a done or stopped intent, or a met goal, back to open so
+// ReopenNode moves a done or stopped intent, or a met or waived goal, back to open so
 // agents redo it. The old outcome moves into a payload history entry. An
 // intent's yielded facts and findings are kept and marked superseded, and a
 // met goal whose live proofs all came from the intent or its yields reopens
@@ -73,7 +73,7 @@ func (s *Store) ReopenNode(ctx context.Context, explorationID, nodeID int64, by,
 			`SELECT id FROM exploration_nodes WHERE id = $1 FOR NO KEY UPDATE`, nodeID); err != nil {
 			return nil, fmt.Errorf("lock goal %d: %w", nodeID, err)
 		}
-		err = reopenNodeTx(ctx, tx, nodeID, []string{"met"}, by, reason, at)
+		err = reopenNodeTx(ctx, tx, nodeID, []string{"met", tools.StateGoalWaived}, by, reason, at)
 	default:
 		return nil, fmt.Errorf("node %d is a %s: %w", nodeID, kind, tools.ErrNotReopenable)
 	}
@@ -87,6 +87,36 @@ func (s *Store) ReopenNode(ctx context.Context, explorationID, nodeID int64, by,
 		}
 	}
 	return res, tx.Commit()
+}
+
+// WaiveGoal takes an open goal out of the engagement for the operator: nobody
+// needs to prove it any more. A met goal has to be reopened first. The one
+// conditional update settles a race with a proof, a reopening or another waiver.
+func (s *Store) WaiveGoal(ctx context.Context, explorationID, goalID int64, by, reason string) error {
+	res, err := s.ExecContext(ctx, `
+		UPDATE exploration_nodes
+		SET state = $3, payload = (payload - ARRAY['reopened_by', 'reopen_reason', 'reopened_at']) || jsonb_build_object(
+			'waived_by', $4::text, 'waive_reason', $5::text,
+			'waived_at', to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'))
+		WHERE id = $1 AND exploration_id = $2 AND kind = 'goal' AND state = 'open'`,
+		goalID, explorationID, tools.StateGoalWaived, by, visibleNUL(reason))
+	if err != nil {
+		return fmt.Errorf("waive goal %d: %w", goalID, err)
+	}
+	if n, err := res.RowsAffected(); err != nil || n == 1 {
+		return err
+	}
+	var kind, state string
+	err = s.QueryRowContext(ctx,
+		`SELECT kind, CASE state WHEN $3 THEN 'waived' ELSE state END FROM exploration_nodes WHERE id = $1 AND exploration_id = $2`,
+		goalID, explorationID, tools.StateGoalWaived).Scan(&kind, &state)
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("node %d: %w", goalID, tools.ErrNodeNotFound)
+	}
+	if err != nil {
+		return err
+	}
+	return fmt.Errorf("%s %d is %q: %w", kind, goalID, state, tools.ErrNotWaivable)
 }
 
 // reopenEngagementTx sets an achieved engagement back to running after one of

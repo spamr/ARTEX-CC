@@ -170,7 +170,7 @@ func (s *Store) CoverageStats(taskID int64) (*CoverageStats, error) {
 	crows, err := s.Query(`SELECT DISTINCT lower(btrim(n.payload->>'vulnclass'))
 		FROM exploration_nodes n
 		JOIN tasks t ON t.exploration_id = n.exploration_id
-		WHERE t.id=$1 AND n.kind='goal' AND COALESCE(btrim(n.payload->>'vulnclass'),'') <> ''
+		WHERE t.id=$1 AND n.kind='goal' AND n.state <> 'abandoned' AND COALESCE(btrim(n.payload->>'vulnclass'),'') <> ''
 		ORDER BY 1`, taskID)
 	if err != nil {
 		return nil, err
@@ -300,6 +300,7 @@ func (s *Store) ListCoverageGaps(ctx context.Context, taskID int64, explorationI
 		FROM exploration_nodes n
 		WHERE n.exploration_id = $1
 		  AND n.kind = 'goal'
+		  AND n.state <> 'abandoned'
 		  AND (n.state = 'open' OR n.id NOT IN (
 			SELECT e.dst_id FROM exploration_edges e
 			WHERE e.exploration_id = $1 AND e.rel = 'proves'

@@ -87,6 +87,7 @@ export interface EngagementGoal {
   state: string
   text?: string
   vulnclass?: string
+  waive_reason?: string
 }
 
 export interface GraphNode {

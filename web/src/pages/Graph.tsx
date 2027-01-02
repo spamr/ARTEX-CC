@@ -71,6 +71,7 @@ export function GraphPage() {
       blocked: count('blocked'),
       goals: count('goal'),
       goalsMet: data.nodes.filter((n) => n.kind === 'goal' && (n.state === 'met' || n.state === 'proven')).length,
+      goalsWaived: data.nodes.filter((n) => n.kind === 'goal' && n.state === 'abandoned').length,
     }
   }, [data.nodes])
 
@@ -233,7 +234,7 @@ export function GraphPage() {
             <FilterBar label="Progress">
               {summary.goals > 0 && (
                 <FilterButton pressed={filter === 'goal'} onClick={() => toggleFilter('goal', true)}>
-                  <span className="tabular-nums">{summary.goalsMet} of {summary.goals}</span> goals met
+                  <span className="tabular-nums">{summary.goalsMet} of {summary.goals}</span> goals met{summary.goalsWaived > 0 && `, ${summary.goalsWaived} waived`}
                 </FilterButton>
               )}
               <FilterButton pressed={filter === 'running'} onClick={() => toggleFilter('running', true)}>

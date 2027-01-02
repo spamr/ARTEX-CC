@@ -18,6 +18,7 @@ func (a *API) registerEngagementRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/graph", a.handleGraph)
 	mux.HandleFunc("GET /api/search", a.handleSearch)
 	mux.HandleFunc("POST /api/nodes/{id}/reopen", a.handleReopenNode)
+	mux.HandleFunc("POST /api/nodes/{id}/waive", a.handleWaiveGoal)
 }
 
 func (a *API) handleEngagement(w http.ResponseWriter, r *http.Request) {
@@ -67,39 +68,67 @@ func (a *API) handleGraph(w http.ResponseWriter, r *http.Request) {
 
 const maxReopenReason = 2000
 
-func (a *API) handleReopenNode(w http.ResponseWriter, r *http.Request) {
-	id, ok := parseID(r)
+// nodeReason reads the node id and the required reason of a reopen or waive
+// request, and answers a bad one itself.
+func nodeReason(w http.ResponseWriter, r *http.Request) (id int64, reason string, ok bool) {
+	id, ok = parseID(r)
 	if !ok {
 		writeError(w, http.StatusBadRequest, "invalid node id")
-		return
+		return 0, "", false
 	}
 	var body struct {
 		Reason string `json:"reason"`
 	}
 	if err := decodeBody(r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid body")
-		return
+		return 0, "", false
 	}
-	reason := strings.TrimSpace(body.Reason)
+	reason = strings.TrimSpace(body.Reason)
 	if reason == "" {
 		writeError(w, http.StatusBadRequest, "reason is required")
-		return
+		return 0, "", false
 	}
 	if utf8.RuneCountInString(reason) > maxReopenReason {
 		writeError(w, http.StatusBadRequest, fmt.Sprintf("reason is longer than %d characters", maxReopenReason))
-		return
+		return 0, "", false
 	}
-	res, err := a.store.ReopenNode(r.Context(), a.explorationID, id, "web-ui", reason)
+	return id, reason, true
+}
+
+func nodeError(w http.ResponseWriter, action string, id int64, err error) {
 	switch {
 	case errors.Is(err, tools.ErrNodeNotFound):
 		writeError(w, http.StatusNotFound, "node not found")
-		return
-	case errors.Is(err, tools.ErrNotReopenable):
+	case errors.Is(err, tools.ErrNotReopenable), errors.Is(err, tools.ErrNotWaivable):
 		writeError(w, http.StatusConflict, err.Error())
-		return
-	case err != nil:
-		slog.Error("reopen node", "node", id, "err", err)
+	default:
+		slog.Error(action, "node", id, "err", err)
 		writeError(w, http.StatusInternalServerError, "internal error")
+	}
+}
+
+// handleWaiveGoal is the only way to waive a goal: agents have no tool for it.
+func (a *API) handleWaiveGoal(w http.ResponseWriter, r *http.Request) {
+	id, reason, ok := nodeReason(w, r)
+	if !ok {
+		return
+	}
+	if err := a.store.WaiveGoal(r.Context(), a.explorationID, id, "web-ui", reason); err != nil {
+		nodeError(w, "waive goal", id, err)
+		return
+	}
+	a.Broadcast(eventGraphChanged, map[string]any{"action": "waive", "node_id": id})
+	writeJSON(w, http.StatusOK, map[string]any{"id": id})
+}
+
+func (a *API) handleReopenNode(w http.ResponseWriter, r *http.Request) {
+	id, reason, ok := nodeReason(w, r)
+	if !ok {
+		return
+	}
+	res, err := a.store.ReopenNode(r.Context(), a.explorationID, id, "web-ui", reason)
+	if err != nil {
+		nodeError(w, "reopen node", id, err)
 		return
 	}
 	a.Broadcast(eventGraphChanged, map[string]any{"action": "reopen", "node_id": id})

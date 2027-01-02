@@ -35,6 +35,7 @@ export function toneOf(node: GraphNode): string {
 export function isSettled(node: GraphNode): boolean {
   if (typeof node.payload.superseded_by_reopen === 'number') return true
   if (node.kind === 'intent') return node.state === 'done' || node.state === 'stopped' || node.state === 'deleted'
+  if (node.kind === 'goal') return node.state === 'abandoned'
   if (node.kind === 'hint') return node.state !== 'active'
   return false
 }

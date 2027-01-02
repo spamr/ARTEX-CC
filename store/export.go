@@ -605,6 +605,11 @@ func importNodePayload(kind string, payload any) []byte {
 			delete(clean, tools.FactVerifiedTraffic)
 			delete(clean, tools.FactVerifiedEvidence)
 		}
+		if kind == KindGoal {
+			for _, k := range []string{"waived_by", "waive_reason", "waived_at"} {
+				delete(clean, k)
+			}
+		}
 		// A JSON null means the node is not superseded; store no key at all,
 		// as for a node written without the mark.
 		if v, ok := clean["superseded_by_reopen"]; ok && v == nil {
@@ -773,9 +778,10 @@ func (s *Store) ImportEngagementData(ctx context.Context, data *tools.Engagement
 			// rewrote the older human ones.
 			origin = tools.OriginAgent
 		}
-		if kind == KindGoal && state == "met" {
+		if kind == KindGoal && (state == "met" || state == tools.StateGoalWaived) {
 			// A bundle may carry goals its own server proved; those proofs do
-			// not exist here, so the goal arrives unproven.
+			// not exist here, so the goal arrives unproven. Nor does a waiver
+			// count that the operator did not give on this server.
 			state = "open"
 		}
 

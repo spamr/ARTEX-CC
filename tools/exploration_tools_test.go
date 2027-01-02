@@ -1318,3 +1318,52 @@ func TestProveGoalWarnsUnrestoredChanges(t *testing.T) {
 		t.Errorf("prove_goal result = %q, want unrestored warning", r.Content)
 	}
 }
+
+type waivedMeanwhileStore struct{ *explorationMockStore }
+
+func (waivedMeanwhileStore) ProveGoal(context.Context, int64, int64, int64) error {
+	return ErrGoalWaived
+}
+
+func TestProveGoalAndWaivedGoals(t *testing.T) {
+	t.Parallel()
+	run := func(store func(*explorationMockStore) Store, goal Node, all ...string) Result {
+		ms := newExplorationMockStore()
+		ms.nodeMap[1] = &goal
+		ms.nodeMap[2] = &Node{ID: 2, Kind: KindFinding, State: "confirmed"}
+		for _, state := range all {
+			ms.listNodes = append(ms.listNodes, Node{Kind: KindGoal, State: state})
+		}
+		reg := NewRegistry()
+		RegisterExplorationTools(reg, store(ms), 1)
+		tool, _ := reg.Lookup("prove_goal")
+		r, err := tool.Run(context.Background(), json.RawMessage(`{"goal_id":1,"evidence_id":2}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	plain := func(ms *explorationMockStore) Store { return ms }
+	meanwhile := func(ms *explorationMockStore) Store { return waivedMeanwhileStore{ms} }
+	open := Node{ID: 1, Kind: KindGoal, State: "open"}
+
+	r := run(plain, Node{ID: 1, Kind: KindGoal, State: StateGoalWaived, Payload: map[string]any{"waive_reason": "client withdrew it"}})
+	if want := "prove_goal refused: the operator waived goal 1, so stop working toward it. Their reason: client withdrew it"; !r.IsError || r.Content != want {
+		t.Errorf("waived goal: %v %q, want %q", r.IsError, r.Content, want)
+	}
+	if r := run(meanwhile, open); !r.IsError || r.Content != "prove_goal refused: the operator waived goal 1, so stop working toward it" {
+		t.Errorf("waived meanwhile: %v %q", r.IsError, r.Content)
+	}
+	for _, c := range []struct {
+		all  []string
+		want string
+	}{
+		{[]string{"met", "met"}, "goal 1 marked met; all goals of this task are met"},
+		{[]string{StateGoalWaived, "met"}, "goal 1 marked met; all goals of this task are met or waived by the operator"},
+		{[]string{StateGoalWaived, "met", "open"}, "goal 1 marked met"},
+	} {
+		if r := run(plain, open, c.all...); r.IsError || r.Content != c.want {
+			t.Errorf("goals %v: %q, want %q", c.all, r.Content, c.want)
+		}
+	}
+}

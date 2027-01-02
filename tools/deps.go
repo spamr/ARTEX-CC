@@ -184,6 +184,8 @@ type Store interface {
 	// Intent lifecycle
 	UpdateNodeFields(ctx context.Context, explorationID, nodeID int64, state string, payloadMerge map[string]any) error
 	ReopenNode(ctx context.Context, explorationID, nodeID int64, by, reason string) (*ReopenResult, error)
+	// WaiveGoal is for the operator: no tool may call it.
+	WaiveGoal(ctx context.Context, explorationID, goalID int64, by, reason string) error
 	ConsumeHint(ctx context.Context, explorationID, nodeID int64, by, note string) error
 	ReactivateHint(ctx context.Context, explorationID, nodeID int64, by, reason string) error
 	ListHints(ctx context.Context, explorationID int64) ([]Hint, error)
@@ -526,8 +528,14 @@ var ErrOOBInteractionNotFound = errors.New("out-of-band interaction not found")
 // scope or of the scope of a company the task names.
 var ErrScopeEntryNotFound = errors.New("scope entry not found")
 
-// ErrNotReopenable means the node is not a done or stopped intent or a met goal.
-var ErrNotReopenable = errors.New("only done or stopped intents and met goals can be reopened")
+// ErrNotReopenable means the node is not a done or stopped intent or a met or waived goal.
+var ErrNotReopenable = errors.New("only done or stopped intents and met or waived goals can be reopened")
+
+// ErrNotWaivable means the node is not an open goal.
+var ErrNotWaivable = errors.New("only open goals can be waived")
+
+// ErrGoalWaived means the operator waived the goal, so nothing proves it.
+var ErrGoalWaived = errors.New("the operator waived this goal")
 
 // MaxOverviewHints is how many active hints graph_overview lists, oldest
 // first (a reactivated hint counts from its reactivation); hints_active
@@ -985,6 +993,9 @@ const (
 	KindIntent  = "intent"
 	KindFact    = "fact"
 	KindFinding = "finding"
+
+	// StateGoalWaived is the state of a goal the operator waived.
+	StateGoalWaived = "abandoned"
 
 	StateHintActive   = "active"
 	StateHintConsumed = "consumed"

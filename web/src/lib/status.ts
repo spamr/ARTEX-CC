@@ -97,7 +97,7 @@ const goal: Record<string, StatusMeta> = {
   met: { label: "Met", tone: "green" },
   disproven: { label: "Disproven", tone: "red" },
   proven: { label: "Proven", tone: "green" },
-  abandoned: { label: "Abandoned", tone: "slate" },
+  abandoned: { label: "Waived", tone: "slate" },
 };
 
 const node: Record<string, StatusMeta> = {

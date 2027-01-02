@@ -12,6 +12,16 @@ export function goalLabel(g: EngagementGoal | GraphNode): string {
   return (typeof text === 'string' && text) || `Goal #${g.id}`
 }
 
+export function goalStatus(g: EngagementGoal): string {
+  return g.state === 'abandoned' ? 'waived' : g.state
+}
+
+export function goalsMet(goals: EngagementGoal[]): string {
+  const count = (state: string) => goals.filter(g => g.state === state).length
+  const waived = count('abandoned')
+  return `${count('met')} / ${goals.length}${waived ? ` (${waived} waived)` : ''}`
+}
+
 export function hintStatus(h: Hint): string {
   const p = h.payload ?? {}
   if (h.state === 'consumed') {
@@ -109,8 +119,6 @@ export function generateFullReport(
   const low = active.filter(f => f.severity === 'low')
   const info = active.filter(f => f.severity === 'info')
 
-  const goalsMet = engagement.goals.filter(g => g.state === 'met').length
-  const goalsTotal = engagement.goals.length
   const intentsComplete = engagement.done_intents_total
   const intentsOpen = engagement.open_intents.length
   const intentsRunning = engagement.running_intents.length
@@ -152,7 +160,7 @@ export function generateFullReport(
   md += `### Key Statistics\n\n`
   md += `| Metric | Value |\n|--------|-------|\n`
   md += `| Assets discovered | ${assets.length} |\n`
-  md += `| Goals met / total | ${goalsMet} / ${goalsTotal} |\n`
+  md += `| Goals met / total | ${goalsMet(engagement.goals)} |\n`
   md += `| Intents completed / total | ${intentsComplete} / ${intentsTotal} |\n`
   md += `| Open intents | ${intentsOpen} |\n`
   md += `| Running intents | ${intentsRunning} |\n\n`
@@ -224,9 +232,14 @@ export function generateFullReport(
     md += `### Goals\n\n`
     md += `| Goal | Status |\n|------|--------|\n`
     for (const g of engagement.goals) {
-      md += `| ${escapeCell(goalLabel(g))} | ${escapeCell(g.state)} |\n`
+      md += `| ${escapeCell(goalLabel(g))} | ${escapeCell(goalStatus(g))} |\n`
     }
     md += `\n`
+    const reasons = engagement.goals.filter(g => g.state === 'abandoned' && g.waive_reason)
+    for (const g of reasons) {
+      md += `- ${escapeInline(goalLabel(g))} (waived: ${escapeInline(g.waive_reason)})\n`
+    }
+    if (reasons.length > 0) md += `\n`
   }
 
   if (engagement.hints.length > 0) {
@@ -291,7 +304,7 @@ ul, ol { margin: 0.5rem 0; padding-left: 1.5rem; }
 li { margin: 0.2rem 0; }
 hr { border: none; border-top: 1px solid #e2e8f0; margin: 1.5rem 0; }
 p { margin: 0.5rem 0; }
-p, li { white-space: pre-line; }
+p, li { white-space: pre-line; overflow-wrap: anywhere; }
 blockquote { margin: 0.5rem 0; padding-left: 1rem; border-left: 3px solid #cbd5e1; color: #475569; }
 pre { background: #f1f5f9; padding: 0.75rem; border-radius: 3px; white-space: pre-wrap; overflow-wrap: anywhere; }
 pre code { padding: 0; }
