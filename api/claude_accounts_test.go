@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/SREsAreHumanToo/ARTEX-CC/internal/atomicfile"
 	"github.com/SREsAreHumanToo/ARTEX-CC/store"
 )
 
@@ -368,7 +369,7 @@ func TestRekeyAPIKeys(t *testing.T) {
 	if err := os.Chmod(previous, 0o640); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(previous+tempSuffix+"1", []byte("left by an interrupted rekey"), 0o600); err != nil {
+	if err := os.WriteFile(previous+atomicfile.TempSuffix+"1", []byte("left by an interrupted rekey"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	contents := func() map[string]string {
@@ -414,7 +415,7 @@ func TestRekeyAPIKeys(t *testing.T) {
 	if m := fileMode(t, previous); m != 0o640 {
 		t.Errorf("mode = %v, want the 0640 it had", m)
 	}
-	if left, _ := filepath.Glob(filepath.Join(dir, ClaudeAccountsDir, "*", "*"+tempSuffix+"*")); len(left) > 0 {
+	if left, _ := filepath.Glob(filepath.Join(dir, ClaudeAccountsDir, "*", "*"+atomicfile.TempSuffix+"*")); len(left) > 0 {
 		t.Errorf("temporary files left: %v", left)
 	}
 	newOnly := NewClaudeAccounts(dir, store.CredentialKeys{Current: rotated.Current})
